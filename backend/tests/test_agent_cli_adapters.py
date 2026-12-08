@@ -30,10 +30,8 @@ class AdapterTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(match_dispatch(cmd))
                 self.assertEqual(self.prepare(cmd), (cmd, {"GEMINI_BRIDGE_REPLY_ID": "c0de1234"}))
-                self.assertIn("环境变量", approval_notice(cmd, lang="zh-CN"))
-                notice = approval_notice(cmd, lang="en")
-                self.assertIn("environment variable", notice)
-                self.assertNotIn("codex", notice)
+                self.assertIn("环境变量", approval_notice(cmd))
+                self.assertNotIn("codex", approval_notice(cmd))
 
     def test_unticketed_execution_does_not_mint_or_modify(self):
         token = reply_session.set(None)

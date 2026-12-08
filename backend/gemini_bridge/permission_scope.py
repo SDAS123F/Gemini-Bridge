@@ -4,11 +4,10 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from .i18n import t
 from .project_edit import Edit, PatchFile, batch_paths, batch_write_data, make_edit, plan_patches, read_text, unified
 from .project_registry import git
 
@@ -34,20 +33,6 @@ FILES = {
     "create_download_urls": "read",
 }
 POWER = {"shutdown_pc", "suspend_pc", "power_status", "cancel_power_request"}
-# This text predates i18n and is part of the persisted approval recheck.
-# Keep it fixed; editable display text lives in the locale catalog.
-_LEGACY_IMPACT_DETAILS = {
-    "patch_project_files": "批量修改 {count} 个文件",
-    "write_project_files": "批量写入 {count} 个文件",
-    "create_upload_url": "签发一次上传链接；允许覆盖={overwrite}，内容由上传方提供。",
-    "create_download_url": "签发一次下载链接。",
-    "create_download_urls": "为每个目标签发一次下载链接。",
-    "write_file": "写入 {count} 个{encoding}字符，允许覆盖={overwrite}。",
-    "shutdown_pc": "将在 60 秒倒计时结束时关闭整台电脑。",
-    "suspend_pc": "将在 60 秒倒计时结束时挂起整台电脑。",
-    "cancel_power_request": "取消本连接的电源倒计时。",
-    "power_status": "查看本连接的电源请求和整机可用状态。",
-}
 
 
 @dataclass
@@ -58,22 +43,10 @@ class Scope:
     impact: str
     command_prefix: str | None = None
     window_identity: tuple[int, int, int, str] | None = None
-    impact_key: str | None = field(default=None, compare=False)
-    impact_args: dict = field(default_factory=dict, compare=False)
 
-    def localized_impact(self, *, lang=None, directory=None):
-        if self.impact_key is None:
-            return self.impact
-        args = self.impact_args
-        if "overwrite" in args:
-            key = "approval.impact.yes" if args["overwrite"] else "approval.impact.no"
-            args = dict(args, overwrite=t(key, lang=lang, directory=directory))
-        return t(self.impact_key, lang=lang, directory=directory, **args)[:1800]
-
-    def summary(self, *, lang=None, directory=None):
+    def summary(self):
         paths = ", ".join(self.targets)
-        impact = self.localized_impact(lang=lang, directory=directory)
-        return (f"{impact} · {paths}" if paths else impact)[:2000]
+        return f"{self.impact} · {paths}"[:2000]
 
     def mode(self, policy):
         modes = [
@@ -119,9 +92,9 @@ def tree_stamp(folder):
     return h.hexdigest()
 
 
-def batch_edit_diff(action, args, paths, signature, *, lang=None):
+def batch_edit_diff(action, args, paths, signature):
     names = [item["path"] for item in args["files"]]
-    parts = [t("approval.diff.file_list", lang=lang, names=", ".join(names)) + "\n"]
+    parts = ["文件列表：" + "、".join(names) + "\n"]
     if action == "patch_project_files":
         files = [PatchFile(**item) for item in args["files"]]
         for plan, name in zip(plan_patches(paths, files, args["dry_run"]), names):
@@ -131,23 +104,23 @@ def batch_edit_diff(action, args, paths, signature, *, lang=None):
             try:
                 batch_write_data(item["content"])
                 if stamp is not None and not item["overwrite"]:
-                    raise ValueError(t("approval.diff.overwrite_required", lang=lang))
+                    raise ValueError("Set overwrite=true to replace this file.")
                 before = read_text(path)[1] if stamp is not None else ""
                 parts.append(unified(before, item["content"], item["path"]))
             except (OSError, ValueError) as exc:
                 parts.append(f"{item['path']}: {exc}\n")
     diff = "".join(parts)
-    marker = "\n" + t("approval.diff.truncated", lang=lang)
+    marker = "\n…（差异已截断）"
     return diff if len(diff) <= 4800 else diff[:4800 - len(marker)] + marker
 
 
-def preview(action, args, scope, *, lang=None):
+def preview(action, args, scope):
     if scope.window_identity is not None:
         return list(scope.window_identity), None
     paths = [Path(p) for p in scope.targets]
     signature = [[str(p), file_stamp(p)] for p in paths]
     if action in BATCH_EDIT_TOOLS:
-        return signature, batch_edit_diff(action, args, paths, signature, lang=lang)
+        return signature, batch_edit_diff(action, args, paths, signature)
     for p, entry in zip(paths, signature):
         if p.is_dir() and action not in POWER and action != "run_command":
             entry.append(tree_stamp(p))
@@ -163,7 +136,7 @@ def preview(action, args, scope, *, lang=None):
     if action == "apply_patch":
         sha, before = read_text(paths[0])
         if sha != args["expected_sha256"]:
-            raise ValueError(t("approval.diff.stale_sha", lang=lang))
+            raise ValueError("Stale sha256; read the file again.")
         diff = unified(before, make_edit(before, [Edit(**e) for e in args["edits"]]), str(paths[0]))
     elif action == "write_file" and args["encoding"] == "utf8":
         if len(args["content"]) <= 96000 and (
@@ -175,12 +148,11 @@ def preview(action, args, scope, *, lang=None):
             except (UnicodeError, ValueError):
                 pass
     if diff and len(diff) > 1800:
-        marker = "\n" + t("approval.diff.truncated", lang=lang)
-        diff = diff[:1800 - len(marker)] + marker
+        diff = diff[:1770] + "\n…（差异已截断）"
     return signature, diff
 
 
-def scoped_git(a, checkout, projects, *, directory=None):
+def scoped_git(a, checkout, projects):
     args = a["args"]
     paths = [checkout]
     flags, names = args, []
@@ -189,7 +161,7 @@ def scoped_git(a, checkout, projects, *, directory=None):
         flags, names = args[:split], args[split + 1 :]
         for name in names:
             if not name or name[0] == ":" or any(c in name for c in "*?[") or ".." in Path(name).parts:
-                raise ValueError(t("approval.scope.explicit_git_paths", directory=directory))
+                raise ValueError("Use explicit project file paths after --.")
             paths.append(projects.path(checkout, name))
 
     def ref(value):
@@ -224,7 +196,7 @@ def scoped_git(a, checkout, projects, *, directory=None):
             action in {"branches", "remotes", "tags", "stash_list"}
             or not all(x in allowed or re.fullmatch(r"-[1-9][0-9]{0,2}", x) or ref(x) for x in flags)
         ):
-            raise PermissionError(t("approval.scope.git_inspection_args", directory=directory))
+            raise PermissionError("Unsupported scoped Git inspection arguments.")
         return ("read",), paths
 
     sub = a["subcommand"]
@@ -234,9 +206,9 @@ def scoped_git(a, checkout, projects, *, directory=None):
         delete = sub == "push" and "--delete" in args
         parts = [x for x in args if x != "--delete"] if delete else args
         if parts and (parts[0] not in remotes or not re.fullmatch(r"[A-Za-z0-9_][\w.-]*", parts[0])):
-            raise PermissionError(t("approval.scope.git_remote", directory=directory))
+            raise PermissionError("Select a remote already configured in this checkout.")
         if len(parts) > 2 or (len(parts) == 2 and not ref(parts[1])) or (delete and len(parts) != 2):
-            raise PermissionError(t("approval.scope.git_remote_branch", directory=directory))
+            raise PermissionError("Select a configured remote and a single branch.")
         if sub == "push":
             return (("push", "delete") if delete else ("push",)), paths
         return (("write", "delete") if sub == "pull" else ("write",)), paths
@@ -256,7 +228,7 @@ def scoped_git(a, checkout, projects, *, directory=None):
         and ref(args[0])
     ):
         return ("write", "delete"), paths
-    raise PermissionError(t("approval.scope.git_unsupported", directory=directory))
+    raise PermissionError("These Git arguments have no project-scoped permission.")
 
 
 class Resolver:
@@ -283,9 +255,9 @@ class Resolver:
                     self.projects.path(checkout, str(path))
                     matches.add(project)
                 elif checkout.is_relative_to(path) and not any(path.is_relative_to(r) for r in roots):
-                    raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
+                    raise PermissionError("Target contains a registered checkout.")
         if len(matches) != 1:
-            raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+            raise PermissionError("Target must belong to one registered project.")
         return matches.pop()
 
     def handle(self, cid, kind, key):
@@ -294,7 +266,7 @@ class Resolver:
                 "SELECT * FROM handles WHERE id=? AND kind=? AND cid=?", (key, kind, cid)
             ).fetchone()
         if not row:
-            raise PermissionError(t("approval.scope.unknown_handle", directory=self.store.directory))
+            raise PermissionError("Unknown handle for this connection.")
         return row
 
     def resolve(self, cid, action, a):
@@ -306,10 +278,9 @@ class Resolver:
         project = None
         rights = ("read",)
         detail = ""
-        impact_args = {}
         if action in PROJECT_TOOLS:
             if a.get("project") and a["project"] not in self.projects.config["projects"]:
-                raise PermissionError(t("approval.scope.unknown_project", directory=self.store.directory))
+                raise PermissionError("Unknown or unavailable project.")
             project, spec, checkout = self.projects.select(
                 a.get("project"), a.get("worktree"), checkouts=checkouts
             )
@@ -321,17 +292,16 @@ class Resolver:
                 paths = [self.projects.path(checkout, a.get("path", a.get("under", ".")))]
             if action == "run_task":
                 if a["task"] not in spec["tasks"]:
-                    raise PermissionError(t("approval.scope.unknown_task", directory=self.store.directory))
+                    raise PermissionError("Unregistered project task.")
                 rights = ("task:" + a["task"],)
                 detail = " ".join(spec["tasks"][a["task"]]["argv"])
-                impact_args = {"command": detail}
             elif action in ("apply_patch", "patch_project_files"):
                 rights = ("read",) if a["dry_run"] else ("read", "write")
                 if action == "patch_project_files":
-                    impact_args = {"count": len(paths)}
+                    detail = f"批量修改 {len(paths)} 个文件"
             elif action == "write_project_files":
                 rights = ("write",)
-                impact_args = {"count": len(paths)}
+                detail = f"批量写入 {len(paths)} 个文件"
             elif action == "delete_file":
                 rights = ("read",) if a["mode"] == "preview" else ("delete",)
                 detail = a["mode"]
@@ -343,46 +313,45 @@ class Resolver:
             )
             paths = [self.projects.file_path(v) for v in values]
             rights = ("write", "delete") if action == "move_file" else (FILES[action],)
-            if action == "create_upload_url":
-                impact_args = {"overwrite": a.get("overwrite", False)}
-            elif action == "write_file":
-                impact_args = {"count": len(a["content"]), "encoding": a["encoding"], "overwrite": a["overwrite"]}
+            detail = {
+                "create_upload_url": f"签发一次上传链接；允许覆盖={a.get('overwrite', False)}，内容由上传方提供。",
+                "create_download_url": "签发一次下载链接。",
+                "create_download_urls": "为每个目标签发一次下载链接。",
+            }.get(action, "")
+            if action == "write_file":
+                detail = f"写入 {len(a['content'])} 个{a['encoding']}字符，允许覆盖={a['overwrite']}。"
         elif action in ("git_read", "git_exec"):
             checkout = self.projects.file_path(a["repo_path"])
             project_roots = self.project_roots(checkouts)
             project = self.owner(checkout, project_roots)
             self.projects.select(project, str(checkout), checkouts=checkouts)
-            rights, paths = scoped_git(a, checkout, self.projects, directory=self.store.directory)
+            rights, paths = scoped_git(a, checkout, self.projects)
             detail = json.dumps([a.get("action", a.get("subcommand")), *a["args"]], ensure_ascii=False)
-            impact_args = {"args": detail}
         elif action in ("task_status", "cancel_task"):
             row = self.handle(cid, "task", a["job_id"])
             project, rights, paths = row["project"], (row["permission"],), [Path(row["target"])]
             detail = a["job_id"]
-            impact_args = {"job_id": detail}
         elif action in POWER:
             project, _, checkout = self.projects.select(a.get("project"))
             paths, rights = [checkout], ("power",)
+            detail = {
+                "shutdown_pc": "将在 60 秒倒计时结束时关闭整台电脑。",
+                "suspend_pc": "将在 60 秒倒计时结束时挂起整台电脑。",
+                "cancel_power_request": "取消本连接的电源倒计时。",
+                "power_status": "查看本连接的电源请求和整机可用状态。",
+            }[action]
         else:
-            raise PermissionError(t("approval.scope.no_grant", directory=self.store.directory))
+            raise PermissionError("No project-scoped grant is defined for this tool.")
         if project_roots is None:
             project_roots = self.project_roots(checkouts)
-        if action in _LEGACY_IMPACT_DETAILS:
-            detail = _LEGACY_IMPACT_DETAILS[action].format(**impact_args)
-        display_action = f"delete_file.{detail}" if action == "delete_file" else action
-        return self.target_scope(
-            project, rights, paths, action, detail, project_roots=project_roots,
-            impact_key=f"approval.impact.{display_action}", impact_args=impact_args,
-        )
+        return self.target_scope(project, rights, paths, action, detail, project_roots=project_roots)
 
-    def target_scope(self, project, rights, paths, action, detail="", *, project_roots=None,
-                     impact_key=None, impact_args=None):
+    def target_scope(self, project, rights, paths, action, detail="", *, project_roots=None):
         if project_roots is None:
             project_roots = self.project_roots(self.projects.checkouts)
         owners = {self.owner(p, project_roots) for p in paths}
         if len(owners) != 1 or (project and project not in owners):
-            raise PermissionError(t("approval.scope.same_project", directory=self.store.directory))
+            raise PermissionError("All targets must belong to the same project.")
         return Scope(
-            owners.pop(), rights, [str(p) for p in paths], (action + " " + detail).strip()[:1800],
-            impact_key=impact_key, impact_args=impact_args or {},
+            owners.pop(), rights, [str(p) for p in paths], (action + " " + detail).strip()[:1800]
         )

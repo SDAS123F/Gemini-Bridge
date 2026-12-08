@@ -20,7 +20,7 @@ from .network import Origin
 
 RIGHT = "plugin:web"
 NEW_SESSION = {"web_screenshot", "web_open"}
-TOOLS = NEW_SESSION | {"web_interact", "web_close"}
+TOOLS = NEW_SESSION | {"web_interact", "web_audit", "web_close"}
 WIDTH = Annotated[int, Field(ge=240, le=1920)]
 HEIGHT = Annotated[int, Field(ge=200, le=1600)]
 URL = Annotated[str, Field(min_length=1, max_length=4096)]
@@ -149,10 +149,12 @@ class WebPlugin:
         output = ctx.state / "web-captures"
 
         def resolve(resolver, cid, action, args):
-            if action in NEW_SESSION:
-                url = args["url"]
+            if action in NEW_SESSION or (action == "web_audit" and not args.get("browser_session_id")):
+                url = args.get("url")
+                if not url:
+                    raise ValueError("Provide either `url` or `browser_session_id`.")
                 Origin.parse(url)
-                requested_project = args["project"]
+                requested_project = args.get("project")
             else:
                 session = pool.lookup(args["browser_session_id"], cid)
                 requested_project = session.project
@@ -250,6 +252,34 @@ class WebPlugin:
                 return await result(session, full_page, save_path, browser_session_id=browser_session_id, text_results=values)
 
         @mcp.tool(annotations=browser_action)
+        async def web_audit(
+            url: URL | None = None,
+            browser_session_id: str | None = None,
+            project: str | None = None,
+            width: WIDTH = 1280,
+            height: HEIGHT = 800,
+            wait_for: SELECTOR | None = None,
+            color_scheme: SCHEME = "light",
+        ) -> dict:
+            """Run a structured live UI & layout self-check on a local web app (pass either `url` for a one-shot check or an existing `browser_session_id`). Returns console/page/network errors, blank-screen detection, horizontal overflow elements, broken images, rendered text preview, headings, and clickable/fillable selector hints (前端项目自动验收体检：检测报错、白屏、横向溢出、裂图并返回可交互元素选择器，即使不看图片也能精准发现 UI 问题)."""
+            if browser_session_id:
+                cid, _, _ = ctx.current_call()
+                async with pool.use(browser_session_id, cid) as session, asyncio.timeout(30):
+                    out = await session.audit()
+                    out["browser_session_id"] = browser_session_id
+                    return out
+            if not url:
+                raise ValueError("Provide either `url` or `browser_session_id`.")
+            cid, resolved_project, authorized = active_grant()
+            session = await pool.create(Origin.parse(url), cid, resolved_project, authorized, width, height, color_scheme)
+            try:
+                async with asyncio.timeout(30):
+                    await session.goto(url, wait_for)
+                    return await session.audit()
+            finally:
+                await pool.close(session)
+
+        @mcp.tool(annotations=browser_action)
         async def web_close(browser_session_id: str) -> dict:
             """Close a private local web session and discard its browser state."""
             cid, _, _ = ctx.current_call()
@@ -259,7 +289,7 @@ class WebPlugin:
             await pool.close(session)
             return {"browser_session_id": browser_session_id, "closed": True}
 
-        ctx.register_tools(TOOLS, resolve, protects_publish=TOOLS - {"web_close"})
+        ctx.register_tools(TOOLS, resolve, protects_publish=TOOLS - {"web_close", "web_audit"})
         ctx.generated_downloads(self.permission_key, output)
         ctx.cleanup.append(partial(cleanup_captures, output))
         ctx.shutdown.append(pool.shutdown)

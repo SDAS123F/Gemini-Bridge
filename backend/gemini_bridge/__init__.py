@@ -1,3 +1,3 @@
 """Gemini Bridge local service and owner control plane."""
 
-__version__ = "0.1.8"
+__version__ = "0.1.6"

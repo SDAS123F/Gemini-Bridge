@@ -284,7 +284,7 @@ def add_file_tools(
         path: str,
         max_bytes: Annotated[int, Field(ge=1, le=MAX_IMAGE_BYTES)] = MAX_IMAGE_BYTES,
     ) -> list:
-        """View a local project image or a PNG returned by window_screenshot（查看本机图片）. Limits each call to 5 MiB."""
+        """View a local project image or a PNG returned by window_screenshot（查看已登记项目内图片；若图片在未登记目录如桌面或 D 盘其他文件夹，请改用 machine_read_image）. Limits each call to 5 MiB."""
         permissions = getattr(mcp, "permissions", None)
         target = Path(permissions.current_call()[1].targets[0]) if permissions else get_path(path)
         return await asyncio.to_thread(

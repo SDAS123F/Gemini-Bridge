@@ -5,7 +5,6 @@ import unittest
 
 from gemini_bridge.command_policy import command_prefix
 from gemini_bridge.control_store import KEYS, Problem, Store
-from gemini_bridge.i18n import save_ui_lang_pref
 
 
 class CommandPolicyTests(unittest.TestCase):
@@ -25,7 +24,6 @@ class CommandPolicyTests(unittest.TestCase):
         )
         for decision, summary, changes_policy in cases:
             with self.subTest(decision=decision), TemporaryDirectory() as name:
-                save_ui_lang_pref(Path(name), "zh-CN")
                 store = Store(Path(name) / "control.sqlite3")
                 store.sync_links("test", {"link": "test connection"})
                 args = {"command": "echo hello"}
@@ -56,7 +54,6 @@ class CommandPolicyTests(unittest.TestCase):
 
     def test_similar_approval_is_atomic_and_preserves_other_settings(self):
         with TemporaryDirectory() as name:
-            save_ui_lang_pref(Path(name), "zh-CN")
             store = Store(Path(name) / "control.sqlite3")
             store.sync_links("test", {"link": "test connection"})
             policy = dict.fromkeys(KEYS, "deny")
@@ -71,7 +68,6 @@ class CommandPolicyTests(unittest.TestCase):
                 ) for cmd in ("npm run test", "npm run test && printf extra")]
             items = {item["id"]: item for item in store.approvals()["items"]}
             self.assertEqual([o["decision"] for o in items[ids[0]]["allowOptions"]], ["allow_similar", "allow_all"])
-            self.assertEqual(items[ids[0]]["allowOptions"][0]["label"], "允许同类 (npm)")
             self.assertEqual([o["decision"] for o in items[ids[1]]["allowOptions"]], ["allow_all"])
             with self.assertRaisesRegex(Problem, "不能加入同类"):
                 store.decide(ids[1], "allow_similar", instance="test")

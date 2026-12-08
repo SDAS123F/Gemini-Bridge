@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gemini-bridge-machine"
+version = "0.1.0"
+description = "Antigravity-grade whole-machine fast search, directory exploration, symbol outline, and read-only inspection plugin for Gemini Bridge"
+requires-python = ">=3.11"
+dependencies = [
+    "gemini-bridge>=0.1,<0.2",
+    "Send2Trash>=2.2,<3",
+    "Pillow>=10",
+    "pypdf>=5",
+]
+
+[project.entry-points."gemini_bridge.plugins"]
+machine = "gemini_bridge_machine.plugin:plugin"
+machine_ops = "gemini_bridge_machine.ops_plugin:plugin"
+
+[tool.setuptools.packages.find]
+include = ["gemini_bridge_machine"]
+namespaces = false

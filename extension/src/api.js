@@ -179,9 +179,6 @@ export const chatTicket = (cid, path, draftToken, lookupOnly = false) =>
 export const setSessionMode = (cid, path, mode) =>
   request("session.mode", { cid, path, mode });
 
-export const setLanguage = (lang) =>
-  request("prefs.setLanguage", { lang: String(lang ?? "auto") });
-
 // 以下为独立桌面伴侣专属桥接调用（浏览器扩展环境不使用）
 export async function getDesktopInfo() {
   const api = await waitForDesktopApi();

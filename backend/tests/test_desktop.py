@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import http.client
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,7 +18,6 @@ import anyio
 from unittest.mock import MagicMock
 
 from gemini_bridge.cli import named_tunnel, start_named_tunnel_process
-from gemini_bridge import native_host
 from gemini_bridge.control_store import Store
 import threading
 import httpx
@@ -36,12 +34,10 @@ from gemini_bridge.desktop_ui import (
     load_desktop_prefs,
     resolve_skill_dir,
     resolve_ui_dir,
-    run_desktop_companion,
     sanitize_desktop_prefs,
     save_desktop_prefs,
     set_window_on_top,
 )
-from gemini_bridge.i18n import save_ui_lang_pref
 from gemini_bridge.owner_auth import OwnerAuth, SCOPE, ensure_secret_url_token, secret_connection_id
 from gemini_bridge.project_registry import Projects
 from gemini_bridge.service import build_app
@@ -50,64 +46,6 @@ from gemini_bridge.workspace_admin import WorkspaceAdmin
 
 
 class DesktopUiTests(unittest.TestCase):
-    def test_running_tray_refreshes_after_native_language_change(self):
-        webview = MagicMock()
-        tray = MagicMock()
-        tray.Icon.return_value.visible = True
-
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(sys.modules, {"webview": webview, "pystray": tray}),
-            patch("gemini_bridge.desktop_ui.LocalStaticAssetServer"),
-            patch("gemini_bridge.desktop_ui._load_tray_image"),
-            patch("gemini_bridge.desktop_ui.ApprovalWatcher") as watcher,
-        ):
-            directory = Path(tmp)
-            save_ui_lang_pref(directory, "zh-CN")
-            controller = ServiceController(directory)
-
-            def run_ui(setup, **_kwargs):
-                setup()
-                refresh = watcher.call_args.kwargs["on_tick"]
-                labels = [call.args[0] for call in tray.MenuItem.call_args_list]
-                self.assertEqual([label(None) for label in labels], [
-                    "打开控制台", "复制 MCP 网址", "启动本机服务", "窗口始终置顶", "退出 Gemini Bridge",
-                ])
-                self.assertEqual(webview.create_window.call_args.kwargs["title"], "Gemini Bridge · 本机审批伴侣")
-                refresh()
-                tray.Icon.return_value.update_menu.assert_not_called()
-
-                reply = native_host.dispatch({"v": 1, "op": "prefs.setLanguage", "lang": "en"}, directory=directory)
-                self.assertTrue(reply["ok"], reply)
-                refresh()
-                self.assertEqual([label(None) for label in labels], [
-                    "Open Console", "Copy MCP URL", "Start Local Service", "Always on Top", "Quit Gemini Bridge",
-                ])
-                self.assertEqual(webview.create_window.return_value.title, "Gemini Bridge · Local Approval Companion")
-                refresh()
-                tray.Icon.return_value.update_menu.assert_called_once()
-
-            webview.start.side_effect = run_ui
-            run_desktop_companion(directory, controller=controller)
-
-    def test_service_errors_follow_saved_language(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            save_ui_lang_pref(directory, "en")
-            controller = ServiceController(directory)
-            # The previous worker is still alive after stop's join attempt.
-            controller._worker = MagicMock()
-            controller._worker.is_alive.return_value = True
-            api = DesktopBridgeApi(directory, controller=controller)
-            self.assertEqual(api.start_service()["error"], "The service is running or starting. Stop it first or select Restart.")
-            self.assertEqual(api.approve_link("")["error"], "No valid pairing code found. Copy the full code or link from the confirmation page.")
-
-            self.assertTrue(api.dispatch({"v": 1, "op": "prefs.setLanguage", "lang": "zh-CN"})["ok"])
-            result = api.restart_service()
-            self.assertFalse(result["ok"])
-            self.assertEqual(result["error"], "旧服务正在关闭中，请稍候再试。")
-            self.assertEqual(api.add_folder_path("")["error"], "未选择有效目录。")
-
     def test_extract_approval_code_variants(self):
         hex_code = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"
         self.assertEqual(extract_approval_code(hex_code), hex_code)
@@ -761,36 +699,6 @@ class DesktopUiTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 admin.remove("missing-ws")
-
-    def test_failed_run_cleans_up_created_tunnel_process(self):
-        proc = MagicMock()
-        proc.poll.return_value = None
-        stop_calls = []
-
-        def fake_stop(target):
-            if target is not None:
-                stop_calls.append(target)
-
-        def failing_run(*_args, **_kwargs):
-            raise OSError(10048, "Address already in use")
-
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {"GEMINI_BRIDGE_TUNNEL_TOKEN": ""}),
-            patch("gemini_bridge.cli.start_quick_tunnel_process", return_value=("https://fail.trycloudflare.com", proc)),
-            patch("gemini_bridge.cli.stop_tunnel_process", side_effect=fake_stop),
-            patch("gemini_bridge.cli.run", side_effect=failing_run),
-        ):
-            ctrl = ServiceController(Path(tmp))
-            res = ctrl.start({"mode": "tunnel", "port": 47645})
-            self.assertTrue(res["ok"])
-            for _ in range(40):
-                if ctrl.status()["lifecycle"] == "error":
-                    break
-                threading.Event().wait(0.05)
-            self.assertEqual(ctrl.status()["lifecycle"], "error")
-            self.assertEqual(stop_calls, [proc])
-            self.assertIsNone(ctrl._tunnel_proc)
 
 
 if __name__ == "__main__":

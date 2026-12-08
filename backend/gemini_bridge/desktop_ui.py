@@ -25,7 +25,6 @@ from urllib.parse import urlsplit
 
 from . import native_host
 from .control_store import Store
-from .i18n import load_ui_lang_pref, resolve_lang, t
 from .owner_auth import OwnerAuth, TICKET, ensure_secret_url_token
 from .settings import read_json, state_dir, state_lock, write_json
 
@@ -55,7 +54,7 @@ def extract_approval_code(raw: str) -> str | None:
     return None
 
 
-def resolve_ui_dir(*, directory: Path | None = None) -> Path:
+def resolve_ui_dir() -> Path:
     """定位前端控制台静态资源目录（支持源码目录与打包目录）。"""
     env_dir = os.environ.get("GEMINI_BRIDGE_UI_DIR")
     candidates: list[Path] = []
@@ -69,7 +68,10 @@ def resolve_ui_dir(*, directory: Path | None = None) -> Path:
     for candidate in candidates:
         if (candidate / "index.html").is_file() and (candidate / "panel.js").is_file():
             return candidate.resolve()
-    raise FileNotFoundError(t("desktop.missing_ui_assets", directory=directory))
+    raise FileNotFoundError(
+        "未找到 Gemini Bridge 前端静态资源（index.html / panel.js），"
+        "请确认仓库 extension/src 完整或设置 GEMINI_BRIDGE_UI_DIR。"
+    )
 
 
 def resolve_skill_dir() -> Path | None:
@@ -341,11 +343,7 @@ class ServiceController:
             else:
                 self._prefs = save_desktop_prefs(self.directory, self._prefs)
             if self._worker is not None and self._worker.is_alive():
-                return {
-                    **self.status(),
-                    "ok": False,
-                    "error": t("desktop.service_already_running", directory=self.directory),
-                }
+                return {"ok": False, "error": "服务正在运行或启动中，请先停止或点击重启。", **self.status()}
             prefs = dict(self._prefs)
             self._run_seq += 1
             seq = self._run_seq
@@ -387,7 +385,6 @@ class ServiceController:
                 use_managed_tunnel = run_fn is None and prefs["mode"] == "tunnel"
                 if run_fn is None:
                     from .cli import run as run_fn
-                created_tunnel_proc = None
                 try:
                     external_tunnel = None
                     if use_managed_tunnel:
@@ -419,14 +416,9 @@ class ServiceController:
                                 stop_tunnel_process(old_proc)
                         if external_tunnel is None:
                             if token_val:
-                                t_origin, t_proc = start_named_tunnel_process(
-                                    token_val, origin_val, resolved_port, directory=self.directory
-                                )
+                                t_origin, t_proc = start_named_tunnel_process(token_val, origin_val, resolved_port)
                             else:
-                                t_origin, t_proc = start_quick_tunnel_process(
-                                    resolved_port, stop_event=stop_event, directory=self.directory
-                                )
-                            created_tunnel_proc = t_proc
+                                t_origin, t_proc = start_quick_tunnel_process(resolved_port, stop_event=stop_event)
                             with self._lock:
                                 if not stop_event.is_set():
                                     self._tunnel_proc = t_proc
@@ -435,8 +427,7 @@ class ServiceController:
                                     external_tunnel = (t_origin, t_proc)
                             if external_tunnel is None:
                                 stop_tunnel_process(t_proc)
-                                created_tunnel_proc = None
-                                raise InterruptedError(t("desktop.tunnel_cancelled", directory=self.directory))
+                                raise InterruptedError("Tunnel startup cancelled.")
                     if external_tunnel is not None:
                         run_fn(
                             self.directory,
@@ -455,15 +446,6 @@ class ServiceController:
                             stop_event=stop_event,
                         )
                 except BaseException as exc:
-                    if created_tunnel_proc is not None:
-                        from .cli import stop_tunnel_process
-
-                        with self._lock:
-                            if self._tunnel_proc is created_tunnel_proc:
-                                self._tunnel_proc = None
-                                self._tunnel_origin = ""
-                                self._tunnel_key = None
-                        stop_tunnel_process(created_tunnel_proc)
                     if not isinstance(exc, KeyboardInterrupt):
                         log_startup_failure(self.directory, exc)
                     with self._lock:
@@ -482,8 +464,9 @@ class ServiceController:
                         self._mcp_path = ""
                         self._service = None
 
-            self._worker = threading.Thread(target=worker, daemon=True)
-            self._worker.start()
+            t = threading.Thread(target=worker, daemon=True)
+            self._worker = t
+            t.start()
             return {"ok": True, **self.status()}
 
     def _stop_worker(self, *, keep_tunnel: bool = False) -> dict:
@@ -499,7 +482,6 @@ class ServiceController:
                     svc.should_exit = True
         if worker is not None and worker.is_alive():
             worker.join(timeout=8)
-        still_alive = worker is not None and worker.is_alive()
         with self._lock:
             if not keep_tunnel and self._tunnel_proc is not None:
                 from .cli import stop_tunnel_process
@@ -508,20 +490,14 @@ class ServiceController:
                 self._tunnel_proc = None
                 self._tunnel_origin = ""
                 self._tunnel_key = None
-            if not still_alive:
+            if worker is None or not worker.is_alive():
                 self._lifecycle = "stopped"
                 self._origin = ""
                 self._mcp_path = ""
                 self._service = None
                 if not keep_tunnel:
                     self._error = ""
-        if still_alive:
-            return {
-                **self.status(),
-                "ok": False,
-                "error": t("desktop.service_still_stopping", directory=self.directory),
-            }
-        return {"ok": True, **self.status()}
+            return {"ok": True, **self.status()}
 
     def stop(self) -> dict:
         return self._stop_worker(keep_tunnel=False)
@@ -530,9 +506,7 @@ class ServiceController:
         with self._lock:
             next_prefs = sanitize_desktop_prefs({**self._prefs, **(config or {})})
             keep = next_prefs["mode"] == "tunnel" and self._tunnel_proc is not None and self._tunnel_proc.poll() is None
-        stopped = self._stop_worker(keep_tunnel=keep)
-        if not stopped.get("ok"):
-            return stopped
+        self._stop_worker(keep_tunnel=keep)
         return self.start(config)
 
     def rotate_secret(self) -> dict:
@@ -626,46 +600,44 @@ class DesktopBridgeApi:
 
     def start_service(self, config: dict | None = None) -> dict:
         if self._controller is None:
-            return {"ok": False, "error": t("desktop.standalone_mode", directory=self.directory)}
+            return {"ok": False, "error": "当前以独立界面模式运行，请使用 gemini-bridge app 启停服务。"}
         return self._controller.start(config)
 
     def stop_service(self) -> dict:
         if self._controller is None:
-            return {"ok": False, "error": t("desktop.standalone_mode", directory=self.directory)}
+            return {"ok": False, "error": "当前以独立界面模式运行，请使用 gemini-bridge app 启停服务。"}
         return self._controller.stop()
 
     def restart_service(self, config: dict | None = None) -> dict:
         if self._controller is None:
-            return {"ok": False, "error": t("desktop.standalone_mode", directory=self.directory)}
+            return {"ok": False, "error": "当前以独立界面模式运行，请使用 gemini-bridge app 启停服务。"}
         return self._controller.restart(config)
 
     def rotate_secret_url(self) -> dict:
-        directory = self.directory
         if self._controller is not None:
             res = self._controller.rotate_secret()
-            return {"ok": True, "message": t("desktop.secret_rotated", directory=directory), **res}
-        ensure_secret_url_token(directory, rotate=True)
-        return {"ok": True, "message": t("desktop.secret_rotated_after_restart", directory=directory)}
+            return {"ok": True, "message": "已重置 256 位私密密钥，旧链接已立即失效。", **res}
+        ensure_secret_url_token(self.directory, rotate=True)
+        return {"ok": True, "message": "已重置私密密钥，重启服务后生效。"}
 
     def approve_link(self, raw_code: str) -> dict:
-        directory = self.directory
         code = extract_approval_code(raw_code)
         if not code:
-            return {"ok": False, "error": t("desktop.pairing_code_missing", directory=directory)}
+            return {"ok": False, "error": "未识别到有效的配对码，请完整复制确认页中的配对码或链接。"}
+        directory = self.directory
         runtime = read_json(directory / "runtime.json", {})
         if not runtime or not runtime.get("origin"):
-            return {"ok": False, "error": t("desktop.pairing_service_unavailable", directory=directory)}
+            return {"ok": False, "error": "本机 MCP 服务尚未就绪，请等待隧道启动后再配对。"}
         auth = OwnerAuth(directory / "owner.sqlite3", runtime["origin"], "registered project permissions")
         if not auth.approve(code):
-            return {"ok": False, "error": t("desktop.pairing_code_invalid", directory=directory)}
-        return {"ok": True, "message": t("desktop.pairing_approved", directory=directory)}
+            return {"ok": False, "error": "配对码无效、已使用或已过期，请在 Gemini 客户端重新发起连接。"}
+        return {"ok": True, "message": "已批准配对！请回到浏览器确认页点击「继续」完成连接。"}
 
     def add_folder_path(self, folder_path: str) -> dict:
         """将指定目录加入工作区白名单（服务在线时热添加，离线时直接写入配置）。"""
-        directory = self.directory
         cleaned = (folder_path or "").strip()
         if not cleaned:
-            return {"ok": False, "error": t("desktop.no_folder_selected", directory=directory)}
+            return {"ok": False, "error": "未选择有效目录。"}
         # 优先尝试通过运行中的控制面热添加（无需重启服务）
         reply = self.dispatch({"v": 1, "op": "projects.add", "path": cleaned})
         if reply.get("ok"):
@@ -676,10 +648,10 @@ class DesktopBridgeApi:
                 "path": cleaned,
             }
         # 服务离线时回退到直接修改 projects.json
-        error = reply.get("error", {})
-        if error.get("code") == "unavailable":
+        if reply.get("error", {}).get("code") == "unavailable":
             from .cli import edit_projects
 
+            directory = self.directory
             args = SimpleNamespace(
                 command="add",
                 path=Path(cleaned),
@@ -693,22 +665,21 @@ class DesktopBridgeApi:
                     project_id = edit_projects(directory, args)
                 return {"ok": True, "projectId": project_id, "path": cleaned}
             except (ValueError, OSError) as exc:
-                return {"ok": False, "error": t("desktop.add_folder_error", directory=directory, detail=exc)}
-        return {"ok": False, "error": error.get("message") or t("desktop.add_folder_failed", directory=directory)}
+                return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": reply.get("error", {}).get("message") or "添加目录失败。"}
 
     def remove_project(self, project_id: str) -> dict:
         """从工作区白名单移除指定项目（不删除磁盘文件；离线时直接更新 projects.json）。"""
-        directory = self.directory
         cleaned = (project_id or "").strip()
         if not cleaned:
-            return {"ok": False, "error": t("desktop.no_workspace_selected", directory=directory)}
+            return {"ok": False, "error": "未指定要移除的工作区。"}
         reply = self.dispatch({"v": 1, "op": "projects.remove", "projectId": cleaned})
         if reply.get("ok"):
             return {"ok": True, **(reply.get("data") or {})}
-        error = reply.get("error", {})
-        if error.get("code") == "unavailable":
+        if reply.get("error", {}).get("code") == "unavailable":
             from .cli import config as read_projects_config, edit_projects
 
+            directory = self.directory
             args = SimpleNamespace(command="remove", name=cleaned)
             try:
                 with state_lock(directory):
@@ -721,12 +692,12 @@ class DesktopBridgeApi:
                     "projectsCount": len(latest.get("projects") or {}),
                 }
             except (ValueError, OSError) as exc:
-                return {"ok": False, "error": t("desktop.remove_workspace_error", directory=directory, detail=exc)}
-        return {"ok": False, "error": error.get("message") or t("desktop.remove_workspace_failed", directory=directory)}
+                return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": reply.get("error", {}).get("message") or "移除工作区失败。"}
 
     def pick_folder_and_add(self) -> dict:
         if self._window is None:
-            return {"ok": False, "error": t("desktop.window_not_ready", directory=self.directory)}
+            return {"ok": False, "error": "窗口尚未初始化。"}
         import webview  # type: ignore
 
         dialog_type = getattr(webview, "FileDialog", None)
@@ -748,14 +719,14 @@ class DesktopBridgeApi:
                 return {
                     "ok": False,
                     "alwaysOnTop": self._user_pinned,
-                    "error": t("desktop.toggle_pin_failed", directory=self.directory),
+                    "error": "切换窗口置顶失败",
                 }
         self._user_pinned = target
         return {"ok": True, "alwaysOnTop": self._user_pinned}
 
     def open_skill_folder(self) -> dict:
         if not self._skill_dir or not self._skill_dir.is_dir():
-            return {"ok": False, "error": t("desktop.missing_skill_folder", directory=self.directory)}
+            return {"ok": False, "error": "未找到内置 Skill 目录。"}
         try:
             if sys.platform == "win32":
                 os.startfile(str(self._skill_dir))  # type: ignore[attr-defined]
@@ -765,7 +736,7 @@ class DesktopBridgeApi:
                 subprocess.Popen(["xdg-open", str(self._skill_dir)])
             return {"ok": True, "path": str(self._skill_dir)}
         except OSError as exc:
-            return {"ok": False, "error": t("desktop.open_skill_folder_error", directory=self.directory, detail=exc)}
+            return {"ok": False, "error": str(exc)}
 
 
 class SingleInstanceGuard:
@@ -848,13 +819,11 @@ class SingleInstanceGuard:
 class ApprovalWatcher:
     """后台监测本地待审批队列与单实例唤醒信号，有新审批时自动唤起并临时置顶桌面伴侣窗口。"""
 
-    def __init__(self, directory: Path, on_new_pending, on_all_cleared, *,
-                 on_wakeup=None, on_tick=None, interval: float = 0.8):
+    def __init__(self, directory: Path, on_new_pending, on_all_cleared, *, on_wakeup=None, interval: float = 0.8):
         self.directory = directory
         self.on_new_pending = on_new_pending
         self.on_all_cleared = on_all_cleared
         self.on_wakeup = on_wakeup
-        self.on_tick = on_tick
         self.interval = interval
         self._stop = threading.Event()
         self._seen_pending: set[str] = set()
@@ -913,8 +882,6 @@ class ApprovalWatcher:
             try:
                 self._check_wakeup()
                 self.poll_once()
-                if self.on_tick is not None:
-                    self.on_tick()
             except Exception:
                 continue
 
@@ -1056,11 +1023,13 @@ def run_desktop_companion(
     try:
         import webview  # type: ignore
     except ImportError as exc:
-        raise ValueError(t("desktop.missing_dependencies", directory=directory)) from exc
+        raise ValueError(
+            "桌面伴侣依赖尚未安装，请先运行：pip install -e './backend[desktop]'（或使用 scripts/install.ps1 -Desktop）。"
+        ) from exc
 
     _set_windows_app_user_model_id()
 
-    ui_dir = resolve_ui_dir(directory=directory)
+    ui_dir = resolve_ui_dir()
     window_icon = _resolve_window_icon(ui_dir, directory)
     assets = LocalStaticAssetServer(ui_dir)
     assets.start()
@@ -1068,11 +1037,9 @@ def run_desktop_companion(
     api = DesktopBridgeApi(directory, managed_state=managed_state, controller=controller)
     exiting = threading.Event()
     tray_holder: dict = {"icon": None}
-    lang = resolve_lang(load_ui_lang_pref(directory))
-    tray_lang = lang
 
     window = webview.create_window(
-        title=t("desktop.window_title", lang=lang),
+        title="Gemini Bridge · 本机审批伴侣",
         url=assets.index_url,
         js_api=api,
         width=440,
@@ -1135,27 +1102,11 @@ def run_desktop_companion(
 
     window.events.closing += on_closing
 
-    def refresh_language():
-        nonlocal lang, tray_lang
-        if exiting.is_set():
-            return
-        # Native Messaging and the companion run in separate processes, so
-        # read their shared preference even when the companion is hidden.
-        lang = resolve_lang(load_ui_lang_pref(directory))
-        icon = tray_holder["icon"]
-        if icon is not None and icon.visible and tray_lang != lang:
-            icon.update_menu()
-            tray_lang = lang
-        title = t("desktop.window_title", lang=lang)
-        if window.events.loaded.is_set() and window.title != title:
-            window.title = title
-
     watcher = ApprovalWatcher(
         directory,
         on_new_pending=lambda _ids: show_window(focus_approvals=True, force_top=True),
         on_all_cleared=clear_temp_top,
         on_wakeup=lambda: show_window(focus_approvals=False, force_top=False),
-        on_tick=refresh_language,
     )
 
     def start_tray():
@@ -1190,28 +1141,27 @@ def run_desktop_companion(
             else:
                 controller.start()
 
-        def label(key):
-            return lambda _item: t(key, lang=lang)
-
-        def service_label(_item):
-            running = controller.status()["lifecycle"] in ("running", "starting")
-            key = "desktop.tray_stop_service" if running else "desktop.tray_start_service"
-            return t(key, lang=lang)
-
         items = [
-            pystray.MenuItem(label("desktop.tray_open_console"), lambda _i, _m: show_window(), default=True),
-            pystray.MenuItem(label("desktop.tray_copy_mcp_url"), copy_endpoint_action),
+            pystray.MenuItem("打开控制台", lambda _i, _m: show_window(), default=True),
+            pystray.MenuItem("复制 MCP 网址", copy_endpoint_action),
         ]
         if controller is not None:
-            items.append(pystray.MenuItem(service_label, toggle_service_action))
+            items.append(
+                pystray.MenuItem(
+                    lambda _item: "停止本机服务"
+                    if controller.status()["lifecycle"] in ("running", "starting")
+                    else "启动本机服务",
+                    toggle_service_action,
+                )
+            )
         items.extend([
             pystray.MenuItem(
-                label("desktop.tray_pin_window"),
+                "窗口始终置顶",
                 toggle_pin_action,
                 checked=lambda _item: api.user_pinned,
             ),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem(label("desktop.tray_quit"), lambda _i, _m: shutdown_all()),
+            pystray.MenuItem("退出 Gemini Bridge", lambda _i, _m: shutdown_all()),
         ])
         menu = pystray.Menu(*items)
         icon = pystray.Icon("gemini-bridge", _load_tray_image(ui_dir), "Gemini Bridge", menu)

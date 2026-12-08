@@ -3,8 +3,6 @@ import os
 import re
 import shlex
 
-from .i18n import load_ui_lang_pref, resolve_lang, t
-
 PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", re.ASCII)
 SHELL_SYNTAX = frozenset("|&;<>`$(){}[]*?~#\\\n\r")
 HIGH_RISK = {
@@ -69,18 +67,12 @@ def valid_prefixes(value):
     )
 
 
-def command_allow_options(prefix, prefixes, *, lang=None, directory=None):
-    effective = resolve_lang(lang if lang is not None else load_ui_lang_pref(directory))
+def command_allow_options(prefix, prefixes):
     options = []
     if prefix is not None and prefix not in prefixes and len(prefixes) < 64:
-        options.append({
-            "decision": "allow_similar",
-            "label": t("command.allow_similar", lang=effective, prefix=prefix),
-            "prefix": prefix,
-        })
+        options.append({"decision": "allow_similar", "label": f"允许同类 ({prefix})", "prefix": prefix})
     options.append({
-        "decision": "allow_all",
-        "label": t("command.allow_all", lang=effective),
-        "hint": t("command.allow_all_hint", lang=effective),
+        "decision": "allow_all", "label": "允许所有命令",
+        "hint": "该连接以后可在本项目发起任意命令，按你的本机系统账号权限运行。",
     })
     return options

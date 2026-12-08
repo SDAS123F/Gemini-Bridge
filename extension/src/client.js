@@ -56,7 +56,6 @@ function normalizeDashboard(raw) {
     lastToolCall: raw?.lastToolCall ?? null,
     ownerNotes: Array.isArray(raw?.ownerNotes) ? raw.ownerNotes : [],
     chatSessions: Array.isArray(raw?.chatSessions) ? raw.chatSessions : [],
-    uiLanguage: raw?.uiLanguage && typeof raw.uiLanguage === "object" ? raw.uiLanguage : null,
     mode: raw?.mode ?? (IS_LIVE ? "local" : "preview"),
   };
 }
@@ -115,19 +114,6 @@ export async function cancelNote(id) {
 export async function setSessionMode(cid, path, mode) {
   if (!IS_LIVE) return (await ensureMock()).setSessionMode(cid, path, mode);
   return realApi.setSessionMode(cid, path, mode);
-}
-
-export async function setLanguage(lang) {
-  if (!IS_LIVE) {
-    return {
-      uiLanguage: {
-        pref: String(lang ?? "auto"),
-        effective: lang === "en" ? "en" : lang === "zh-CN" ? "zh-CN" : "en",
-        supported: ["en", "zh-CN"],
-      },
-    };
-  }
-  return realApi.setLanguage(lang);
 }
 
 export async function listActivity(cursor = null) {

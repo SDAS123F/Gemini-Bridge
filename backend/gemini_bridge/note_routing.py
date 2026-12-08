@@ -60,13 +60,13 @@ class NoteRouting:
 
     def _insert_note(self, db, text, cid, mode, sender, scope, token=None):
         if not isinstance(text, str) or not text.strip() or not isinstance(cid, str) or not cid.strip():
-            raise Problem("invalid_request", self._text("note.text_and_connection_required"))
+            raise Problem("invalid_request", "Expected non-empty note text and connection ID.")
         if mode not in ("note", "steer"):
-            raise Problem("invalid_request", self._text("note.invalid_mode"))
+            raise Problem("invalid_request", "Unknown owner note mode.")
         if not isinstance(sender, str) or not sender.strip() or len(sender) > 64 or not sender.isprintable():
-            raise Problem("invalid_request", self._text("note.invalid_sender"))
+            raise Problem("invalid_request", "Expected a sender name of 1 to 64 printable characters.")
         if self.note_instance is None:
-            raise Problem("unavailable", self._text("note.mailbox_unavailable"))
+            raise Problem("unavailable", "Mailbox unavailable for this service.")
         return db.execute(
             """INSERT INTO owner_notes(id,instance,cid,text,mode,sender,scope,session_token,status,created_at)
                VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING *""",
@@ -78,12 +78,12 @@ class NoteRouting:
         if scope is None:
             scope = "session" if session_path is not None else "unassigned"
         if scope not in ("session", "global", "unassigned"):
-            raise Problem("invalid_request", self._text("note.invalid_scope"))
+            raise Problem("invalid_request", "Unknown owner note scope.")
         if scope == "session":
             if not isinstance(session_path, str) or not session_path or not isinstance(cid, str) or cid == "*":
-                raise Problem("invalid_request", self._text("note.session_fields_required"))
+                raise Problem("invalid_request", "Session delivery requires cid and sessionPath.")
         elif session_path is not None:
-            raise Problem("invalid_request", self._text("note.chat_path_requires_session"))
+            raise Problem("invalid_request", "Only session delivery accepts a chat path.")
         with self.tx() as db:
             token = None
             if scope == "session":
@@ -93,7 +93,7 @@ class NoteRouting:
                     (self.note_instance, cid, session_path),
                 ).fetchone()
                 if not chat:
-                    raise Problem("not_found", self._text("note.session_not_linked"))
+                    raise Problem("not_found", "会话尚未绑定此连接，请先激活当前聊天。")
                 token = chat["token"]
             row = self._insert_note(db, text, cid, mode, sender, scope, token)
             return self._note(db, row)
@@ -144,7 +144,7 @@ class NoteRouting:
     def issue_reply(self, cid, token, sender):
         with self.tx() as db:
             if not self._linked_session(db, cid, token):
-                raise Problem("not_found", self._text("note.inactive_chat"))
+                raise Problem("not_found", "Cannot bind a reply to an inactive chat.")
             now = time.time()
             db.execute("DELETE FROM reply_bindings WHERE expires<?", (now,))
             reply_id = secrets.token_hex(12)

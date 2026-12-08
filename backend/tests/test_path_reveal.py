@@ -51,7 +51,7 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_frames(self):
         with patch.object(native_host, "desktop_available", return_value=True), patch.object(
-                native_host, "show_target", side_effect=lambda d, **_: dict(d, revealed=True)) as show:
+                native_host, "show_target", side_effect=lambda d: dict(d, revealed=True)) as show:
             self.assertTrue((await self.frame("dashboard.get"))["data"]["capabilities"]["pathReveal"])
             for value, params, kind, target in [
                 (self.file.name, {}, "file", self.file), (str(self.file), {}, "file", self.file),
@@ -74,27 +74,6 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await self.frame("path.reveal",path=str(self.outside)))["ok"])
             self.assertEqual((await self.frame("path.reveal",path=str(self.state)))["error"]["code"], "invalid_path")
 
-    async def test_native_workspace_and_reveal_errors_follow_language_changes(self):
-        cases = [
-            ("unknown", {}, "unsupported", "Unknown native operation.", "未知的本机操作。"),
-            ("projects.remove", {"projectId": "missing"}, "not_found",
-             "Workspace “missing” does not exist or was removed.", "工作区「missing」不存在或已被移除。"),
-            ("path.reveal", {"path": "missing"}, "not_found",
-             "The file or directory was not found on this computer.", "本机找不到该文件或目录。"),
-            ("path.reveal", {"path": self.file.name}, "unavailable",
-             "No file manager is available on the local desktop.", "当前本机桌面没有可用的文件管理器。"),
-        ]
-        with patch.object(path_reveal, "desktop_available", return_value=False):
-            for language in ("en", "zh-CN"):
-                self.assertTrue((await self.frame("prefs.setLanguage", lang=language))["ok"])
-                for op, fields, code, english, chinese in cases:
-                    with self.subTest(language=language, op=op, fields=fields):
-                        response = await self.frame(op, **fields)
-                        self.assertEqual(response, {
-                            "v": 1, "ok": False,
-                            "error": {"code": code, "message": english if language == "en" else chinese},
-                        })
-
     async def test_relative_path_falls_back_to_unique_other_workspace(self):
         other = self.root / "bridge"
         other.mkdir()
@@ -113,7 +92,7 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
         self.admin.add(str(third), "third")
 
         with patch.object(native_host, "desktop_available", return_value=True), patch.object(
-                native_host, "show_target", side_effect=lambda d, **_: dict(d, revealed=True)):
+                native_host, "show_target", side_effect=lambda d: dict(d, revealed=True)):
             # 当前选中 demo，但相对路径仅在 bridge 中唯一存在 -> 自动定位
             res = await self.frame("path.reveal", path="only_in_bridge.js", projectId="demo")
             self.assertTrue(res["ok"], res)

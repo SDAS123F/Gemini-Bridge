@@ -9,7 +9,6 @@ from unittest.mock import patch
 import httpx
 
 from gemini_bridge.control_store import Problem, Store
-from gemini_bridge.i18n import save_ui_lang_pref
 from gemini_bridge.native_host import dispatch
 from gemini_bridge.owner_auth import secret_connection_id
 from gemini_bridge.service import build_app
@@ -42,7 +41,6 @@ class ChatTicketTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             state, project = Path(folder) / "state", Path(folder) / "demo"
             state.mkdir()
-            save_ui_lang_pref(state, "zh-CN")
             project.mkdir()
             (state / "projects.json").write_text(json.dumps({"default": "demo", "projects": {
                 "demo": {"root": str(project), "tasks": {}, "instructions": []}}}))
@@ -95,7 +93,6 @@ class ChatTicketTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             state, project = Path(folder) / "state", Path(folder) / "demo"
             state.mkdir()
-            save_ui_lang_pref(state, "zh-CN")
             project.mkdir()
             (project / "readme.txt").write_text("hello")
             (state / "projects.json").write_text(json.dumps({"default": "demo", "projects": {

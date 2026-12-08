@@ -7,10 +7,8 @@ import sqlite3
 import time
 import uuid
 from contextlib import closing, contextmanager
-from pathlib import Path
 
 from .command_policy import command_allow_options, command_prefix, valid_prefixes
-from .i18n import load_ui_lang_pref, resolve_lang, t
 from .note_routing import NoteRouting, Problem, stamp
 
 MODES = {"allow", "ask", "deny"}
@@ -23,7 +21,6 @@ class Store(NoteRouting):
     def __init__(self, path, *, note_instance=""):
         self.note_instance = note_instance
         self.path = path
-        self.directory = Path(path).parent
         with self.tx() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,label TEXT NOT NULL);
@@ -89,12 +86,6 @@ class Store(NoteRouting):
         finally:
             db.close()
 
-    def language(self):
-        return resolve_lang(load_ui_lang_pref(self.directory))
-
-    def _text(self, key, **kwargs):
-        return t(key, directory=self.directory, **kwargs)
-
     @staticmethod
     def _generate_session_ticket() -> str:
         raw = secrets.token_hex(6).upper()
@@ -104,26 +95,25 @@ class Store(NoteRouting):
         """Local control plane only. The first registration opts this connection into ticket checks."""
         permanent = isinstance(path, str) and re.fullmatch(r"/(?:u/\d+/)?app/[\w-]{1,160}", path)
         if not permanent and not (isinstance(path, str) and re.fullmatch(r"draft:[0-9a-f-]{36}", path)):
-            raise Problem("invalid_request", self._text("session.invalid_path"))
+            raise Problem("invalid_request", "无效的聊天路径。")
         if not isinstance(cid, str) or (draft_token is not None and not isinstance(draft_token, str)):
-            raise Problem("invalid_request", self._text("session.invalid_connection_or_draft"))
+            raise Problem("invalid_request", "无效的连接或草稿凭证。")
         with self.tx() as db:
             if not db.execute("SELECT 1 FROM current_links WHERE instance=? AND cid=?", (instance, cid)).fetchone():
-                raise Problem("not_found", self._text("session.connection_unavailable"))
+                raise Problem("not_found", "连接已失效，请重新选择连接。")
             row = db.execute(
                 "SELECT token, mode, revision FROM chat_sessions WHERE cid=? AND chat_path=?", (cid, path)
             ).fetchone()
             if row:
                 if draft_token and row["token"] != draft_token:
-                    raise Problem("conflict", self._text("session.draft_mismatch"))
+                    raise Problem("conflict", "当前草稿与本聊天的凭证不一致，请检查后再填入。")
                 return {"sessionToken": row["token"], "mode": row["mode"], "revision": row["revision"]}
             if lookup_only:
                 return {"sessionToken": None}
             if draft_token:
                 draft = self.get_chat_session(db, cid, draft_token)
                 if not draft or not draft["path"].startswith("draft:"):
-                    key = "session.ticket_mismatch" if permanent else "session.draft_wrong_connection"
-                    raise Problem("conflict", self._text(key))
+                    raise Problem("conflict", "凭证与当前聊天不匹配。" if permanent else "草稿凭证不属于此连接的新聊天。")
                 if permanent:
                     db.execute("UPDATE chat_sessions SET chat_path=? WHERE cid=? AND token=?", (path, cid, draft_token))
                     for tbl in ("active_tool_calls", "last_tool_calls"):
@@ -154,21 +144,21 @@ class Store(NoteRouting):
                 return None
             if session := self.get_chat_session(db, cid, token):
                 return session
-        raise PermissionError(self._text("session.ticket_required"))
+        raise PermissionError("会话凭证缺少或无效，本次工具未执行。请在当前聊天点「填入凭证」，亲自发送后再重试。")
 
     def set_chat_mode(self, instance, cid, path, mode):
         if not isinstance(cid, str) or not isinstance(path, str) or mode not in SESSION_MODES:
-            raise Problem("invalid_request", self._text("session.invalid_mode"))
+            raise Problem("invalid_request", "无效的会话权限参数。")
         with self.tx() as db:
             if not db.execute("SELECT 1 FROM current_links WHERE instance=? AND cid=?", (instance, cid)).fetchone():
-                raise Problem("not_found", self._text("session.connection_unavailable"))
+                raise Problem("not_found", "连接已失效，请重新选择连接。")
             row = db.execute(
                 "UPDATE chat_sessions SET mode=?, revision=revision+1 WHERE cid=? AND chat_path=? "
                 "RETURNING token, mode, revision",
                 (mode, cid, path),
             ).fetchone()
             if not row:
-                raise Problem("not_found", self._text("session.no_ticket"))
+                raise Problem("not_found", "当前会话尚未登记凭证，请先点「填入凭证」。")
             token = row["token"]
             for apr in db.execute(
                 "SELECT * FROM approvals WHERE cid=? AND status IN ('pending','approved')", (cid,)
@@ -178,7 +168,7 @@ class Store(NoteRouting):
                 except ValueError:
                     snap = None
                 if isinstance(snap, dict) and isinstance(snap.get("session"), dict) and snap["session"].get("token") == token:
-                    self.finish(db, apr, "stale", self._text("activity.session_changed"))
+                    self.finish(db, apr, "stale", "会话权限已更新，请重新发起请求。")
             return {"cid": cid, "path": path, "mode": row["mode"], "revision": row["revision"]}
 
     def list_chat_sessions(self, instance):
@@ -204,7 +194,7 @@ class Store(NoteRouting):
                 "SELECT * FROM approvals WHERE instance<>? AND status IN ('pending','approved')",
                 (instance,),
             ).fetchall():
-                self.finish(db, row, "stale", self._text("activity.connection_changed"))
+                self.finish(db, row, "stale", "连接地址已变，请在新连接下重新发起请求。")
             previous = db.execute("SELECT data FROM catalogs WHERE instance=?", (instance,)).fetchone()
             if previous:
                 old = json.loads(previous["data"])
@@ -224,7 +214,7 @@ class Store(NoteRouting):
                             (instance, project),
                         ).fetchall()
                         for row in rows:
-                            self.finish(db, row, "stale", self._text("activity.project_changed"))
+                            self.finish(db, row, "stale", "项目路径或任务配置已更新。")
             db.execute("INSERT OR REPLACE INTO catalogs VALUES (?,?)", (instance, json.dumps(config)))
 
     def reset_plugin_grants(self, db, links):
@@ -243,7 +233,7 @@ class Store(NoteRouting):
         with self.tx() as db:
             row = db.execute("SELECT data FROM catalogs WHERE instance=?", (instance,)).fetchone()
         if not row:
-            raise Problem("unavailable", self._text("approval.catalog_unavailable"))
+            raise Problem("unavailable", "无法读取正在运行的服务的项目清单。")
         return json.loads(row[0])
 
     def sync_links(self, instance, links):
@@ -261,7 +251,7 @@ class Store(NoteRouting):
 
     def save(self, project, policy, revision, projects, plugins, *, commands=False):
         if not isinstance(project, str) or project not in projects or not isinstance(policy, dict):
-            raise Problem("invalid_policy", self._text("approval.invalid_policy"))
+            raise Problem("invalid_policy", "Unknown project or invalid policy.")
         tasks = policy.get("tasks")
         plugin_modes = policy.get("plugins")
         required = KEYS | {"tasks", "plugins", "connectionId"}
@@ -280,14 +270,14 @@ class Store(NoteRouting):
             or set(plugin_modes) - plugins
             or any(v not in MODES for v in plugin_modes.values())
         ):
-            raise Problem("invalid_policy", self._text("approval.invalid_policy_options"))
+            raise Problem("invalid_policy", "Invalid permission names, modes or revision.")
         cid = policy["connectionId"]
         with self.tx() as db:
             if not db.execute("SELECT 1 FROM current_links WHERE cid=?", (cid,)).fetchone():
-                raise Problem("unknown_connection", self._text("approval.unknown_connection"))
+                raise Problem("unknown_connection", "Unknown connection.")
             saved_revision, previous = self.policy(db, cid, project)
             if saved_revision != revision:
-                raise Problem("revision_conflict", self._text("approval.policy_revision_conflict"))
+                raise Problem("revision_conflict", "权限已被修改，请刷新后再保存。")
             policy = dict(policy)
             if commands:
                 policy.setdefault("command", previous.get("command", "ask"))
@@ -303,7 +293,7 @@ class Store(NoteRouting):
                 project,
                 "policy.save",
                 "succeeded",
-                self._text("activity.policy_saved", revision=revision + 1),
+                f"已保存项目权限，版本 {revision + 1}。",
             )
             self.stale_approvals(db, cid, project)
         return {"projectId": project, "policy": policy, "revision": revision + 1}
@@ -314,7 +304,7 @@ class Store(NoteRouting):
             WHERE cid=? AND project=? AND status IN ('pending','approved') AND id IS NOT ?""",
             (cid, project, keep),
         ).fetchall():
-            self.finish(db, row, "stale", self._text("approval.policy_changed"))
+            self.finish(db, row, "stale", "项目权限已更新，请重新发起请求。")
 
     @staticmethod
     def event(db, aid, cid, project, action, status, summary, log=None):
@@ -325,9 +315,7 @@ class Store(NoteRouting):
 
     def finish(self, db, row, status, summary, result=None, log=None):
         db.execute(
-            """UPDATE approvals SET status=?,result=?,
-               impact=coalesce(json_extract(snapshot,'$.displayImpact'),impact),
-               args=NULL,snapshot=NULL WHERE id=?""",
+            "UPDATE approvals SET status=?,result=?,args=NULL,snapshot=NULL WHERE id=?",
             (status, result, row["id"]),
         )
         self.event(db, row["id"], row["cid"], row["project"], row["action"], status, summary, log)
@@ -337,11 +325,11 @@ class Store(NoteRouting):
             "SELECT * FROM approvals WHERE expires<=? AND status IN ('pending','approved')",
             (time.time(),),
         ).fetchall():
-            self.finish(db, row, "expired", self._text("activity.expired"))
+            self.finish(db, row, "expired", "审批已过期。")
 
     def enqueue(
         self, db, instance, cid, project, action, targets, impact, diff, args, signature, revision,
-        *, project_asks=True, display_impact=None, lang=None,
+        *, project_asks=True,
     ):
         self.expire(db)
         if (
@@ -350,26 +338,16 @@ class Store(NoteRouting):
             ).fetchone()[0]
             >= 64
         ):
-            raise Problem("queue_full", self._text("approval.queue_full"))
+            raise Problem("queue_full", "审批队列已满。")
         if isinstance(signature, dict) and signature.get("permissions"):
-            lang = lang or self.language()
             options = []
             if project_asks:
                 if action == "run_command":
                     _, policy = self.policy(db, cid, project)
-                    options = command_allow_options(
-                        command_prefix(args["command"]), policy.get("commandAllowPrefixes", []), lang=lang,
-                    )
+                    options = command_allow_options(command_prefix(args["command"]), policy.get("commandAllowPrefixes", []))
                 else:
-                    options = [{
-                        "decision": "allow_all",
-                        "label": t("approval.allow_all.label", lang=lang),
-                        "hint": t("approval.allow_all.hint", lang=lang),
-                    }]
+                    options = [{"decision": "allow_all", "label": "允许全部", "hint": "将本项目对应的权限设为允许。"}]
             signature = dict(signature, allowOptions=options)
-            if display_impact is not None and display_impact != impact:
-                # Keep impact itself stable for execution revalidation, including older approvals.
-                signature["displayImpact"] = display_impact
         aid, now = uuid.uuid4().hex, time.time()
         db.execute(
             "INSERT INTO approvals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
@@ -390,7 +368,7 @@ class Store(NoteRouting):
                 "pending",
             ),
         )
-        self.event(db, aid, cid, project, action, "pending", display_impact if display_impact is not None else impact)
+        self.event(db, aid, cid, project, action, "pending", impact)
         return aid
 
     @staticmethod
@@ -403,7 +381,7 @@ class Store(NoteRouting):
             "projectId": row["project"],
             "targets": json.loads(row["targets"]),
             "diff": row["diff"],
-            "impact": row["display_impact"] if row["display_impact"] is not None else row["impact"],
+            "impact": row["impact"],
             "createdAt": stamp(row["created"]),
             "expiresAt": stamp(row["expires"]),
             "status": "running" if row["status"] == "approved" else row["status"],
@@ -426,32 +404,29 @@ class Store(NoteRouting):
             "cancel": "cancelled",
         }.get(decision)
         if not state or (cid is not None and decision != "cancel"):
-            raise Problem("invalid_decision", self._text("approval.invalid_decision"))
+            raise Problem("invalid_decision", "Unknown decision.")
         with self.tx() as db:
             self.expire(db)
-            query = """SELECT a.*,json_extract(a.snapshot,'$.replyNotice') AS reply_notice,
-                              json_extract(a.snapshot,'$.displayImpact') AS display_impact,c.label
-                       FROM approvals a JOIN connections c ON c.id=a.cid WHERE a.id=?"""
+            query = "SELECT a.*,json_extract(a.snapshot,'$.replyNotice') AS reply_notice,c.label FROM approvals a JOIN connections c ON c.id=a.cid WHERE a.id=?"
             row = db.execute(query, (aid,)).fetchone()
             if not row or (cid is not None and row["cid"] != cid) or (
                 instance is not None and row["instance"] != instance
             ):
-                raise Problem("not_found", self._text("approval.unknown_request"))
+                raise Problem("not_found", "Unknown approval.")
             if row["status"] != "pending" and not (
                 state == "cancelled" and row["status"] == "approved"
             ):
-                raise Problem("already_decided", self._text("approval.already_decided"))
+                raise Problem("already_decided", "审批已处理或过期。")
             if decision in ("allow_all", "allow_similar"):
                 self.allow_all(db, row, instance, decision)
             elif state == "approved":
                 db.execute("UPDATE approvals SET status=? WHERE id=?", (state, aid))
                 self.event(
                     db, aid, row["cid"], row["project"], row["action"], "approved",
-                    self._text("activity.allow_once"),
+                    "已批准（仅本次）。",
                 )
             else:
-                key = "activity.denied" if state == "denied" else "activity.cancelled"
-                self.finish(db, row, state, self._text(key))
+                self.finish(db, row, state, "请求已拒绝。" if state == "denied" else "请求已取消。")
             return self.item(db.execute(query, (aid,)).fetchone())
 
     def allow_all(self, db, row, instance, decision="allow_all"):
@@ -459,20 +434,20 @@ class Store(NoteRouting):
         if row["instance"] != instance or not db.execute(
             "SELECT 1 FROM current_links WHERE instance=? AND cid=?", (instance, cid)
         ).fetchone():
-            raise Problem("unknown_connection", self._text("approval.connection_unavailable"))
+            raise Problem("unknown_connection", "此审批的连接已不可用。")
 
         revision, policy = self.policy(db, cid, project)
         if revision != row["revision"]:
-            raise Problem("revision_conflict", self._text("approval.policy_changed"))
+            raise Problem("revision_conflict", "项目权限已更新，请重新发起请求。")
 
         snapshot = json.loads(row["snapshot"])
         if not isinstance(snapshot, dict) or not snapshot.get("permissions"):
             raise Problem(
                 "approval_refresh_required",
-                self._text("approval.legacy"),
+                "此审批由旧版本创建。可允许一次，或重新发起后再选择允许全部。",
             )
         if snapshot.get("allowOptions") == []:
-            raise Problem("invalid_decision", self._text("approval.only_once"))
+            raise Problem("invalid_decision", "此审批只支持单次放行。")
 
         changed = []
         if row["action"] == "run_command":
@@ -482,19 +457,19 @@ class Store(NoteRouting):
                 "plugins": {}, "command": "ask", "commandAllowPrefixes": [], **policy,
             }
             if policy["command"] != "ask":
-                raise Problem("revision_conflict", self._text("approval.command_permission_changed"))
+                raise Problem("revision_conflict", "命令行权限已变化，请重新发起请求。")
             if decision == "allow_similar":
                 prefix = command_prefix(command)
                 prefixes = policy["commandAllowPrefixes"]
                 if prefix is None or prefix in prefixes or len(prefixes) >= 64:
-                    raise Problem("invalid_decision", self._text("approval.command_prefix_ineligible"))
+                    raise Problem("invalid_decision", "此命令不能加入同类放行。")
                 policy["commandAllowPrefixes"] = [*prefixes, prefix]
-                changed.append(self._text("activity.similar_command", prefix=prefix))
+                changed.append("同类命令 " + prefix)
             else:
                 policy["command"] = "allow"
-                changed.append(self._text("activity.all_commands"))
+                changed.append("所有命令")
         elif decision == "allow_similar":
-            raise Problem("invalid_decision", self._text("approval.simple_commands_only"))
+            raise Problem("invalid_decision", "同类放行只适用于简单命令。")
         else:
             for permission in dict.fromkeys(snapshot["permissions"]):
                 if permission.startswith("task:"):
@@ -504,16 +479,16 @@ class Store(NoteRouting):
                 elif permission in KEYS:
                     modes, key = policy, permission
                 else:
-                    raise Problem("invalid_policy", self._text("approval.unknown_permission"))
+                    raise Problem("invalid_policy", "此审批包含未知权限。")
                 mode = modes.get(key)
                 if mode == "allow":
                     continue
                 if mode != "ask":
-                    raise Problem("revision_conflict", self._text("approval.required_permissions_changed"))
+                    raise Problem("revision_conflict", "此操作所需权限已变化，请重新发起请求。")
                 modes[key] = "allow"
                 changed.append(permission)
             if not changed:
-                raise Problem("revision_conflict", self._text("approval.permissions_already_updated"))
+                raise Problem("revision_conflict", "这些权限已更新，请重新发起请求。")
 
         revision += 1
         snapshot["decision"] = decision
@@ -527,11 +502,11 @@ class Store(NoteRouting):
         )
         self.event(
             db, aid, cid, project, "policy.save", "succeeded",
-            self._text("activity.permissions_allowed", permissions=", ".join(changed), revision=revision),
+            f"已将 {', '.join(changed)} 设为允许，版本 {revision}。",
         )
         self.event(
             db, aid, cid, project, row["action"], "approved",
-            self._text("activity.allow_all") if decision == "allow_all" else self._text("activity.allow_similar"),
+            "已允许全部并更新项目策略。" if decision == "allow_all" else "已加入同类放行。",
         )
         self.stale_approvals(db, cid, project, keep=aid)
 
@@ -558,7 +533,7 @@ class Store(NoteRouting):
 
     def stop_call(self, instance, call_id):
         if not isinstance(call_id, str) or len(call_id) != 32:
-            raise Problem("invalid_request", self._text("activity.invalid_call_id"))
+            raise Problem("invalid_request", "Invalid call ID.")
         with self.tx() as db:
             # Keep completed acknowledgements briefly for concurrent native callers.
             db.execute("DELETE FROM local_job_controls WHERE finished<?",
@@ -568,7 +543,7 @@ class Store(NoteRouting):
                 (instance, call_id),
             ).rowcount
             if not changed:
-                raise Problem("not_found", self._text("activity.call_not_stoppable"))
+                raise Problem("not_found", "This call is no longer stoppable.")
         deadline = time.monotonic() + 8
         with closing(sqlite3.connect(self.path)) as db:
             while time.monotonic() < deadline:
@@ -577,9 +552,9 @@ class Store(NoteRouting):
                 if row is None or row[0] is not None:
                     if row and row[0] == "interrupted":
                         return {"id": call_id, "stopped": True, "status": "interrupted"}
-                    raise Problem("already_finished", self._text("activity.job_already_finished"))
+                    raise Problem("already_finished", "The job has already finished.")
                 time.sleep(.04)
-        raise Problem("stop_pending", self._text("activity.stop_pending"))
+        raise Problem("stop_pending", "Stop requested; refresh to see the final state.")
 
     def finish_tool_call(self, instance, call_id, status, *, background=False):
         with self.tx() as db:
@@ -596,9 +571,8 @@ class Store(NoteRouting):
                             # The earlier success receipt only returned a background job ID.
                             db.execute("UPDATE approvals SET status=?,result=NULL WHERE id=? AND status='succeeded'",
                                        (status, job["approval_id"]))
-                        label = self._text(f"activity.status.{status}")
                         self.event(db, job["approval_id"], job["cid"], row["project"], row["action"],
-                                   status, f"{row['action']} · {label}")
+                                   status, f"{row['action']} · {status}")
                 db.execute("DELETE FROM active_tool_calls WHERE instance=? AND id=?", (instance, call_id))
                 db.execute("DELETE FROM local_job_controls WHERE instance=? AND id=? AND requested=0",
                            (instance, call_id))
@@ -658,7 +632,7 @@ class Store(NoteRouting):
             }
 
     def approvals(self, cursor=None):
-        bound = self.cursor_bound(cursor, directory=self.directory)
+        bound = self.cursor_bound(cursor)
         items, size, last = [], 0, None
         with self.tx() as db:
             self.expire(db)
@@ -666,7 +640,6 @@ class Store(NoteRouting):
                 """WITH recent AS (
                 SELECT rowid AS seq,id,cid,project,action,targets,diff,impact,created,expires,status,
                        json_extract(snapshot,'$.replyNotice') AS reply_notice,
-                       json_extract(snapshot,'$.displayImpact') AS display_impact,
                        json_extract(snapshot,'$.allowOptions') AS allow_options,
                        CASE WHEN action='run_command' THEN args END AS args FROM approvals
                 ORDER BY (status IN ('pending','approved','running')) DESC,created DESC LIMIT 80)
@@ -684,18 +657,18 @@ class Store(NoteRouting):
         return {"items": items, "nextCursor": None}
 
     @staticmethod
-    def cursor_bound(cursor, *, directory=None):
+    def cursor_bound(cursor):
         if cursor is not None and (
             not isinstance(cursor, str)
             or not cursor.isascii()
             or not cursor.isdigit()
             or len(cursor) > 18
         ):
-            raise Problem("invalid_cursor", t("activity.invalid_cursor", directory=directory))
+            raise Problem("invalid_cursor", "Invalid cursor.")
         return int(cursor) if cursor else 2**63 - 1
 
     def activity(self, cursor):
-        bound = self.cursor_bound(cursor, directory=self.directory)
+        bound = self.cursor_bound(cursor)
         with self.tx() as db:
             rows = db.execute(
                 """SELECT a.*,c.label FROM activity a JOIN connections c ON c.id=a.cid

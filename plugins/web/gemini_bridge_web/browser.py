@@ -91,6 +91,109 @@ class Session:
             "screenshot_bytes": len(data),
         }, data
 
+    async def audit(self):
+        """Inspect rendered DOM, layout overflow, broken images, blank screen, and interactive selectors."""
+        page = self.page
+        final_url = self.origin.require(page.url)
+        dom = await page.evaluate(
+            """() => {
+                const vw = window.innerWidth || 0;
+                const vh = window.innerHeight || 0;
+                const docEl = document.documentElement;
+                const body = document.body;
+                const rawText = (body && body.innerText ? body.innerText : '').trim();
+                const visibleEls = [];
+                const overflowing = [];
+                const brokenImages = [];
+                const controls = [];
+                const headings = [];
+
+                const all = document.querySelectorAll('body *');
+                let visibleCount = 0;
+                for (const el of all) {
+                    const style = window.getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) continue;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 && rect.height <= 0) continue;
+                    visibleCount++;
+                    if (overflowing.length < 12 && (rect.right > vw + 2 || rect.left < -2)) {
+                        overflowing.push({
+                            tag: el.tagName.toLowerCase(),
+                            id: el.id || null,
+                            cls: (typeof el.className === 'string' ? el.className.trim().slice(0, 80) : ''),
+                            text: (el.innerText || '').trim().slice(0, 60),
+                            left: Math.round(rect.left),
+                            right: Math.round(rect.right),
+                            width: Math.round(rect.width),
+                        });
+                    }
+                }
+
+                for (const img of document.querySelectorAll('img')) {
+                    if (brokenImages.length >= 16) break;
+                    if (!img.getAttribute('src') || (img.complete && img.naturalWidth === 0)) {
+                        brokenImages.push({
+                            src: (img.getAttribute('src') || '').slice(0, 200),
+                            alt: (img.getAttribute('alt') || '').slice(0, 80),
+                        });
+                    }
+                }
+
+                for (const h of document.querySelectorAll('h1, h2, h3')) {
+                    if (headings.length >= 20) break;
+                    const txt = (h.innerText || '').trim();
+                    if (txt) headings.push({ tag: h.tagName.toLowerCase(), text: txt.slice(0, 120) });
+                }
+
+                const selector = 'a, button, input, textarea, select, [role="button"], [role="tab"], [role="link"]';
+                for (const el of document.querySelectorAll(selector)) {
+                    if (controls.length >= 40) break;
+                    const style = window.getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden') continue;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) continue;
+                    const tag = el.tagName.toLowerCase();
+                    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').trim().slice(0, 80);
+                    let hint = tag;
+                    if (el.id) hint = '#' + el.id;
+                    else if (el.getAttribute('data-testid')) hint = `[data-testid="${el.getAttribute('data-testid')}"]`;
+                    else if (text) hint = `${tag}:has-text("${text.replace(/"/g, '\\\\"').slice(0, 40)}")`;
+                    controls.push({
+                        tag,
+                        type: el.getAttribute('type') || null,
+                        text,
+                        disabled: Boolean(el.disabled),
+                        selector_hint: hint,
+                        rect: { x: Math.round(rect.left), y: Math.round(rect.top), w: Math.round(rect.width), h: Math.round(rect.height) },
+                    });
+                }
+
+                return {
+                    viewport_inner: { width: vw, height: vh },
+                    scroll_size: { width: docEl ? docEl.scrollWidth : 0, height: docEl ? docEl.scrollHeight : 0 },
+                    horizontal_overflow_px: Math.max(0, (docEl ? docEl.scrollWidth : 0) - vw),
+                    visible_element_count: visibleCount,
+                    body_text_length: rawText.length,
+                    is_likely_blank: visibleCount === 0 || (rawText.length === 0 && document.querySelectorAll('canvas, svg, img, video').length === 0),
+                    body_text_preview: rawText.slice(0, 1200),
+                    headings,
+                    broken_images: brokenImages,
+                    overflowing_elements: overflowing,
+                    interactive_controls: controls,
+                };
+            }"""
+        )
+        return {
+            "final_url": final_url,
+            "title": (await page.title())[:240],
+            "status": self.status,
+            "viewport": page.viewport_size,
+            "console_errors": list(self.console),
+            "page_errors": list(self.errors),
+            "failed_requests": list(self.failed),
+            "dom_audit": dom,
+        }
+
 
 class BrowserPool:
     def __init__(self):

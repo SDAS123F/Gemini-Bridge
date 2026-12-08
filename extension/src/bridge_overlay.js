@@ -6,16 +6,6 @@
 
 import { scanGeminiConsentCards } from "./consent_detector.js";
 import {
-  LANG_OPTIONS,
-  getLang,
-  getLangPref,
-  loadCachedLangPref,
-  onLangChange,
-  setLangPref,
-  syncLangFromDashboard,
-  t as tr,
-} from "./i18n.js";
-import {
   describePolicySummary,
   el,
   formatAction,
@@ -28,52 +18,57 @@ import {
 } from "./renderers.js";
 
 const TRI_OPTIONS = [
-  { value: "allow", labelKey: "overlay.tri.allow" },
-  { value: "ask", labelKey: "overlay.tri.ask" },
-  { value: "deny", labelKey: "overlay.tri.deny" },
+  { value: "allow", label: "允许" },
+  { value: "ask", label: "询问" },
+  { value: "deny", label: "禁止" },
 ];
 
 const STATUS_META = {
-  pending: { labelKey: "overlay.status.pending", tone: "cobalt" },
-  approved: { labelKey: "overlay.status.approved", tone: "ok" },
-  running: { labelKey: "overlay.status.running", tone: "cobalt" },
-  succeeded: { labelKey: "overlay.status.succeeded", tone: "ok" },
-  failed: { labelKey: "overlay.status.failed", tone: "danger" },
-  denied: { labelKey: "overlay.status.denied", tone: "danger" },
-  cancelled: { labelKey: "overlay.status.cancelled", tone: "neutral" },
-  interrupted: { labelKey: "overlay.status.interrupted", tone: "neutral" },
-  expired: { labelKey: "overlay.status.expired", tone: "neutral" },
-  stale: { labelKey: "overlay.status.stale", tone: "neutral" },
+  pending: { label: "待确认", tone: "cobalt" },
+  approved: { label: "已批准", tone: "ok" },
+  running: { label: "执行中", tone: "cobalt" },
+  succeeded: { label: "已完成", tone: "ok" },
+  failed: { label: "失败", tone: "danger" },
+  denied: { label: "已拒绝", tone: "danger" },
+  cancelled: { label: "已取消", tone: "neutral" },
+  interrupted: { label: "已中断", tone: "neutral" },
+  expired: { label: "已过期", tone: "neutral" },
+  stale: { label: "已失效", tone: "neutral" },
 };
 
 const OWNER_NOTE_STATUS_META = {
-  queued: { labelKey: "overlay.noteStatus.queued", tone: "cobalt" },
-  unassigned: { labelKey: "overlay.noteStatus.unassigned", tone: "warn" },
-  delivered: { labelKey: "overlay.noteStatus.delivered", tone: "ok" },
-  cancelled: { labelKey: "overlay.noteStatus.cancelled", tone: "neutral" },
-  expired: { labelKey: "overlay.noteStatus.expired", tone: "neutral" },
+  queued: { label: "排队中", tone: "cobalt" },
+  unassigned: { label: "未指定会话", tone: "warn" },
+  delivered: { label: "已送达", tone: "ok" },
+  cancelled: { label: "已撤回", tone: "neutral" },
+  expired: { label: "已过期", tone: "neutral" },
 };
 
 const SESSION_MODE_OPTIONS = [
-  { value: "inherit", labelKey: "overlay.sessionMode.inherit" },
-  { value: "readonly", labelKey: "overlay.sessionMode.readonly" },
-  { value: "ask", labelKey: "overlay.sessionMode.ask" },
-  { value: "disabled", labelKey: "overlay.sessionMode.disabled" },
+  { value: "inherit", label: "继承默认" },
+  { value: "readonly", label: "仅只读" },
+  { value: "ask", label: "每次询问" },
+  { value: "disabled", label: "暂停工具" },
 ];
 
-const SESSION_MODE_BADGE_KEYS = {
-  readonly: "overlay.sessionBadge.readonly",
-  ask: "overlay.sessionBadge.ask",
-  disabled: "overlay.sessionBadge.disabled",
+const SESSION_MODE_BADGE = {
+  readonly: "只读",
+  ask: "询问",
+  disabled: "暂停",
 };
 
+const RISK_PROMPT_LOCAL =
+  "开启后 Gemini 将可自由读写本机文件并执行命令，不再询问；同时会联动开启「自动跳过网页权限确认」（含运行命令/脚本确认卡）。";
+const RISK_PROMPT_CLOUD =
+  "此功能将自动处理当前本机连接的网页权限确认（含运行命令/脚本确认卡），其他云端应用仍保留网页确认。本机写入、删除及命令执行仍受 Bridge 权限系统约束。";
+const RISK_CHECK_TEXT = "我已了解上述风险并自行承担后果";
 const POLICY_LINKS = [
   {
-    labelKey: "overlay.policyLinkApps",
+    label: "Connected Apps 政策 ↗",
     href: "https://developers.google.com/connected-apps/connected-apps-policy",
   },
   {
-    labelKey: "overlay.policyLinkGuidelines",
+    label: "Gemini 使用准则 ↗",
     href: "https://support.google.com/gemini/answer/18481641",
   },
 ];
@@ -148,6 +143,10 @@ const ICON_PATHS = {
   key: [
     ["circle", { cx: "7.5", cy: "15.5", r: "4.5" }],
     ["path", { d: "M10.8 12.2L20 3M16.5 6.5l2.5 2.5M14 9l2 2" }],
+  ],
+  book: [
+    ["path", { d: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20" }],
+    ["path", { d: "M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" }],
   ],
 };
 
@@ -2748,8 +2747,196 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 }
 
 /* ========================================================
- * 5. 中途插话（owner_notes）抽屉样式
+ * 5. 中途插话（owner_notes）与上下文压缩抽屉样式
  * ======================================================== */
+.gb-ctx-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: #10b981;
+}
+.gb-ctx-dot[data-level="warn"] { background: #f59e0b; }
+.gb-ctx-dot[data-level="danger"] { background: #ef4444; }
+.gb-ctx-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gb-ctx-card {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gb-ctx-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gb-ctx-big {
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.gb-ctx-pct {
+  font-size: 12px;
+  font-weight: 600;
+  color: #10b981;
+  font-variant-numeric: tabular-nums;
+}
+.gb-ctx-pct[data-level="warn"] { color: #d97706; }
+.gb-ctx-pct[data-level="danger"] { color: #dc2626; }
+.gb-ctx-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.gb-ctx-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+.gb-ctx-fill[data-level="warn"] { background: #f59e0b; }
+.gb-ctx-fill[data-level="danger"] { background: #ef4444; }
+.gb-ctx-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.gb-ctx-stat {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gb-ctx-stat-k {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.gb-ctx-stat-v {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.gb-ctx-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.gb-ctx-btn-row {
+  display: flex;
+  gap: 7px;
+}
+.gb-ctx-btn-row > button {
+  flex: 1;
+}
+.gb-ctx-tip {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+  margin: 0;
+}
+.gb-wiki-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gb-wiki-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.gb-wiki-tab {
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--ink-muted);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.gb-wiki-tab[aria-pressed="true"] {
+  background: var(--cobalt-soft);
+  color: var(--cobalt-ink);
+  border-color: transparent;
+}
+.gb-wiki-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 310px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.gb-wiki-item {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.gb-wiki-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gb-wiki-title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.gb-wiki-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  margin: 0;
+}
+.gb-wiki-prompt {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.gb-wiki-fill-btn {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--cobalt-ink);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 560;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 0.14s ease;
+}
+.gb-wiki-fill-btn:hover {
+  background: var(--cobalt-soft);
+}
+
 .gb-notes-wrap {
   display: flex;
   flex-direction: column;
@@ -3924,12 +4111,12 @@ function appendPlainLine(editor, doc, line) {
 
 export function fillChatTicketDraft(editor, token, doc = document, { headerMode = false } = {}) {
   const cleanToken = String(token ?? "").trim();
-  if (!TICKET_VALUE_RE.test(cleanToken)) throw new Error(tr("overlay.errInvalidToken"));
+  if (!TICKET_VALUE_RE.test(cleanToken)) throw new Error("本机返回的会话凭证无效。");
   const marker = formatTicketMarker(cleanToken);
   const before = getEditorPlainText(editor);
   const existingTokens = extractTicketTokens(before);
   if (existingTokens.some((value) => value.toLowerCase() !== cleanToken.toLowerCase())) {
-    throw new Error(tr("overlay.errOtherToken"));
+    throw new Error("草稿中已有其他会话凭证，请核对。");
   }
   if (existingTokens.length) return;
   moveCaretToEnd(editor, doc);
@@ -3966,7 +4153,7 @@ export function fillChatTicketDraft(editor, token, doc = document, { headerMode 
   const beforeInsertLen = getEditorPlainText(editor).length;
   anyDomFallback = appendPlainLine(editor, doc, marker) || anyDomFallback;
   if (getEditorPlainText(editor).length <= beforeInsertLen) {
-    throw new Error(tr("overlay.errCannotInsert"));
+    throw new Error("无法填入当前输入框，请点一下草稿后重试。");
   }
   if (anyDomFallback) {
     const inp = makeInputEvent("input", "insertText", marker);
@@ -4989,14 +5176,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     toast: null,
   };
 
-  let unsubLangChange = onLangChange(() => {
-    if (!destroyed) renderAll();
-  });
-  if (transport.mode === "extension") {
-    loadCachedLangPref().then(() => {
-      if (!destroyed) renderAll();
-    });
-  }
   let unsubSkipStorage = null;
   if (typeof transport.getSkipWebConsent === "function") {
     Promise.resolve(transport.getSkipWebConsent())
@@ -5181,7 +5360,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!curBar || !extraEl || curBar.getAttribute("data-island") !== "true") return false;
     curBar.setAttribute("data-island-compact", String(compact));
     curBar.setAttribute("aria-expanded", String(!compact));
-    curBar.setAttribute("aria-label", compact ? tr("overlay.barAriaCompact") : tr("overlay.barAria"));
+    curBar.setAttribute("aria-label", compact ? "展开 Gemini Bridge 控制台" : "Gemini Bridge 控制台");
     if (compact) {
       curBar.setAttribute("role", "button");
       curBar.setAttribute("tabindex", "0");
@@ -5228,7 +5407,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   bottomRoot.addEventListener("mouseenter", onIslandMouseEnter);
   bottomRoot.addEventListener("mouseleave", onIslandMouseLeave);
 
-  const DEFAULT_REPO_URL = "https://github.com/Sword-New-New/Gemini-Bridge";
+  const DEFAULT_REPO_URL = "https://github.com/SDAS123F/Gemini-Bridge";
   const DEFAULT_RELEASES_URL = `${DEFAULT_REPO_URL}/releases/latest`;
   const DISMISSED_UPDATE_KEY = "gemini_bridge_dismissed_update_v1";
 
@@ -5313,6 +5492,218 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     } catch {}
   }
 
+  const CTX_LIMIT_STORAGE_KEY = "gemini_bridge_ctx_limit_v1";
+  let ctxLimitTokens = (() => {
+    try {
+      const saved = Number(localStorage.getItem(CTX_LIMIT_STORAGE_KEY));
+      if (saved === 128000 || saved === 256000 || saved === 1000000) return saved;
+    } catch {}
+    return 256000;
+  })();
+
+  function setCtxLimitTokens(val) {
+    ctxLimitTokens = val;
+    try {
+      localStorage.setItem(CTX_LIMIT_STORAGE_KEY, String(val));
+    } catch {}
+  }
+
+  function formatTokensShort(n) {
+    const v = Math.max(0, Math.round(Number(n) || 0));
+    if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
+    if (v >= 10000) return `${(v / 1000).toFixed(0)}K`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+    return String(v);
+  }
+
+  function estimateTextTokens(text) {
+    if (!text) return 0;
+    let cjk = 0;
+    let other = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (
+        (code >= 0x4e00 && code <= 0x9fff) ||
+        (code >= 0x3400 && code <= 0x4dbf) ||
+        (code >= 0x3000 && code <= 0x30ff) ||
+        (code >= 0xff00 && code <= 0xffef)
+      ) {
+        cjk++;
+      } else {
+        other++;
+      }
+    }
+    return Math.round(cjk * 0.72 + other * 0.28);
+  }
+
+  function estimateGeminiContextMetrics() {
+    const limit = ctxLimitTokens;
+    const baseTokens = 12000; // 系统指令 + MCP 工具定义固定底噪估算
+    let turns = 0;
+    let textTokens = 0;
+    let imageCount = 0;
+    try {
+      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+        const userNodes = document.querySelectorAll("user-query, [data-message-author-role='user'], .query-text");
+        const modelNodes = document.querySelectorAll("model-response, [data-message-author-role='model'], message-content");
+        const seen = new Set();
+        const collect = (nodes, countAsTurn) => {
+          for (const node of nodes) {
+            if (!node || seen.has(node)) continue;
+            // 避免父子节点重复统计
+            let dup = false;
+            for (const prev of seen) {
+              if (prev.contains?.(node) || node.contains?.(prev)) {
+                dup = true;
+                break;
+              }
+            }
+            if (dup) continue;
+            seen.add(node);
+            const txt = String(node.innerText || node.textContent || "").trim();
+            if (!txt) continue;
+            if (countAsTurn) turns++;
+            textTokens += estimateTextTokens(txt);
+            const imgs = node.querySelectorAll ? node.querySelectorAll("img").length : 0;
+            imageCount += imgs;
+          }
+        };
+        collect(userNodes, true);
+        collect(modelNodes, false);
+      }
+    } catch {}
+    // 近期工具调用载荷估算（每轮活跃工具调用约贡献 ~850 tokens）
+    const recentToolCalls = Array.isArray(state.activities) ? Math.min(state.activities.length, 40) : 0;
+    const toolTokens = turns > 0 ? Math.min(recentToolCalls, turns * 5) * 850 : 0;
+    const imageTokens = Math.min(imageCount, 30) * 260;
+    const totalTokens = baseTokens + textTokens + toolTokens + imageTokens;
+    const pct = Math.min(100, (totalTokens / limit) * 100);
+    const level = pct >= 75 ? "danger" : pct >= 50 ? "warn" : "ok";
+    return {
+      turns,
+      baseTokens,
+      textTokens,
+      toolTokens,
+      imageTokens,
+      totalTokens,
+      limitTokens: limit,
+      pct,
+      level,
+    };
+  }
+
+  async function fillComposerWithBridgePrompt(promptText, toastMsg) {
+    const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+    const editor = findComposerEditor(document, pillEl);
+    if (!editor) {
+      showToast("未找到 Gemini 输入框，请先点击对话输入区域", "error");
+      return;
+    }
+    if (!hasConnectorMentionInEditor(editor, effectiveConnectorName())) {
+      await triggerActivateConnector();
+    }
+    const freshEditor = findComposerEditor(document, cachedFound?.pill || findComposerPill(document)?.pill || null);
+    if (!freshEditor) return;
+    moveCaretToEnd(freshEditor, document);
+    const cur = getEditorPlainText(freshEditor);
+    const prefix = cur.trim() ? " " : "";
+    if (freshEditor.tagName === "TEXTAREA" || freshEditor.tagName === "INPUT") {
+      const len = String(freshEditor.value ?? "").length;
+      freshEditor.setRangeText(prefix + promptText, len, len, "end");
+      freshEditor.dispatchEvent?.(new Event("input", { bubbles: true }));
+    } else {
+      appendPlainLine(freshEditor, document, prefix + promptText);
+      freshEditor.dispatchEvent?.(new Event("input", { bubbles: true }));
+    }
+    freshEditor.focus?.();
+    closeDrawerWithSmoothIsland();
+    showToast(toastMsg || "指令已填入输入框，按回车发送即可", "ok");
+  }
+
+  let wikiCategory = "all";
+  const WIKI_CATEGORIES = [
+    { id: "all", label: "全部" },
+    { id: "magic", label: "效率神技" },
+    { id: "code", label: "极速编程" },
+    { id: "ai", label: "Codex & 技能" },
+    { id: "machine", label: "全机探索" },
+    { id: "tips", label: "续航贴士" },
+  ];
+  const WIKI_ITEMS = [
+    {
+      cat: "magic",
+      title: "📋 剪贴板零粘贴魔法（文本 / 截图通用）",
+      desc: "先 Ctrl+C 或 Win+Shift+S 截完图，不用往聊天框粘，直接处理并把结果写回剪贴板。",
+      prompt: "读一下我剪贴板里的内容（如果是截图就看图），帮我解决并把可直接粘贴的最终结果写回我的剪贴板",
+    },
+    {
+      cat: "magic",
+      title: "📄 直读本地 PDF / Word / Excel / PPT",
+      desc: "免写脚本、免手动上传，直接解析电脑任意位置的办公文档并结合联网润色回传。",
+      prompt: "用 machine_parse_doc 读取桌面上的《文档名.docx》，结合最新资料帮我审校整理，并用 machine_write 把修改版存回桌面",
+    },
+    {
+      cat: "magic",
+      title: "☁️ 白嫖 Task 云算力 ↔ 本机双向直传",
+      desc: "把本地大素材用加密直链拉进 Google 云端沙箱猛算，成品一键回传落盘到 D 盘或桌面。",
+      prompt: "用 machine_transfer_download 把【填本地路径】拉进云端沙箱，用云算力分析生成精美 HTML/Word 报告，再通过 machine_transfer_upload 传回桌面",
+    },
+    {
+      cat: "magic",
+      title: "📱 手机 / 外出隔空取家里电脑文件",
+      desc: "只要家里黑框开着，手机 Gemini 挂同连接器即可搜文件并生成 10 分钟加密下载直链。",
+      prompt: "帮我用 machine_search_files 找一下电脑里最近改过的《关键词》文件，用 machine_transfer_download 生成 10 分钟下载直链发我",
+    },
+    {
+      cat: "code",
+      title: "⚡ 超级流水线：2 步改完项目不撞上限",
+      desc: "machine_inspect 1 步摸清代码 + machine_pipeline 原子批量修改并自动语法检查/打包。",
+      prompt: "先用 machine_inspect 一次性摸清【填项目目录】相关代码，再用 machine_pipeline 原子改完功能并自动语法检查与打包",
+    },
+    {
+      cat: "code",
+      title: "🌐 前端开发自动打开并全面体检",
+      desc: "自动启动本地 dev server 并用无头 Chrome 跑 web_audit 检查报错、白屏、溢出与裂图。",
+      prompt: "帮我启动当前前端项目并用 web_audit 检查有没有 Console 报错、横向溢出或裂图，发现问题直接修完复验",
+    },
+    {
+      cat: "ai",
+      title: "🤖 点名调用本机 Codex CLI（不点名绝不偷跑）",
+      desc: "体验对齐 Antigravity：固定走本机 gpt-6.2-sol，支持长任务自动异步接力与续跑。",
+      prompt: "用 Codex 帮我审查并优化【填项目目录】的核心逻辑（需要改文件就 edit，只检查就 readonly）",
+    },
+    {
+      cat: "ai",
+      title: "🧩 调用本机 Antigravity Skills（/技能）",
+      desc: "直接复用你电脑里的 /tdd、/frontend-design、/grill 等专业 SKILL.md 规范。",
+      prompt: "先用 machine_list_skills 看看我本机有哪些可用技能，再加载 /frontend-design 按规范帮我优化这个页面",
+    },
+    {
+      cat: "machine",
+      title: "🧹 C / D 盘空间摸底与安全清理",
+      desc: "先盘点大文件夹与大文件，确认后批量移入回收站或永久清理（硬性保护系统核心目录）。",
+      prompt: "用 machine_disk_usage 分析一下 D 盘空间占用，列出前 15 个最大的文件夹和大文件并给出安全清理建议（先别删）",
+    },
+    {
+      cat: "machine",
+      title: "🖼️ 全机看图 + 自动瘦身与离线 OCR 双保险",
+      desc: "可看桌面、D 盘等未登记目录的任意图片，自动高清压缩防丢图并附带微软离线 OCR 核对。",
+      prompt: "用 machine_read_image 查看【填图片路径】，结合画面和 OCR 帮我排查里面的报错或参数配置",
+    },
+    {
+      cat: "tips",
+      title: "📦 上下文水位与 /compact 无损换新窗",
+      desc: "右上角水位胶囊过半变黄/红时，点「一键压缩」落盘检查点，开新对话点「新对话续接」满血复活。",
+      prompt: "请执行 /compact：将当前对话的目标、进度、涉及路径与下一步保存为本地无损检查点",
+    },
+    {
+      cat: "tips",
+      title: "🛡️ 权限模式与防踩坑建议",
+      desc: "写代码开「完全放开」最爽；大范围删文件切「审批模式」更安心；官方提示新版本点「暂不提醒」切勿覆盖本机 DIY 版。",
+      prompt: "",
+    },
+  ];
+
   function hasPendingUpdateBanner() {
     const info = state.updateInfo;
     if (!info || !info.hasUpdate || !info.latestVersion) return false;
@@ -5344,18 +5735,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         };
         if (!quiet) {
           if (info.ok === false) {
-            showToast(info.error || tr("overlay.updateCheckFailed"), "error");
+            showToast(info.error || "检查更新失败", "error");
           } else if (hasUpdate) {
             if (state.dismissedUpdateVersion === latestVer) {
               saveDismissedUpdateVersion("");
             }
-            showToast(tr("overlay.updateFound", { tag: state.updateInfo.latestTag }), "ok");
+            showToast(`发现新版本 ${state.updateInfo.latestTag}`, "ok");
           } else {
-            showToast(tr("overlay.updateLatest"), "ok");
+            showToast("当前已是最新版本", "ok");
           }
         }
       } else if (!quiet) {
-        showToast(tr("overlay.updateUnsupported"), "info");
+        showToast("当前环境暂不支持在线检查更新", "info");
       }
       renderBottom();
       if (state.drawerTab === "settings") renderTop();
@@ -5370,12 +5761,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!hasPendingUpdateBanner()) return null;
     const info = state.updateInfo;
     const latestLabel = info.latestTag || `v${info.latestVersion}`;
-    const curLabel = info.currentVersion ? tr("overlay.updateCurrentVer", { ver: info.currentVersion }) : "";
+    const curLabel = info.currentVersion ? `当前 v${info.currentVersion}` : "";
     const dismissBtn = el("button", {
       type: "button",
       class: "gb-btn-ghost",
       "data-action": "dismiss-update",
-      text: tr("overlay.updateDismiss"),
+      text: "暂不提醒",
     });
     dismissBtn.addEventListener("click", () => {
       saveDismissedUpdateVersion(info.latestVersion);
@@ -5384,7 +5775,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     });
     return el("div", { class: "gb-update-banner", "data-section": "repo-update-banner" }, [
       el("div", { class: "gb-update-banner-head" }, [
-        el("h4", { class: "gb-update-banner-title", text: tr("overlay.updateFound", { tag: latestLabel }) }),
+        el("h4", { class: "gb-update-banner-title", text: `发现新版本 ${latestLabel}` }),
         curLabel ? el("span", { class: "gb-update-banner-ver", text: curLabel }) : null,
       ]),
       info.summary ? el("p", { class: "gb-update-banner-sub", text: info.summary }) : null,
@@ -5395,7 +5786,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           href: info.releaseUrl || DEFAULT_RELEASES_URL,
           target: "_blank",
           rel: "noopener noreferrer",
-          text: tr("overlay.updateGoGithub"),
+          text: "前往 GitHub 更新",
         }),
         dismissBtn,
       ]),
@@ -5405,16 +5796,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function renderVersionFooterNode() {
     const info = state.updateInfo;
     const curVer = info?.currentVersion || localExtensionVersion();
-    const verLabel = curVer ? `v${curVer}` : tr("overlay.verLocal");
+    const verLabel = curVer ? `v${curVer}` : "本地版";
     let statusText = "";
     if (state.updateChecking) {
-      statusText = tr("overlay.verChecking");
+      statusText = "检查中…";
     } else if (info?.hasUpdate && info.latestVersion) {
-      statusText = tr("overlay.verNewAvailable", { tag: info.latestTag || `v${info.latestVersion}` });
+      statusText = `有新版本 ${info.latestTag || `v${info.latestVersion}`}`;
     } else if (info?.ok === true) {
-      statusText = tr("overlay.verUpToDate");
+      statusText = "已是最新";
     } else if (info?.ok === false) {
-      statusText = tr("overlay.verFailed");
+      statusText = "检查失败";
     }
 
     const checkBtn = el("button", {
@@ -5422,7 +5813,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       class: "gb-version-link",
       "data-action": "check-repo-update",
       disabled: state.updateChecking,
-      text: state.updateChecking ? tr("overlay.verChecking") : tr("overlay.verCheckBtn"),
+      text: state.updateChecking ? "检查中…" : "检查更新",
     });
     checkBtn.addEventListener("click", () => {
       checkForRepoUpdate({ force: true, quiet: false });
@@ -5433,7 +5824,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       href: info?.hasUpdate ? info.releaseUrl || DEFAULT_RELEASES_URL : info?.repoUrl || DEFAULT_REPO_URL,
       target: "_blank",
       rel: "noopener noreferrer",
-      text: info?.hasUpdate ? tr("overlay.verDownloadBtn") : "GitHub",
+      text: info?.hasUpdate ? "下载新版" : "GitHub",
     });
 
     return el("div", { class: "gb-version-foot", "data-section": "repo-version-footer" }, [
@@ -5551,7 +5942,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
   async function fillCurrentChatTicket(pathname, cid, fallbackDraftToken = null, { headerMode = false } = {}) {
     const editor = findComposerEditor(document, cachedFound?.pill || null);
-    if (!editor || !cid) throw new Error(tr("overlay.errSelectConnAndEditor"));
+    if (!editor || !cid) throw new Error("请先选择连接并打开聊天输入框。");
     let key = pathname;
     let draftToken;
     let reply;
@@ -5561,23 +5952,23 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       draftToken = extractTicketTokens(getEditorPlainText(editor))[0] || fallbackDraftToken || undefined;
     } else {
       reply = await transport.chatTicket(cid, key, null, true);
-      if (location.pathname !== pathname || destroyed) throw new Error(tr("overlay.errChatSwitched"));
+      if (location.pathname !== pathname || destroyed) throw new Error("聊天已切换，请重新填入。");
       if (!reply.sessionToken) {
         const firstTurn = firstUserTurn();
-        if (!firstTurn) throw new Error(tr("overlay.errWaitHistory"));
+        if (!firstTurn) throw new Error("请等聊天记录加载后再点「填入凭证」。");
         draftToken = extractTicketTokens(firstTurn.textContent || "")[0];
       }
     }
     if (!reply?.sessionToken) reply = await transport.chatTicket(cid, key, draftToken);
     if (destroyed || location.pathname !== pathname || cid !== state.selectedConnectionId ||
         !editor.isConnected || editor !== findComposerEditor(document, cachedFound?.pill || null)) {
-      throw new Error(tr("overlay.errChatOrEditorSwitched"));
+      throw new Error("聊天或输入框已切换，请在当前聊天重新点「填入凭证」。");
     }
     fillChatTicketDraft(editor, reply.sessionToken, document, { headerMode });
     if (isHomeUrlPath(pathname)) {
       pendingHomeTicket = { cid, token: reply.sessionToken, marker: formatTicketMarker(reply.sessionToken) };
     }
-    showToast(tr("overlay.toastTokenFilled"), "ok");
+    showToast("会话编号已填入草稿，请检查后发送", "ok");
     refreshAll(false, true);
   }
   function loadPathSet(key, targetSet, fallbackStorage = null) {
@@ -5848,7 +6239,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     unmarkChatPathActivated(curPath);
     state.connectorPicker = null;
     showToast(
-      res.removedFromEditor ? tr("overlay.toastDeactivatedRemoved", { name: targetName }) : tr("overlay.toastDeactivated", { name: targetName }),
+      res.removedFromEditor ? `已取消激活并移除「${targetName}」` : `已取消激活「${targetName}」`,
       "info"
     );
     renderAll();
@@ -5899,11 +6290,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         } else if (ticketFilledInHook) {
           // fillCurrentChatTicket 已提示「凭证已填入草稿，请检查后发送」
         } else if (res.status === "already_active") {
-          showToast(tr("overlay.toastAlreadyAttached", { name: res.name }), "ok");
+          showToast(`当前输入框已挂载「${res.name}」，可直接发送`, "ok");
         } else if (res.autoDetected) {
-          showToast(tr("overlay.toastAutoDetected", { name: res.name }), "ok");
+          showToast(`已自动识别并激活「${res.name}」（已记住）`, "ok");
         } else {
-          showToast(tr("overlay.toastActivated", { name: res.name }), "ok");
+          showToast(`已激活「${res.name}」，可直接提问`, "ok");
         }
       } else if (res.status === "needs_choice") {
         state.connectorPicker = {
@@ -5911,21 +6302,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           draft: effectiveConnectorName(),
           error: "",
         };
-        showToast(tr("overlay.toastMultipleConns"), "info");
+        showToast("检测到多个自定义连接，请点选一次以记住", "info");
       } else if (res.status === "no_editor") {
-        showToast(tr("overlay.toastNoEditor"), "error");
+        showToast("未找到 Gemini 输入框，请先切到对话输入区域", "error");
       } else if (res.status === "menu_timeout") {
-        showToast(tr("overlay.toastNoMentionMenu"), "error");
+        showToast("未能唤起 Gemini @ 菜单，请先点一下输入框后再试", "error");
       } else {
         state.connectorPicker = {
           candidates: [],
           draft: effectiveConnectorName(),
-          error: tr("overlay.errConnNotInMenu", { name: targetName }),
+          error: `菜单中未找到「${targetName}」，请确认已在 Gemini 关联本机 MCP，或在下方核对连接名称。`,
         };
       }
       return res;
     } catch (err) {
-      if (!destroyed) showToast(err?.message || tr("overlay.toastActivateFailed"), "error");
+      if (!destroyed) showToast(err?.message || "激活工具失败", "error");
       return { status: "error", message: err?.message || "" };
     } finally {
       if (destroyed) return;
@@ -5963,7 +6354,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const form = state.workspaceAddForm;
     if (!form || form.submitting) return;
     if (typeof transport.addWorkspace !== "function") {
-      form.error = tr("overlay.wsAddUnsupported");
+      form.error = "当前扩展环境暂不支持添加工作区。";
       renderTop();
       return;
     }
@@ -5971,7 +6362,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const rawName = String(form.name ?? "").trim();
     const makeDefault = Boolean(form.makeDefault);
     if (!rawPath) {
-      form.error = tr("overlay.wsPathRequired");
+      form.error = "请填写本机已有目录的绝对路径。";
       renderTop();
       return;
     }
@@ -5995,14 +6386,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       showToast(
         added?.isDefault
-          ? tr("overlay.wsReadyDefault", { name: nextId || rawPath })
-          : tr("overlay.wsAddedSelected", { name: nextId || rawPath })
+          ? `工作区「${nextId || rawPath}」已就绪并设为默认`
+          : `工作区「${nextId || rawPath}」已添加并选中`
       );
     } catch (err) {
       if (destroyed) return;
       if (state.workspaceAddForm) {
         state.workspaceAddForm.submitting = false;
-        state.workspaceAddForm.error = err?.message || tr("overlay.wsAddFailed");
+        state.workspaceAddForm.error = err?.message || "添加工作区失败，请检查目录路径后重试。";
         renderTop();
       }
     }
@@ -6032,12 +6423,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       syncPolicySelection(true);
       renderAll();
-      showToast(tr("overlay.wsRemoved", { id: targetId }));
+      showToast(`已从列表移除工作区「${targetId}」（本地目录未删除）`);
     } catch (err) {
       if (destroyed) return;
       state.removingProjectId = null;
       renderTop();
-      showToast(err?.message || tr("overlay.wsRemoveFailed"), "error");
+      showToast(err?.message || "移除工作区失败，请重试。", "error");
     }
   }
 
@@ -6989,10 +7380,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       ensureRunningPoll();
     } catch (error) {
       if (error?.code === "already_decided" || error?.code === "revision_conflict") {
-        showToast(error?.message || tr("overlay.errStateUpdated"), "error");
+        showToast(error?.message || "状态已更新，正在刷新", "error");
         await refreshAll(false, true);
       } else {
-        showToast(error?.message || tr("overlay.errOpFailed"), "error");
+        showToast(error?.message || "操作失败", "error");
       }
     } finally {
       state.decidingIds.delete(item.id);
@@ -7006,13 +7397,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     renderAll();
     try {
       await transport.stopCall(callId);
-      showToast(tr("overlay.toastCmdStopped"));
+      showToast("已在本机停止正在运行的命令");
       await refreshAll(false, true);
     } catch (error) {
       if (error?.code === "not_found" || error?.code === "already_finished") {
         await refreshAll(false, true);
       } else {
-        showToast(error?.message || tr("overlay.errStopCmdFailed"), "error");
+        showToast(error?.message || "停止命令失败", "error");
       }
     } finally {
       state.stoppingCallIds.delete(callId);
@@ -7037,15 +7428,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.noteDraft = "";
       showToast(
         state.noteMode === "steer"
-          ? tr("overlay.toastSteerSent")
+          ? "已发送转向指令，将在下一步操作前送达"
           : useSessionScope
-            ? tr("overlay.toastNoteSessionQueued")
-            : tr("overlay.toastNoteGlobalQueued"),
+            ? "已加入本会话补充队列，将随下一次工具结果送达"
+            : "已加入全局补充队列，将随下一次工具结果送达",
         "ok"
       );
       await refreshAll(false, true);
     } catch (error) {
-      showToast(error?.message || tr("overlay.errSendNoteFailed"), "error");
+      showToast(error?.message || "发送插话失败", "error");
     } finally {
       state.noteSubmitting = false;
       renderAll();
@@ -7058,10 +7449,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     renderTop();
     try {
       const res = await transport.cancelNote(noteId);
-      showToast(res?.note ? tr("overlay.toastNoteCancelled") : tr("overlay.toastNoteAlreadyDone"));
+      showToast(res?.note ? "已撤回插话" : "该条插话已送达或已失效");
       await refreshAll(false, true);
     } catch (error) {
-      showToast(error?.message || tr("overlay.errCancelNoteFailed"), "error");
+      showToast(error?.message || "撤回插话失败", "error");
     } finally {
       state.cancellingNoteIds.delete(noteId);
       renderAll();
@@ -7087,12 +7478,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     renderTop();
     try {
       await transport.setSessionMode(cid, curPath, mode);
-      const modeOpt = SESSION_MODE_OPTIONS.find((o) => o.value === mode);
-      const label = modeOpt ? tr(modeOpt.labelKey) : mode;
-      showToast(tr("overlay.toastSessionModeSet", { label }), "ok");
+      const label = SESSION_MODE_OPTIONS.find((o) => o.value === mode)?.label || mode;
+      showToast(`当前会话已设为「${label}」`, "ok");
       await refreshAll(false, true);
     } catch (error) {
-      showToast(error?.message || tr("overlay.errSessionModeFailed"), "error");
+      showToast(error?.message || "切换会话权限失败", "error");
     } finally {
       state.sessionModeSaving = false;
       renderAll();
@@ -7124,8 +7514,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.policySaveCode = error?.code ?? null;
       state.policySaveMessage =
         error?.code === "revision_conflict"
-          ? tr("overlay.errPolicyConflict")
-          : tr("overlay.errSaveFailed", { msg: error?.message || tr("overlay.errUnknown") });
+          ? "权限已被更新，请刷新后再试。"
+          : `保存失败：${error?.message || "未知错误"}`;
       showToast(state.policySaveMessage, "error");
       return false;
     } finally {
@@ -7147,7 +7537,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       renderAll();
       return;
     }
-    const ok = await savePolicyObject(nextPolicy, tr("overlay.toastSwitchedApprove"));
+    const ok = await savePolicyObject(nextPolicy, "已切回「审批」模式");
     if (ok) {
       setSkipWebConsent(false);
       renderAll();
@@ -7232,7 +7622,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "data-status": item.status,
         "data-animate": String(shouldAnimateEnter),
         role: "region",
-        "aria-label": tr("overlay.approvalAria", { title: actionTitle }),
+        "aria-label": `待审批：${actionTitle}`,
       },
       [
         el("div", { class: "gb-approval-halo", "aria-hidden": "true" }, [haloOrbit]),
@@ -7256,14 +7646,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
 
     if (queue.length > 1) {
-      const prevBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.prevItem"), "aria-label": tr("overlay.prevItem") }, [
+      const prevBtn = el("button", { type: "button", class: "gb-mini-btn", title: "上一条", "aria-label": "上一条" }, [
         svgIcon("chevLeft", 13),
       ]);
       prevBtn.addEventListener("click", () => {
         state.approvalIndex = (state.approvalIndex - 1 + queue.length) % queue.length;
         renderTop();
       });
-      const nextBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.nextItem"), "aria-label": tr("overlay.nextItem") }, [
+      const nextBtn = el("button", { type: "button", class: "gb-mini-btn", title: "下一条", "aria-label": "下一条" }, [
         svgIcon("chevRight", 13),
       ]);
       nextBtn.addEventListener("click", () => {
@@ -7279,7 +7669,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       );
     }
 
-    const collapseBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.collapse"), "aria-label": tr("overlay.collapse") }, [
+    const collapseBtn = el("button", { type: "button", class: "gb-mini-btn", title: "收起", "aria-label": "收起" }, [
       svgIcon("minus", 14),
     ]);
     collapseBtn.addEventListener("click", () => {
@@ -7297,7 +7687,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]),
           el("h3", {
             class: "gb-apr-title",
-            text: isRunning ? tr("overlay.approvalRunning", { title: actionTitle }) : tr("overlay.approvalAsk", { title: actionTitle }),
+            text: isRunning ? `正在执行 ${actionTitle}` : `是否允许 ${actionTitle}？`,
           }),
         ]),
         headRight,
@@ -7313,7 +7703,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ])
       );
       if (item.cwd) {
-        cmdBox.append(el("div", { class: "gb-cmd-cwd", text: tr("overlay.cmdCwd", { cwd: item.cwd }) }));
+        cmdBox.append(el("div", { class: "gb-cmd-cwd", text: `目录：${item.cwd}` }));
       }
     } else {
       const targetLine = Array.isArray(item.targets) && item.targets.length > 0 ? item.targets.join("  ·  ") : item.action;
@@ -7338,7 +7728,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "aria-expanded": String(diffOpen),
         },
         [
-          el("span", { text: diffOpen ? tr("overlay.hideDiff") : tr("overlay.viewDiff", { add: stat.add, del: stat.del }) }),
+          el("span", { text: diffOpen ? "收起改动" : `查看改动 (+${stat.add}/-${stat.del})` }),
           chev,
         ]
       );
@@ -7355,7 +7745,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const runningControls = [
         el("div", { class: "gb-running-inline", role: "status", "aria-live": "polite" }, [
           el("span", { class: "gb-spinner", "aria-hidden": "true" }),
-          el("span", { text: tr("overlay.runningBadge") }),
+          el("span", { text: "执行中" }),
         ]),
       ];
       if (stoppableActive && typeof transport.stopCall === "function") {
@@ -7366,8 +7756,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             type: "button",
             class: "gb-btn-danger",
             disabled: stopping,
-            title: tr("overlay.stopCmdTitle"),
-            text: stopping ? tr("overlay.stopping") : tr("overlay.stop"),
+            title: "直接在本机终止当前正在执行的命令",
+            text: stopping ? "停止中…" : "停止",
           }
         );
         stopBtn.addEventListener("click", () => submitStopCall(stoppableActive.id));
@@ -7386,7 +7776,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "button",
       class: "gb-btn-primary",
       disabled: busy,
-      text: busy ? tr("overlay.processing") : tr("overlay.allowOnce"),
+      text: busy ? "处理中…" : "允许一次",
     });
     allowOnceBtn.addEventListener("click", () => submitDecision(item, "allow_once"));
 
@@ -7416,8 +7806,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           type: "button",
           class: "gb-split-caret",
           disabled: busy,
-          title: tr("overlay.allowScopeTitle"),
-          "aria-label": tr("overlay.allowScopeAria"),
+          title: "切换放行范围（同类命令 / 所有命令）",
+          "aria-label": "切换放行范围",
           "aria-haspopup": "menu",
           "aria-expanded": String(menuOpen),
         },
@@ -7434,7 +7824,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       ]);
 
       if (menuOpen) {
-        const menu = el("div", { class: "gb-split-menu", role: "menu", "aria-label": tr("overlay.allowScopeMenuAria") });
+        const menu = el("div", { class: "gb-split-menu", role: "menu", "aria-label": "放行范围" });
         for (const opt of rawAllowOpts) {
           const picked = opt.decision === selectedOpt.decision;
           const optBtn = el(
@@ -7481,7 +7871,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "button",
       class: "gb-btn-danger",
       disabled: busy,
-      text: tr("overlay.deny"),
+      text: "拒绝",
     });
     denyBtn.addEventListener("click", () => submitDecision(item, "deny"));
 
@@ -7505,7 +7895,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "aria-checked": String(value === o.value),
         "data-v": o.value,
         disabled,
-        text: tr(o.labelKey),
+        text: o.label,
       });
       b.addEventListener("click", () => {
         if (!disabled && value !== o.value) onPick(o.value);
@@ -7517,9 +7907,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function buildSkipWebPolicyBlocks() {
     const tipBlock = el("div", { class: "gb-risk-tip" }, [
-      el("strong", { text: tr("overlay.officialAuthTitle") }),
+      el("strong", { text: "ⓘ 官方授权方式" }),
       el("p", {
-        text: tr("overlay.officialAuthBody"),
+        text: "建议优先在 Gemini「更多 → 自定义」中，将自己注册的工具设为「始终允许（Always allow）」，可显著降低确认卡片的弹出概率。",
       }),
     ]);
 
@@ -7528,17 +7918,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         href: item.href,
         target: "_blank",
         rel: "noopener noreferrer",
-        text: tr(item.labelKey),
+        text: item.label,
       });
 
     const warnBlock = el("div", { class: "gb-risk-warning" }, [
-      el("strong", { text: tr("overlay.platformRiskTitle") }),
+      el("strong", { text: "平台政策风险" }),
       el("p", {}, [
-        tr("overlay.platformRiskBefore"),
+        "自动跳过平台确认（含网页端运行命令/脚本确认卡）可能违反 Google 的 ",
         policyLink(POLICY_LINKS[0]),
-        tr("overlay.platformRiskOr"),
+        " 或 ",
         policyLink(POLICY_LINKS[1]),
-        tr("overlay.platformRiskAfter"),
+        "，并可能导致服务使用受限，相关风险需自行承担。",
       ]),
     ]);
 
@@ -7548,18 +7938,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function renderRiskConfirmBox() {
     const req = state.riskConfirm;
     const isLocalAll = req.kind === "auto_all";
-    const box = el("div", { class: "gb-risk-confirm", role: "alertdialog", "aria-label": tr("overlay.riskConfirmAria") });
+    const box = el("div", { class: "gb-risk-confirm", role: "alertdialog", "aria-label": "高风险确认" });
     box.append(
       el("div", { class: "gb-risk-head" }, [
         el("span", { class: "gb-icon-badge", "data-tone": "danger" }, [svgIcon("alert", 14)]),
         el("h4", {
           class: "gb-risk-title",
-          text: isLocalAll ? tr("overlay.riskTitleAutoAll") : tr("overlay.riskTitleSkipWeb"),
+          text: isLocalAll ? "确认开启「完全放开」？" : "确认开启「自动跳过网页权限确认」？",
         }),
       ]),
       el("p", {
         class: "gb-risk-msg",
-        text: isLocalAll ? tr("overlay.riskPromptLocal") : tr("overlay.riskPromptCloud"),
+        text: isLocalAll ? RISK_PROMPT_LOCAL : RISK_PROMPT_CLOUD,
       }),
       ...buildSkipWebPolicyBlocks()
     );
@@ -7571,10 +7961,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const checkLabel = el(
       "label",
       { class: "gb-risk-check", "data-checked": String(Boolean(req.checked)) },
-      [checkbox, el("span", { text: tr("overlay.riskCheckText") })]
+      [checkbox, el("span", { text: RISK_CHECK_TEXT })]
     );
 
-    const cancelBtn = el("button", { type: "button", class: "gb-btn-ghost", text: tr("overlay.cancel") });
+    const cancelBtn = el("button", { type: "button", class: "gb-btn-ghost", text: "取消" });
     cancelBtn.addEventListener("click", () => {
       state.riskConfirm = null;
       renderTop();
@@ -7584,7 +7974,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "button",
       class: "gb-btn-danger-solid",
       disabled: !req.checked,
-      text: tr("overlay.confirm"),
+      text: "确认",
     });
     confirmBtn.addEventListener("click", () => executeRiskConfirm());
 
@@ -7604,7 +7994,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const form = el("form", {
       class: "gb-ws-box",
       role: "dialog",
-      "aria-label": tr("overlay.wsAddTitle"),
+      "aria-label": "添加工作区",
       novalidate: "novalidate",
     });
 
@@ -7612,12 +8002,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       el("div", { class: "gb-ws-head" }, [
         el("div", { class: "gb-ws-head-main" }, [
           el("span", { class: "gb-icon-badge", "data-tone": "cobalt" }, [svgIcon("folder", 14)]),
-          el("h4", { class: "gb-ws-title", text: tr("overlay.wsAddTitle") }),
+          el("h4", { class: "gb-ws-title", text: "添加工作区" }),
         ]),
       ]),
       el("p", {
         class: "gb-ws-hint",
-        text: tr("overlay.wsAddDesc"),
+        text: "登记本机已有目录后即可在灵动岛切换和配置权限；新工作区默认不自动授予新权限。",
       })
     );
 
@@ -7639,7 +8029,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     nameInput.setAttribute("data-field", "workspace-name");
     nameInput.setAttribute("autocomplete", "off");
     nameInput.setAttribute("spellcheck", "false");
-    nameInput.placeholder = tr("overlay.wsNamePlaceholder");
+    nameInput.placeholder = "留空按目录名自动命名";
     nameInput.value = formState.name || "";
     nameInput.disabled = Boolean(formState.submitting);
 
@@ -7652,14 +8042,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const defLabel = el(
       "label",
       { class: "gb-ws-check", "data-checked": String(Boolean(formState.makeDefault)) },
-      [defCheckbox, el("span", { text: tr("overlay.wsSetDefault") })]
+      [defCheckbox, el("span", { text: "设为默认工作区（若同目录已存在则切换为默认）" })]
     );
 
     const cancelBtn = el("button", {
       type: "button",
       class: "gb-btn-ghost",
       disabled: Boolean(formState.submitting),
-      text: tr("overlay.cancel"),
+      text: "取消",
     });
     cancelBtn.addEventListener("click", () => {
       if (state.workspaceAddForm?.submitting) return;
@@ -7672,7 +8062,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       class: "gb-btn-primary",
       "data-action": "submit-workspace-add",
       disabled: Boolean(formState.submitting) || !String(formState.path || "").trim(),
-      text: formState.submitting ? tr("overlay.wsAdding") : tr("overlay.wsAddTitle"),
+      text: formState.submitting ? "添加中…" : "添加工作区",
     });
 
     const handleFieldKeyDown = (ev) => {
@@ -7712,11 +8102,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     form.append(
       el("label", { class: "gb-ws-field" }, [
-        el("span", { class: "gb-ws-label", text: tr("overlay.wsPathLabel") }),
+        el("span", { class: "gb-ws-label", text: "本机目录绝对路径 *" }),
         pathInput,
       ]),
       el("label", { class: "gb-ws-field" }, [
-        el("span", { class: "gb-ws-label", text: tr("overlay.wsNameLabel") }),
+        el("span", { class: "gb-ws-label", text: "工作区名称（可选）" }),
         nameInput,
       ]),
       defLabel
@@ -7749,57 +8139,57 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const origin = dash?.service?.origin || "";
       const hasPublicOrigin = /^https:\/\//i.test(origin);
       introText = hasPublicOrigin
-        ? tr("overlay.setupReadyDesc")
-        : tr("overlay.setupLocalOnlyDesc");
+        ? "本机服务已在线，还差最后一步：将 MCP 地址填入 Gemini 网页并在终端确认配对即可生效。"
+        : "本机服务当前以纯本地模式运行（未配置公网 HTTPS 地址，OAuth 授权元数据仍指向本机）。请先停掉当前 serve 进程，再二选一用公网地址重启后再到 Gemini 网页贴入 /mcp 链接。";
       statusHint = hasPublicOrigin
-        ? tr("overlay.setupReadyStatus")
-        : tr("overlay.setupLocalOnlyStatus");
+        ? "状态：本机服务在线，等待首次连接配对"
+        : "状态：纯本地服务在线（需配置公网 HTTPS 地址才能配对）";
       steps = hasPublicOrigin
         ? [
             {
               num: "1",
-              title: tr("overlay.setupStepCopyMcp"),
+              title: "复制本机 MCP 地址并粘贴到 Gemini 网页的 MCP 连接设置",
               cmd: `${origin.replace(/\/$/, "")}/mcp`,
             },
             {
               num: "2",
-              title: tr("overlay.setupStepPairCode"),
-              cmd: tr("overlay.setupCmdApprove"),
+              title: "按浏览器提示在终端确认配对码，完成后点下方重新检测",
+              cmd: "gemini-bridge approve <浏览器显示的配对码>",
             },
           ]
         : [
             {
               num: "1",
-              title: tr("overlay.setupStepTunnelA"),
+              title: "方式 A（推荐免费隧道）：先停掉当前 serve，再启动隧道获取公网 /mcp",
               cmd: "gemini-bridge tunnel",
             },
             {
               num: "2",
-              title: tr("overlay.setupStepReverseProxyB"),
-              cmd: tr("overlay.setupCmdServeOrigin"),
+              title: "方式 B（自带 HTTPS 反代）：先停掉当前 serve，指定公网域名重启后再填 /mcp",
+              cmd: "gemini-bridge serve --origin https://<你的公网域名>",
             },
             {
               num: "3",
-              title: tr("overlay.setupStepPairCode"),
-              cmd: tr("overlay.setupCmdApprove"),
+              title: "按浏览器提示在终端确认配对码，完成后点下方重新检测",
+              cmd: "gemini-bridge approve <浏览器显示的配对码>",
             },
           ];
     } else if (isOfflineOnly) {
       introText =
-        tr("overlay.setupOfflineDesc");
-      statusHint = tr("overlay.setupOfflineStatus");
+        "浏览器已识别本机通信助手，但本机服务尚未运行。在终端启动后点击下方「重新检测」即可开始使用。";
+      statusHint = "状态：本机服务未响应";
       steps = [
-        { num: "1", title: tr("overlay.setupOfflineStep1"), cmd: "gemini-bridge tunnel" },
-        { num: "2", title: tr("overlay.setupOfflineStep2"), cmd: "gemini-bridge serve" },
+        { num: "1", title: "一键启动本机服务与免费 HTTPS 隧道（推荐）", cmd: "gemini-bridge tunnel" },
+        { num: "2", title: "或仅启动纯本机服务（自带 HTTPS 反代时使用）", cmd: "gemini-bridge serve" },
       ];
     } else {
       introText =
-        tr("overlay.setupNotInstalledDesc");
-      statusHint = state.transportError || tr("overlay.setupNotInstalledStatus");
+        "浏览器插件已就绪！按下面 3 步在电脑终端装好本机服务，即可在 Gemini 网页内实时审批与管控项目权限。";
+      statusHint = state.transportError || "状态：未检测到本机助手";
       steps = [
-        { num: "1", title: tr("overlay.setupNotInstalledStep1"), cmd: step1Cmd },
-        { num: "2", title: tr("overlay.setupNotInstalledStep2"), cmd: `gemini-bridge add ${sampleProj}` },
-        { num: "3", title: tr("overlay.setupNotInstalledStep3"), cmd: "gemini-bridge tunnel" },
+        { num: "1", title: "安装本机服务并注册当前浏览器通信助手", cmd: step1Cmd },
+        { num: "2", title: "登记允许 Gemini 访问的项目目录", cmd: `gemini-bridge add ${sampleProj}` },
+        { num: "3", title: "同时启动本机服务与免费 HTTPS 隧道，贴入 Gemini", cmd: "gemini-bridge tunnel" },
       ];
     }
 
@@ -7812,16 +8202,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const list = el("div", { class: "gb-setup-list" });
     for (const s of steps) {
-      const copyBtn = el("button", { type: "button", class: "gb-copy-btn", text: tr("overlay.copy") });
+      const copyBtn = el("button", { type: "button", class: "gb-copy-btn", text: "复制" });
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(s.cmd);
-          copyBtn.textContent = tr("overlay.copied");
+          copyBtn.textContent = "已复制";
           setTimeout(() => {
-            copyBtn.textContent = tr("overlay.copy");
+            copyBtn.textContent = "复制";
           }, 1600);
         } catch {
-          showToast(tr("overlay.copyManual"), "error");
+          showToast("请手动选中复制命令", "error");
         }
       });
       list.append(
@@ -7843,7 +8233,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "button",
       class: "gb-btn-primary",
       disabled: state.loading,
-      text: state.loading ? tr("overlay.checking") : tr("overlay.recheckConn"),
+      text: state.loading ? "检测中…" : "重新检测连接",
     });
     retryBtn.addEventListener("click", () => refreshAll(true, false));
 
@@ -7878,15 +8268,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const isSetup = state.drawerTab === "setup";
     const isSettings = state.drawerTab === "settings";
     const isNotes = state.drawerTab === "notes";
+    const isContext = state.drawerTab === "context";
+    const isGuide = state.drawerTab === "guide";
     const drawerTitle = isSetup
       ? needsPair
-        ? tr("overlay.drawerSetupPair")
-        : tr("overlay.drawerSetupConnect")
+        ? "配对 Gemini 网页"
+        : "连接本机服务"
       : isSettings
-        ? tr("overlay.drawerSettings")
+        ? "权限设置"
         : isNotes
-          ? tr("overlay.drawerNotes")
-          : tr("overlay.drawerRecords");
+          ? "中途插话"
+          : isContext
+            ? "上下文窗口与压缩"
+            : isGuide
+              ? "用法小百科"
+              : "最近记录";
     const drawer = el("section", {
       class: "gb-drawer",
       role: "dialog",
@@ -7896,7 +8292,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const dash = state.dashboard;
     const titleWrap = el("div", { class: "gb-drawer-title" }, [
-      svgIcon(isSetup ? "terminal" : isSettings ? "sliders" : isNotes ? "message" : "clock", 14),
+      svgIcon(
+        isSetup ? "terminal" : isSettings ? "sliders" : isNotes ? "message" : isContext ? "bolt" : isGuide ? "book" : "clock",
+        14
+      ),
       el("span", { text: drawerTitle }),
     ]);
 
@@ -7919,7 +8318,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           class: "gb-proj-trigger",
           "aria-haspopup": "listbox",
           "aria-expanded": String(state.projectMenuOpen),
-          "aria-label": allowWorkspaceAdd ? tr("overlay.switchWorkspaceAria") : tr("overlay.switchProjectAria"),
+          "aria-label": allowWorkspaceAdd ? "切换或管理工作区" : "切换或管理项目",
         },
         [el("span", { text: state.selectedProjectId || dash.projects[0]?.id || "" }), chev]
       );
@@ -7931,7 +8330,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       const wrap = el("div", { class: "gb-select-wrap" }, [trigger]);
       if (state.projectMenuOpen) {
-        const menu = el("div", { class: "gb-proj-menu", role: "listbox", "aria-label": tr("overlay.selectWorkspaceAria") });
+        const menu = el("div", { class: "gb-proj-menu", role: "listbox", "aria-label": "选择工作区" });
         for (const p of dash.projects) {
           const selected = p.id === state.selectedProjectId;
           const confirmingThis = allowWorkspaceRemove && state.removingProjectConfirmId === p.id;
@@ -7943,8 +8342,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               "data-action": "confirm-workspace-remove",
               "data-project-id": p.id,
               disabled: busyRemovingThis,
-              title: tr("overlay.removeWsConfirmTitle"),
-              text: busyRemovingThis ? tr("overlay.removing") : tr("overlay.confirmRemove"),
+              title: "仅从工作区列表移除，不会删除磁盘目录",
+              text: busyRemovingThis ? "移除中…" : "确认移除",
             });
             confirmBtn.addEventListener("click", (ev) => {
               ev.stopPropagation();
@@ -7955,7 +8354,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               class: "gb-proj-confirm-cancel",
               "data-action": "cancel-workspace-remove",
               disabled: busyRemovingThis,
-              text: tr("overlay.cancel"),
+              text: "取消",
             });
             cancelBtn.addEventListener("click", (ev) => {
               ev.stopPropagation();
@@ -7963,11 +8362,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               renderTop();
             });
             menu.append(
-              el("div", { class: "gb-proj-confirm-row", role: "group", "aria-label": tr("overlay.removeWsAria", { id: p.id }) }, [
+              el("div", { class: "gb-proj-confirm-row", role: "group", "aria-label": `确认移除工作区 ${p.id}` }, [
                 el("span", {
                   class: "gb-proj-confirm-text",
-                  title: tr("overlay.removeWsPromptTitle", { id: p.id }),
-                  text: tr("overlay.removeWsPrompt", { id: p.id }),
+                  title: `仅从列表移除「${p.id}」，不删除本地文件夹`,
+                  text: `移除「${p.id}」？`,
                 }),
                 el("div", { class: "gb-proj-confirm-acts" }, [confirmBtn, cancelBtn]),
               ])
@@ -7987,7 +8386,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             [
               el("span", { class: "gb-proj-item-main" }, [
                 el("span", { class: "gb-proj-item-name", text: p.id }),
-                p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
+                p.isDefault ? el("span", { class: "gb-proj-default", text: "默认" }) : null,
               ]),
               selected ? el("span", { class: "gb-chip-dot" }) : null,
             ]
@@ -8013,8 +8412,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 "data-action": "request-workspace-remove",
                 "data-project-id": p.id,
                 disabled: Boolean(state.removingProjectId),
-                title: tr("overlay.removeWsBtnTitle", { id: p.id }),
-                "aria-label": tr("overlay.removeWsBtnAria", { id: p.id }),
+                title: `移除工作区「${p.id}」（仅从列表移除，不删本地目录）`,
+                "aria-label": `移除工作区 ${p.id}`,
               },
               [svgIcon("trash", 12)]
             );
@@ -8035,7 +8434,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               class: "gb-proj-item gb-proj-add",
               "data-action": "open-workspace-add",
             },
-            [el("span", { text: tr("overlay.addWorkspaceBtn") })]
+            [el("span", { text: "＋ 添加工作区" })]
           );
           addItem.addEventListener("click", () => openWorkspaceAddForm());
           menu.append(addItem);
@@ -8051,9 +8450,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           class: "gb-proj-trigger",
           "data-accent": "cobalt",
           "data-action": "open-workspace-add",
-          "aria-label": tr("overlay.wsAddTitle"),
+          "aria-label": "添加工作区",
         },
-        [el("span", { text: tr("overlay.addWorkspaceBtn") })]
+        [el("span", { text: "＋ 添加工作区" })]
       );
       addTrigger.addEventListener("click", () => openWorkspaceAddForm());
       titleWrap.append(addTrigger);
@@ -8069,8 +8468,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           type: "button",
           class: "gb-mini-btn",
           "data-action": "open-records-drawer",
-          title: tr("overlay.viewRecords"),
-          "aria-label": tr("overlay.viewRecords"),
+          title: "查看最近记录",
+          "aria-label": "查看最近记录",
         },
         [svgIcon("clock", 14)]
       );
@@ -8078,7 +8477,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       headActions.push(recordsSwitchBtn);
     }
 
-    const closeBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.closeEsc"), "aria-label": tr("overlay.close") }, [
+    const closeBtn = el("button", { type: "button", class: "gb-mini-btn", title: "关闭 (Esc)", "aria-label": "关闭" }, [
       svgIcon("close", 14),
     ]);
     closeBtn.addEventListener("click", () => {
@@ -8099,7 +8498,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (isSetup || state.transportError) {
       body.append(renderSetupGuideContent());
     } else if (!dash) {
-      body.append(el("div", { class: "gb-empty", text: tr("overlay.loading") }));
+      body.append(el("div", { class: "gb-empty", text: "读取中…" }));
     } else if (isSettings) {
       const updateBanner = renderUpdateBannerNode();
       if (updateBanner) body.append(updateBanner);
@@ -8117,21 +8516,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               class: "gb-btn-primary",
               "data-action": "open-workspace-add",
             },
-            [el("span", { text: tr("overlay.addWorkspaceBtn") })]
+            [el("span", { text: "＋ 添加工作区" })]
           );
           addBtn.addEventListener("click", () => openWorkspaceAddForm());
           body.append(
             el("div", { class: "gb-empty-box" }, [
-              el("div", { class: "gb-empty-title", text: tr("overlay.noWsTitle") }),
+              el("div", { class: "gb-empty-title", text: "还没有配置工作区" }),
               el("p", {
                 class: "gb-empty-sub",
-                text: tr("overlay.noWsDesc"),
+                text: "添加一个本机已有目录即可开始切换与配置权限；新工作区默认不会自动授予新权限。",
               }),
               addBtn,
             ])
           );
         } else {
-          body.append(el("div", { class: "gb-empty", text: tr("overlay.noProjectHint", { path: sampleProjectPath() }) }));
+          body.append(el("div", { class: "gb-empty", text: `还没有登记项目，请先运行 gemini-bridge add ${sampleProjectPath()}。` }));
         }
       } else if (!notInstalled && dash.connections.length === 0) {
         body.append(renderSetupGuideContent());
@@ -8151,7 +8550,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const curSess = currentChatSession(dash);
           const curMode = curSess?.mode || "inherit";
           const canSwitch = Boolean(curSess) && !state.sessionModeSaving;
-          const seg = el("div", { class: "gb-session-seg", role: "group", "aria-label": tr("overlay.sessionPermTitle") });
+          const seg = el("div", { class: "gb-session-seg", role: "group", "aria-label": "当前会话权限" });
           for (const opt of SESSION_MODE_OPTIONS) {
             const btn = el("button", {
               type: "button",
@@ -8160,7 +8559,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               "data-mode": opt.value,
               "aria-pressed": String(curMode === opt.value),
               disabled: !canSwitch,
-              text: tr(opt.labelKey),
+              text: opt.label,
             });
             btn.addEventListener("click", () => {
               if (opt.value !== curMode) submitSessionMode(opt.value);
@@ -8170,12 +8569,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           body.append(
             el("div", { class: "gb-session-box", "data-section": "session-mode" }, [
               el("div", { class: "gb-session-head" }, [
-                el("h4", { class: "gb-session-title", text: tr("overlay.sessionPermTitle") }),
+                el("h4", { class: "gb-session-title", text: "当前会话权限" }),
                 curSess && curMode !== "inherit"
                   ? el("span", {
                       class: "gb-chip",
                       "data-tone": curMode === "disabled" ? "danger" : "cobalt",
-                      text: SESSION_MODE_BADGE_KEYS[curMode] ? tr(SESSION_MODE_BADGE_KEYS[curMode]) : curMode,
+                      text: SESSION_MODE_BADGE[curMode] || curMode,
                     })
                   : null,
               ]),
@@ -8183,8 +8582,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               el("p", {
                 class: "gb-session-hint",
                 text: curSess
-                  ? tr("overlay.sessionPermDescActive")
-                  : tr("overlay.sessionPermDescNoTicket"),
+                  ? "仅对当前会话生效，收紧权限且不突破项目禁止；不影响其他并发会话。"
+                  : "当前会话尚未登记凭证，请先点底栏「填入凭证」并发送。",
               }),
             ])
           );
@@ -8206,15 +8605,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("span", { class: "gb-icon-badge", "data-tone": simpleMode === "approve" ? "cobalt" : "neutral" }, [
                   svgIcon("shield", 13),
                 ]),
-                tr("overlay.modeApproveTitle"),
+                "审批",
               ]),
               simpleMode === "approve"
-                ? el("span", { class: "gb-chip", "data-tone": "cobalt", text: tr("overlay.enabledBadge") })
+                ? el("span", { class: "gb-chip", "data-tone": "cobalt", text: "已启用" })
                 : null,
             ]),
             el("span", {
               class: "gb-mode-desc",
-              text: tr("overlay.modeApproveDesc"),
+              text: "读取自动放行；修改、任务与高危操作先弹卡片由你确认。",
             }),
           ]
         );
@@ -8236,15 +8635,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("span", { class: "gb-icon-badge", "data-tone": simpleMode === "auto" ? "auto" : "neutral" }, [
                   svgIcon("bolt", 13),
                 ]),
-                tr("overlay.modeAutoTitle"),
+                "自动放行（完全放开）",
               ]),
               simpleMode === "auto"
-                ? el("span", { class: "gb-chip", "data-tone": "auto", text: tr("overlay.enabledBadge") })
+                ? el("span", { class: "gb-chip", "data-tone": "auto", text: "已启用" })
                 : null,
             ]),
             el("span", {
               class: "gb-mode-desc",
-              text: tr("overlay.modeAutoDesc"),
+              text: "全部本机权限与网页权限确认均自动放行，不再询问。",
             }),
           ]
         );
@@ -8255,7 +8654,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         });
 
         body.append(
-          el("div", { class: "gb-mode-grid", role: "radiogroup", "aria-label": tr("overlay.permModeAria") }, [
+          el("div", { class: "gb-mode-grid", role: "radiogroup", "aria-label": "权限模式" }, [
             approveCard,
             autoCard,
           ])
@@ -8263,13 +8662,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
         if (simpleMode === "custom") {
           const summaryText = summary.detail
-            ? tr("overlay.activePolicyWithDetail", { label: summary.label, detail: summary.detail })
-            : tr("overlay.activePolicy", { label: summary.label });
+            ? `当前已生效：${summary.label}（${summary.detail}）`
+            : `当前已生效：${summary.label}`;
           body.append(
             el("div", {
               class: "gb-custom-summary",
               "data-elevated": String(Boolean(summary.elevated)),
-              text: state.policyDirty ? `${summaryText}${tr("overlay.unsavedSuffix")}` : summaryText,
+              text: state.policyDirty ? `${summaryText} · 下方有未保存改动` : summaryText,
             })
           );
         }
@@ -8280,7 +8679,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           class: "gb-toggle-pill",
           role: "switch",
           "aria-checked": String(state.skipWebConsent),
-          "aria-label": tr("overlay.skipWebLabel"),
+          "aria-label": "自动跳过网页权限确认",
         });
         skipToggle.addEventListener("click", () => {
           if (state.skipWebConsent) {
@@ -8299,7 +8698,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 svgIcon("cloud", 13),
               ]),
               el("div", { class: "gb-switch-info" }, [
-                el("div", { class: "gb-switch-title", text: tr("overlay.skipWebLabel") }),
+                el("div", { class: "gb-switch-title", text: "自动跳过网页权限确认" }),
               ]),
             ]),
             skipToggle,
@@ -8313,7 +8712,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             [el("span", { style: "font-size:12px;color:var(--danger);", text: state.policySaveMessage })]
           );
           if (state.policySaveCode === "revision_conflict") {
-            const reloadBtn = el("button", { type: "button", class: "gb-btn-ghost", text: tr("overlay.reloadConfig") });
+            const reloadBtn = el("button", { type: "button", class: "gb-btn-ghost", text: "刷新最新配置" });
             reloadBtn.addEventListener("click", () => refreshAll(true, false));
             errRow.append(reloadBtn);
           }
@@ -8332,7 +8731,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           },
           [
             moreChev,
-            el("span", { text: state.moreSettingsOpen ? tr("overlay.hideMoreSettings") : tr("overlay.moreSettings") }),
+            el("span", { text: state.moreSettingsOpen ? "收起更多设置" : "更多设置" }),
           ]
         );
         moreBtn.addEventListener("click", () => {
@@ -8345,7 +8744,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const adv = el("div", { class: "gb-advanced-wrap" });
 
           if (dash.connections.length > 1) {
-            const connSel = el("select", { class: "gb-select", "aria-label": tr("overlay.connIdentityAria") });
+            const connSel = el("select", { class: "gb-select", "aria-label": "连接身份" });
             for (const c of dash.connections) {
               const opt = el("option", { value: c.id, text: c.label || c.id });
               if (c.id === state.selectedConnectionId) opt.selected = true;
@@ -8396,15 +8795,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             renderTop();
           };
           const leftRows = [
-            el("h4", { class: "gb-box-title", text: tr("overlay.finePermTitle", { path: project.path }) }),
-            makeRow(tr("overlay.permRead"), tr("overlay.permReadDesc"), draft.read, (v) => setField("read", v)),
-            makeRow(tr("overlay.permWrite"), tr("overlay.permWriteDesc"), draft.write, (v) => setField("write", v)),
+            el("h4", { class: "gb-box-title", text: `细分权限与预设任务 · ${project.path}` }),
+            makeRow("读取文件", "查看代码与搜索", draft.read, (v) => setField("read", v)),
+            makeRow("修改文件", "补丁与写入（不含删除）", draft.write, (v) => setField("write", v)),
           ];
           if (hasCommandCap) {
             leftRows.push(
               makeRow(
-                tr("overlay.permCmd"),
-                tr("overlay.permCmdDesc"),
+                "运行命令行",
+                "以当前系统账号权限执行终端命令（可触及项目外路径）",
                 draft.command ?? "deny",
                 (v) => setField("command", v),
                 draft.command === "allow"
@@ -8413,15 +8812,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             const prefixes = sanitizeCommandPrefixes(draft.commandAllowPrefixes);
             if (prefixes.length > 0 && draft.command === "ask") {
               leftRows.push(
-                el("div", { class: "gb-prefix-bar", "aria-label": tr("overlay.allowedPrefixesAria") }, [
-                  el("span", { class: "gb-prefix-label", text: tr("overlay.allowedPrefixesLabel") }),
+                el("div", { class: "gb-prefix-bar", "aria-label": "已放行的同类命令" }, [
+                  el("span", { class: "gb-prefix-label", text: "已放行同类：" }),
                   ...prefixes.map((prefix) => {
                     const delBtn = el("button", {
                       type: "button",
                       class: "gb-prefix-del",
                       disabled: saving,
-                      title: tr("overlay.revokePrefixTitle", { prefix }),
-                      "aria-label": tr("overlay.revokePrefixTitle", { prefix }),
+                      title: `撤销始终允许 ${prefix}`,
+                      "aria-label": `撤销始终允许 ${prefix}`,
                       text: "×",
                     });
                     delBtn.addEventListener("click", () => removeCmdPrefix(prefix));
@@ -8432,15 +8831,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             }
           }
           for (const t of project.tasks) {
-            leftRows.push(makeRow(tr("overlay.taskRow", { name: t }), "", draft.tasks?.[t] ?? "deny", (v) => setTask(t, v)));
+            leftRows.push(makeRow(`任务 · ${t}`, "", draft.tasks?.[t] ?? "deny", (v) => setTask(t, v)));
           }
           const leftBox = el("div", { class: "gb-box" }, leftRows);
 
           const rightBox = el("div", { class: "gb-box gb-box-danger" }, [
-            el("h4", { class: "gb-box-title", text: tr("overlay.highRiskTitle") }),
-            makeRow(tr("overlay.permDelete"), tr("overlay.permDeleteDesc"), draft.delete, (v) => setField("delete", v)),
-            makeRow(tr("overlay.permPush"), tr("overlay.permPushDesc"), draft.push, (v) => setField("push", v)),
-            makeRow(tr("overlay.permPower"), tr("overlay.permPowerDesc"), draft.power, (v) => setField("power", v), true),
+            el("h4", { class: "gb-box-title", text: "高危操作 · 独立管控" }),
+            makeRow("删除文件", "移入回收站仍独立授权", draft.delete, (v) => setField("delete", v)),
+            makeRow("Git 推送", "向远端推送提交", draft.push, (v) => setField("push", v)),
+            makeRow("电源控制", "影响整台电脑", draft.power, (v) => setField("power", v), true),
           ]);
 
           adv.append(el("div", { class: "gb-perm-cols" }, [leftBox, rightBox]));
@@ -8448,11 +8847,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           // 仅当后端加载了可选插件（如 Godot 扩展包）时才动态渲染插件权限分组
           if (installedPlugins.length > 0) {
             const pluginBox = el("div", { class: "gb-box" }, [
-              el("h4", { class: "gb-box-title", text: tr("overlay.pluginsTitle", { count: installedPlugins.length }) }),
+              el("h4", { class: "gb-box-title", text: `已安装可选插件 · ${installedPlugins.length}` }),
               ...installedPlugins.map((pl) =>
                 makeRow(
                   pl.name || pl.id,
-                  pl.description || tr("overlay.pluginFallbackDesc", { key: pl.permissionKey }),
+                  pl.description || `插件权限组：${pl.permissionKey}`,
                   draft.plugins?.[pl.permissionKey] ?? "deny",
                   (v) => setPlugin(pl.permissionKey, v),
                   pl.risk === "high"
@@ -8464,7 +8863,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
           const footActions = el("div", { class: "gb-apr-actions" });
           if (state.policyDirty && !saving) {
-            const resetBtn = el("button", { type: "button", class: "gb-btn-ghost", text: tr("overlay.reset") });
+            const resetBtn = el("button", { type: "button", class: "gb-btn-ghost", text: "还原" });
             resetBtn.addEventListener("click", () => {
               state.policyDraft = JSON.parse(state.policyBaseline);
               state.policyDirty = false;
@@ -8476,7 +8875,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             type: "button",
             class: "gb-btn-primary",
             disabled: notInstalled || saving || !state.policyDirty,
-            text: notInstalled ? tr("overlay.backendNotConnected") : saving ? tr("overlay.saving") : tr("overlay.saveFineSettings"),
+            text: notInstalled ? "后端未接入" : saving ? "保存中…" : "保存细分设置",
           });
           saveBtn.addEventListener("click", () => savePolicyObject(state.policyDraft));
           footActions.append(saveBtn);
@@ -8486,10 +8885,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               el("span", {
                 style: "font-size:11.5px;color:var(--ink-muted);",
                 text: notInstalled
-                  ? tr("overlay.previewNotEnforced")
+                  ? "后端未接入权限拦截（仅预览）"
                   : state.policyDirty
-                    ? tr("overlay.unsavedChanges")
-                    : tr("overlay.policyVersion", { rev: state.policyRevision }),
+                    ? "有未保存改动"
+                    : `版本 v${state.policyRevision}`,
               }),
               footActions,
             ])
@@ -8500,8 +8899,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             type: "text",
             class: "gb-ws-input",
             value: state.connectorNameDraft,
-            placeholder: tr("overlay.connNamePlaceholder", { name: defaultConnectorName }),
-            "aria-label": tr("overlay.connNameAria"),
+            placeholder: `默认：${defaultConnectorName}`,
+            "aria-label": "Gemini 网页连接名称",
             "data-field": "connector-name",
           });
           connInput.addEventListener("input", () => {
@@ -8510,7 +8909,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const saveConnectorName = () => {
             const next = normalizeConnectorName(connInput.value);
             setConnectorName(next);
-            showToast(tr("overlay.connNameSaved", { name: effectiveConnectorName() }), "ok");
+            showToast(`已保存连接名「${effectiveConnectorName()}」`, "ok");
             renderAll();
           };
           connInput.addEventListener("keydown", (ev) => {
@@ -8523,59 +8922,188 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             type: "button",
             class: "gb-btn-ghost",
             "data-action": "save-connector-name",
-            text: tr("overlay.save"),
+            text: "保存",
           });
           connSaveBtn.addEventListener("click", saveConnectorName);
 
           const connectorBox = el("div", { class: "gb-box", "data-section": "connector-name" }, [
-            el("h4", { class: "gb-box-title", text: tr("overlay.connNameBoxTitle") }),
+            el("h4", { class: "gb-box-title", text: "网页一键激活 · Gemini 连接名称" }),
             el("div", { class: "gb-connector-inline-form" }, [connInput, connSaveBtn]),
             el("div", {
               style: "font-size:11.5px;color:var(--ink-muted);margin-top:6px;line-height:1.45;",
-              text: tr("overlay.connNameBoxHint", { name: defaultConnectorName }),
+              text: `点击灵动岛「激活工具」时在 @ 菜单中自动选中该连接（留空则默认「${defaultConnectorName}」，仅单个自定义连接时也可自动识别）。`,
             }),
           ]);
           adv.append(connectorBox);
-
-          // 界面语言切换（与侧边栏、桌面托盘和后端共享偏好）
-          const langSel = el("select", {
-            class: "gb-select",
-            "aria-label": tr("lang.toggleAria"),
-            "data-field": "ui-language",
-          });
-          const curLangPref = getLangPref();
-          for (const opt of LANG_OPTIONS) {
-            const label = opt.labelKey ? tr(opt.labelKey) : opt.label;
-            const o = el("option", { value: opt.code, text: label });
-            if (opt.code === curLangPref) o.selected = true;
-            langSel.append(o);
-          }
-          langSel.value = curLangPref;
-          langSel.addEventListener("change", () => {
-            const next = langSel.value;
-            setLangPref(next);
-            if (typeof transport.setLanguage === "function") {
-              transport.setLanguage(next).catch(() => {});
-            }
-            const optObj = LANG_OPTIONS.find((x) => x.code === next);
-            const label = !optObj || optObj.labelKey ? tr(optObj?.labelKey || "lang.auto") : optObj.label;
-            showToast(tr("lang.saved", { current: label }), "ok");
-            renderAll();
-          });
-          const langBox = el("div", { class: "gb-box", "data-section": "ui-language" }, [
-            el("h4", { class: "gb-box-title", text: tr("overlay.langBoxTitle") }),
-            langSel,
-            el("div", {
-              style: "font-size:11.5px;color:var(--ink-muted);margin-top:6px;line-height:1.45;",
-              text: tr("overlay.langBoxHint"),
-            }),
-          ]);
-          adv.append(langBox);
 
           body.append(adv);
         }
       }
       body.append(renderVersionFooterNode());
+    } else if (isContext) {
+      const m = estimateGeminiContextMetrics();
+      const wrap = el("div", { class: "gb-ctx-wrap" });
+
+      const limitSeg = el("div", { class: "gb-notes-seg", role: "group", "aria-label": "上下文警戒上限" });
+      for (const opt of [
+        { val: 128000, label: "128K 极速" },
+        { val: 256000, label: "256K 均衡" },
+        { val: 1000000, label: "1M 满血" },
+      ]) {
+        const b = el("button", {
+          type: "button",
+          class: "gb-notes-seg-btn",
+          "data-mode": "note",
+          "aria-pressed": String(m.limitTokens === opt.val),
+          text: opt.label,
+        });
+        b.addEventListener("click", () => {
+          setCtxLimitTokens(opt.val);
+          renderAll();
+        });
+        limitSeg.append(b);
+      }
+
+      const pctText = `${m.pct.toFixed(1)}%`;
+      const advice =
+        m.level === "danger"
+          ? "水位偏高，建议立即点击下方「一键压缩」，换新对话无损续接"
+          : m.level === "warn"
+            ? "上下文已过半，做完当前阶段后可压缩换新窗保持高智商"
+            : "上下文充裕，当前对话处于流畅高智商区间";
+
+      const card = el("div", { class: "gb-ctx-card" }, [
+        el("div", { class: "gb-ctx-head" }, [
+          el("span", { class: "gb-ctx-big", text: `~${formatTokensShort(m.totalTokens)} / ${formatTokensShort(m.limitTokens)}` }),
+          el("span", { class: "gb-ctx-pct", "data-level": m.level, text: pctText }),
+        ]),
+        el("div", { class: "gb-ctx-track" }, [
+          el("div", {
+            class: "gb-ctx-fill",
+            "data-level": m.level,
+            style: `width:${Math.max(2, Math.min(100, m.pct)).toFixed(1)}%`,
+          }),
+        ]),
+        el("div", { class: "gb-ctx-grid" }, [
+          el("div", { class: "gb-ctx-stat" }, [
+            el("span", { class: "gb-ctx-stat-k", text: "对话轮次" }),
+            el("span", { class: "gb-ctx-stat-v", text: `${m.turns} 轮` }),
+          ]),
+          el("div", { class: "gb-ctx-stat" }, [
+            el("span", { class: "gb-ctx-stat-k", text: "正文估算" }),
+            el("span", { class: "gb-ctx-stat-v", text: formatTokensShort(m.textTokens + m.imageTokens) }),
+          ]),
+          el("div", { class: "gb-ctx-stat" }, [
+            el("span", { class: "gb-ctx-stat-k", text: "工具与底噪" }),
+            el("span", { class: "gb-ctx-stat-v", text: formatTokensShort(m.baseTokens + m.toolTokens) }),
+          ]),
+        ]),
+        el("div", { class: "gb-notes-bar" }, [
+          el("span", { class: "gb-ctx-tip", text: "警戒线：" }),
+          limitSeg,
+        ]),
+        el("p", { class: "gb-ctx-tip", text: advice }),
+      ]);
+
+      const compactBtn = el(
+        "button",
+        { type: "button", class: "gb-btn-primary", "data-action": "ctx-compact" },
+        [el("span", { text: "一键压缩并保存检查点 (/compact)" })]
+      );
+      compactBtn.addEventListener("click", () => {
+        fillComposerWithBridgePrompt(
+          "请执行 /compact：将当前对话的目标、已完成进度、改过的本机文件路径、关键约束与下一步待办提炼后，调用 machine_save_checkpoint 保存为本地无损检查点，并告诉我新对话续接编号。",
+          "已填入 /compact 压缩指令，按回车发送即可保存检查点"
+        );
+      });
+
+      const resumeBtn = el(
+        "button",
+        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-resume" },
+        [el("span", { text: "新对话续接最新检查点" })]
+      );
+      resumeBtn.addEventListener("click", () => {
+        fillComposerWithBridgePrompt(
+          "请调用 machine_load_checkpoint(checkpoint_id=\"latest\") 读取我最新的本地上下文检查点，简要确认进度后无缝继续工作。",
+          "已填入续接指令，按回车发送即可恢复上下文"
+        );
+      });
+
+      const listBtn = el(
+        "button",
+        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-list" },
+        [el("span", { text: "查看历史检查点" })]
+      );
+      listBtn.addEventListener("click", () => {
+        fillComposerWithBridgePrompt(
+          "请调用 machine_list_checkpoints 列出我最近保存的上下文检查点。",
+          "已填入查询指令，按回车发送即可查看列表"
+        );
+      });
+
+      const actions = el("div", { class: "gb-ctx-actions" }, [
+        compactBtn,
+        el("div", { class: "gb-ctx-btn-row" }, [resumeBtn, listBtn]),
+        el("p", {
+          class: "gb-ctx-tip",
+          text: "用法：旧对话点「一键压缩」落盘到本机 ~/.gemini/bridge_checkpoints 后，点左上角新开空白对话，再点「新对话续接」即可清空窗口无损续聊。",
+        }),
+      ]);
+
+      wrap.append(card, actions);
+      body.append(wrap);
+    } else if (isGuide) {
+      const wrap = el("div", { class: "gb-wiki-wrap" });
+      const tabs = el("div", { class: "gb-wiki-tabs", role: "tablist", "aria-label": "百科分类" });
+      for (const c of WIKI_CATEGORIES) {
+        const tb = el("button", {
+          type: "button",
+          class: "gb-wiki-tab",
+          "aria-pressed": String(wikiCategory === c.id),
+          text: c.label,
+        });
+        tb.addEventListener("click", () => {
+          wikiCategory = c.id;
+          renderTop();
+        });
+        tabs.append(tb);
+      }
+
+      const list = el("div", { class: "gb-wiki-list" });
+      const items = wikiCategory === "all" ? WIKI_ITEMS : WIKI_ITEMS.filter((it) => it.cat === wikiCategory);
+      for (const item of items) {
+        const headChildren = [el("span", { class: "gb-wiki-title", text: item.title })];
+        if (item.prompt) {
+          const fillBtn = el("button", {
+            type: "button",
+            class: "gb-wiki-fill-btn",
+            text: "一键填入",
+            title: "自动挂载连接器并将示例口令填入输入框",
+          });
+          fillBtn.addEventListener("click", () => {
+            fillComposerWithBridgePrompt(item.prompt, `已填入「${item.title.replace(/^[^\s]+\s*/, "")}」模板，按需改两字回车即可`);
+          });
+          headChildren.push(fillBtn);
+        }
+        const cardChildren = [
+          el("div", { class: "gb-wiki-item-head" }, headChildren),
+          el("p", { class: "gb-wiki-desc", text: item.desc }),
+        ];
+        if (item.prompt) {
+          cardChildren.push(el("p", { class: "gb-wiki-prompt", text: item.prompt }));
+        }
+        list.append(el("div", { class: "gb-wiki-item" }, cardChildren));
+      }
+
+      wrap.append(
+        tabs,
+        list,
+        el("p", {
+          class: "gb-ctx-tip",
+          text: "提示：点任意卡片右上角「一键填入」即可自动挂好连接器并写入输入框；Chat 模式单轮约 10–15 步，长任务可切 Task 模式或直接回「继续」。",
+        })
+      );
+      body.append(wrap);
     } else if (isNotes) {
       const notes = Array.isArray(dash.ownerNotes) ? dash.ownerNotes : [];
       const connections = Array.isArray(dash.connections) ? dash.connections : [];
@@ -8590,7 +9118,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "data-mode": "note",
         "aria-pressed": String(mode === "note"),
         disabled: submitting,
-        text: tr("overlay.noteModeNote"),
+        text: "普通补充",
       });
       const modeSteerBtn = el("button", {
         type: "button",
@@ -8598,7 +9126,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "data-mode": "steer",
         "aria-pressed": String(mode === "steer"),
         disabled: submitting,
-        text: tr("overlay.noteModeSteer"),
+        text: "转向打断",
       });
       modeNoteBtn.addEventListener("click", () => {
         state.noteMode = "note";
@@ -8622,7 +9150,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               "data-scope": "session",
               "aria-pressed": String(effectiveScope === "session"),
               disabled: submitting,
-              text: tr("overlay.noteScopeSession"),
+              text: "本会话",
             });
             const globalBtn = el("button", {
               type: "button",
@@ -8630,7 +9158,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               "data-scope": "global",
               "aria-pressed": String(effectiveScope === "global"),
               disabled: submitting,
-              text: tr("overlay.noteScopeGlobal"),
+              text: "全部会话",
             });
             sessBtn.addEventListener("click", () => {
               state.noteScope = "session";
@@ -8640,7 +9168,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               state.noteScope = "global";
               renderTop();
             });
-            return el("div", { class: "gb-notes-seg", role: "group", "aria-label": tr("overlay.noteScopeAria") }, [sessBtn, globalBtn]);
+            return el("div", { class: "gb-notes-seg", role: "group", "aria-label": "投递范围" }, [sessBtn, globalBtn]);
           })()
         : null;
 
@@ -8653,27 +9181,27 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const queuedCount = visibleNotes.filter((n) => n.status === "queued").length;
       wrap.append(
         el("div", { class: "gb-notes-bar" }, [
-          el("div", { class: "gb-notes-seg", role: "group", "aria-label": tr("overlay.noteTypeAria") }, [modeNoteBtn, modeSteerBtn]),
+          el("div", { class: "gb-notes-seg", role: "group", "aria-label": "插话类型" }, [modeNoteBtn, modeSteerBtn]),
           scopeSeg,
-          queuedCount > 0 ? el("span", { class: "gb-chip", "data-tone": "cobalt", text: tr("overlay.noteQueuedCount", { count: queuedCount }) }) : null,
+          queuedCount > 0 ? el("span", { class: "gb-chip", "data-tone": "cobalt", text: `排队中 ${queuedCount}` }) : null,
         ]),
         el("p", {
           class: "gb-notes-hint",
           "data-mode": mode,
           text:
             mode === "steer"
-              ? tr("overlay.noteSteerHint")
-              : tr("overlay.noteNormalHint"),
+              ? "会在写入或命令启动前拦下操作，直接返回你的原话让 Gemini 转向。"
+              : "随下一次工具结果送达一次，不中断当前执行；排队超 30 分钟自动过期。",
         })
       );
 
       if (connections.length > 1) {
         const sel = el("select", {
           class: "gb-notes-select",
-          "aria-label": tr("overlay.noteTargetConnAria"),
+          "aria-label": "目标连接",
           disabled: submitting,
         });
-        sel.append(el("option", { value: "*", text: tr("overlay.noteAllConns") }));
+        sel.append(el("option", { value: "*", text: "全部连接" }));
         for (const c of connections) {
           sel.append(el("option", { value: c.id, text: c.label || c.id }));
         }
@@ -8689,7 +9217,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         class: mode === "steer" ? "gb-btn-danger" : "gb-btn-primary",
         "data-action": "gb-note-send",
         disabled: submitting || !state.noteDraft.trim(),
-        text: submitting ? tr("overlay.noteSending") : mode === "steer" ? tr("overlay.noteSendSteer") : tr("overlay.noteSendNote"),
+        text: submitting ? "发送中…" : mode === "steer" ? "发送转向" : "发送补充",
       });
       const textarea = el("textarea", {
         class: "gb-notes-textarea",
@@ -8698,9 +9226,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         disabled: submitting,
         placeholder:
           mode === "steer"
-            ? tr("overlay.noteSteerPlaceholder")
-            : tr("overlay.noteNormalPlaceholder"),
-        "aria-label": tr("overlay.noteInputAria"),
+            ? "输入转向指令（Enter 发送，Shift+Enter 换行）"
+            : "输入补充说明（Enter 发送，Shift+Enter 换行）",
+        "aria-label": "中途插话内容",
       });
       textarea.value = state.noteDraft;
       textarea.addEventListener("input", () => {
@@ -8723,13 +9251,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       );
 
       if (visibleNotes.length === 0) {
-        wrap.append(el("div", { class: "gb-empty", text: tr("overlay.noteEmpty") }));
+        wrap.append(el("div", { class: "gb-empty", text: "暂无插话记录。" }));
       } else {
-        const list = el("div", { class: "gb-notes-list", "aria-label": tr("overlay.noteListAria") });
+        const list = el("div", { class: "gb-notes-list", "aria-label": "最近插话记录" });
         const connMap = new Map(connections.map((c) => [c.id, c.label || c.id]));
         for (const note of visibleNotes.slice(0, 10)) {
-          const stRaw = OWNER_NOTE_STATUS_META[note.status];
-          const stMeta = stRaw ? { label: tr(stRaw.labelKey), tone: stRaw.tone } : { label: note.status, tone: "neutral" };
+          const stMeta = OWNER_NOTE_STATUS_META[note.status] ?? { label: note.status, tone: "neutral" };
           const isSteer = note.mode === "steer";
           const sender = String(note.from ?? "").trim();
           const isAgentSender = Boolean(sender && sender.toLowerCase() !== "owner");
@@ -8738,14 +9265,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             el("span", {
               class: "gb-chip",
               "data-tone": isSteer ? "danger" : "neutral",
-              text: isSteer ? tr("overlay.noteTagSteer") : tr("overlay.noteTagNote"),
+              text: isSteer ? "转向" : "补充",
             }),
             el("span", { class: "gb-chip", "data-tone": stMeta.tone, text: stMeta.label }),
           ];
           if (note.scope === "global") {
-            tagChildren.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: tr("overlay.noteTagBroadcast") }));
+            tagChildren.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: "广播" }));
           } else if (note.scope === "session") {
-            tagChildren.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: tr("overlay.noteScopeSession") }));
+            tagChildren.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: "本会话" }));
           }
           if (isAgentSender) {
             tagChildren.push(
@@ -8753,7 +9280,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 class: "gb-chip",
                 "data-tone": "cobalt",
                 "data-sender": sender,
-                text: tr("overlay.noteFrom", { sender }),
+                text: `来自 ${sender}`,
               })
             );
           }
@@ -8776,8 +9303,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           );
 
           const metaParts = [];
-          if (note.deliveredTool) metaParts.push(tr("overlay.noteDelivered", { tool: formatAction(note.deliveredTool) }));
-          if (note.cid && note.cid !== "*") metaParts.push(tr("overlay.noteConn", { conn: connMap.get(note.cid) || note.cid }));
+          if (note.deliveredTool) metaParts.push(`送达：${formatAction(note.deliveredTool)}`);
+          if (note.cid && note.cid !== "*") metaParts.push(`连接：${connMap.get(note.cid) || note.cid}`);
           if (metaParts.length > 0 || note.status === "queued") {
             const foot = el("div", { class: "gb-note-foot" }, [
               el("span", { class: "gb-note-meta", text: metaParts.join(" · ") }),
@@ -8789,7 +9316,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 "data-action": "gb-note-cancel",
                 "data-note-id": note.id,
                 disabled: cancelling,
-                text: cancelling ? tr("overlay.noteCancelling") : tr("overlay.noteCancel"),
+                text: cancelling ? "撤回中…" : "撤回",
               });
               cancelBtn.addEventListener("click", () => submitCancelNote(note.id));
               foot.append(cancelBtn);
@@ -8803,11 +9330,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       body.append(wrap);
     } else {
       if (state.activities.length === 0) {
-        body.append(el("div", { class: "gb-empty", text: tr("overlay.recordsEmpty") }));
+        body.append(el("div", { class: "gb-empty", text: "暂无操作记录。" }));
       } else {
         for (const a of state.activities) {
-          const rawMeta = STATUS_META[a.status];
-          const meta = rawMeta ? { label: tr(rawMeta.labelKey), tone: rawMeta.tone } : { label: a.status, tone: "neutral" };
+          const meta = STATUS_META[a.status] ?? { label: a.status, tone: "neutral" };
           const row = el("div", { class: "gb-list-row" }, [
             el("div", { class: "gb-list-head" }, [
               el("strong", { text: formatAction(a.action, a.actionLabel) }),
@@ -8821,7 +9347,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]);
           if (a.log) {
             const det = el("details", { class: "gb-log-details", open: state.expandedLogIds.has(a.id) }, [
-              el("summary", { text: tr("overlay.recordsViewLog") }),
+              el("summary", { text: "查看日志" }),
               el("pre", { class: "gb-log-pre", text: a.log }),
             ]);
             det.addEventListener("toggle", () => {
@@ -8837,7 +9363,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             type: "button",
             class: "gb-btn-ghost",
             disabled: state.loadingMoreActivity,
-            text: state.loadingMoreActivity ? tr("overlay.recordsLoadingMore") : tr("overlay.recordsLoadMore"),
+            text: state.loadingMoreActivity ? "加载中…" : "加载更早记录",
           });
           moreBtn.addEventListener("click", async () => {
             state.loadingMoreActivity = true;
@@ -8850,7 +9376,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               }
               state.activityNextCursor = res.nextCursor ?? null;
             } catch (err) {
-              showToast(err?.message || tr("overlay.recordsLoadFailed"), "error");
+              showToast(err?.message || "加载失败", "error");
             } finally {
               state.loadingMoreActivity = false;
               renderTop();
@@ -8960,7 +9486,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "data-status": "pending",
         "data-animate": String(shouldAnimateEnter),
         role: "region",
-        "aria-label": tr("overlay.webConsentAria", { title: cardData.title }),
+        "aria-label": `网页确认：${cardData.title}`,
       },
       [
         el("div", { class: "gb-approval-halo", "aria-hidden": "true" }, [haloOrbit]),
@@ -8970,18 +9496,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     );
 
     const headRight = el("div", { class: "gb-apr-right" }, [
-      el("span", { class: "gb-chip", "data-tone": highRisk ? "danger" : "warn", text: tr("overlay.webConsentBadge") }),
+      el("span", { class: "gb-chip", "data-tone": highRisk ? "danger" : "warn", text: "网页确认" }),
     ]);
 
     if (queue.length > 1) {
-      const prevBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.prevItem"), "aria-label": tr("overlay.prevItem") }, [
+      const prevBtn = el("button", { type: "button", class: "gb-mini-btn", title: "上一条", "aria-label": "上一条" }, [
         svgIcon("chevLeft", 13),
       ]);
       prevBtn.addEventListener("click", () => {
         state.webConsentIndex = (state.webConsentIndex - 1 + queue.length) % queue.length;
         renderTop();
       });
-      const nextBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.nextItem"), "aria-label": tr("overlay.nextItem") }, [
+      const nextBtn = el("button", { type: "button", class: "gb-mini-btn", title: "下一条", "aria-label": "下一条" }, [
         svgIcon("chevRight", 13),
       ]);
       nextBtn.addEventListener("click", () => {
@@ -8997,7 +9523,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       );
     }
 
-    const collapseBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.collapse"), "aria-label": tr("overlay.collapse") }, [
+    const collapseBtn = el("button", { type: "button", class: "gb-mini-btn", title: "收起", "aria-label": "收起" }, [
       svgIcon("minus", 14),
     ]);
     collapseBtn.addEventListener("click", () => {
@@ -9025,7 +9551,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     const subText =
       cardData.detailText ||
-      tr("overlay.webConsentFallbackBody");
+      "放行后由本机服务按规则执行或发起二次审批。";
     cmdBox.append(el("p", { class: "gb-cmd-impact", text: subText }));
     inner.append(cmdBox);
 
@@ -9035,7 +9561,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const locateBtn = el("button", {
       type: "button",
       class: "gb-link-btn",
-      text: isRevealed ? tr("overlay.webConsentHideOrig") : tr("overlay.webConsentShowOrig"),
+      text: isRevealed ? "隐藏原卡" : "显示原卡",
     });
     locateBtn.addEventListener("click", () => {
       if (!hostEl) return;
@@ -9056,7 +9582,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const onceBtn = el("button", {
         type: "button",
         class: "gb-btn-primary",
-        text: cardData.buttons.onceEl ? tr("overlay.allowOnce") : tr("overlay.webConsentAllow"),
+        text: cardData.buttons.onceEl ? "允许一次" : "允许",
       });
       onceBtn.addEventListener("click", () => actOnWebConsentCard(cardData, "once"));
       actions.append(onceBtn);
@@ -9065,7 +9591,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const persistBtn = el("button", {
         type: "button",
         class: "gb-btn-tonal",
-        text: tr("overlay.webConsentAlwaysAllow"),
+        text: "始终允许",
       });
       persistBtn.addEventListener("click", () => actOnWebConsentCard(cardData, "persistent"));
       actions.append(persistBtn);
@@ -9074,7 +9600,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const denyBtn = el("button", {
         type: "button",
         class: "gb-btn-danger",
-        text: tr("overlay.deny"),
+        text: "拒绝",
       });
       denyBtn.addEventListener("click", () => actOnWebConsentCard(cardData, "deny"));
       actions.append(denyBtn);
@@ -9088,7 +9614,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const picker = state.connectorPicker;
     if (!picker) return null;
 
-    const closeBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.closeEsc"), "aria-label": tr("overlay.close") }, [
+    const closeBtn = el("button", { type: "button", class: "gb-mini-btn", title: "关闭 (Esc)", "aria-label": "关闭" }, [
       svgIcon("close", 14),
     ]);
     closeBtn.addEventListener("click", () => {
@@ -9101,7 +9627,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         el("span", { class: "gb-connector-picker-title" }, [
           svgIcon("plug", 14),
           el("span", {
-            text: picker.candidates.length > 0 ? tr("overlay.pickerSelectTitle") : tr("overlay.pickerVerifyTitle"),
+            text: picker.candidates.length > 0 ? "选择要激活的 Gemini 连接" : "核对 Gemini 连接名称",
           }),
         ]),
         closeBtn,
@@ -9114,7 +9640,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       card.append(
         el("p", {
           class: "gb-connector-picker-sub",
-          text: tr("overlay.pickerDesc"),
+          text: "在 @ 菜单中发现了多个自定义连接，点选一次即可记住并在以后一键激活：",
         })
       );
     }
@@ -9141,8 +9667,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "text",
       class: "gb-ws-input",
       value: picker.draft ?? effectiveConnectorName(),
-      placeholder: tr("overlay.pickerPlaceholder", { name: defaultConnectorName }),
-      "aria-label": tr("overlay.pickerAria"),
+      placeholder: `输入你在 Gemini 中起的名字（默认 ${defaultConnectorName}）`,
+      "aria-label": "自定义连接名称",
       "data-field": "connector-picker-name",
     });
     input.addEventListener("input", () => {
@@ -9163,7 +9689,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "button",
       class: "gb-btn-primary",
       "data-action": "confirm-connector-name",
-      text: tr("overlay.pickerSaveActivate"),
+      text: "保存并激活",
     });
     confirmBtn.addEventListener("click", applyCustom);
     card.append(el("div", { class: "gb-connector-inline-form" }, [input, confirmBtn]));
@@ -9244,7 +9770,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function formatLiveCallLabel(action, summary = "") {
-    const base = action ? formatAction(action) : tr("overlay.mcpCalling");
+    const base = action ? formatAction(action) : "MCP 调用中";
     const clean = String(summary || "").replace(/\s+/g, " ").trim();
     if (!clean) return base;
     if (clean === base || clean === action) return base;
@@ -9392,7 +9918,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         active: true,
         mode: "running",
         risk: "normal",
-        label: tr("overlay.mcpCalling"),
+        label: "MCP 调用中",
       };
     }
 
@@ -9512,9 +10038,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     });
     const statusTextEl =
       svcState === "offline"
-        ? el("span", { style: "color:var(--warn);font-weight:450;", text: tr("overlay.barOffline") })
+        ? el("span", { style: "color:var(--warn);font-weight:450;", text: "离线" })
         : svcState === "error"
-          ? el("span", { style: "color:var(--danger);font-weight:450;", text: tr("overlay.barDisconnected") })
+          ? el("span", { style: "color:var(--danger);font-weight:450;", text: "未连接" })
           : null;
 
     const midExtras = [];
@@ -9527,8 +10053,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-risk": mcpSignal.risk,
           "data-fading": mcpSignal.fading ? "true" : null,
           title: mcpSignal.fading
-            ? tr("overlay.barDoneHint", { label: mcpSignal.label })
-            : tr("overlay.barCallingHint", { label: mcpSignal.label }),
+            ? `已完成：${mcpSignal.label}（点击查看最近记录）`
+            : `调用中：${mcpSignal.label}（点击查看最近记录）`,
         },
         [el("span", { class: "gb-bar-live-text", text: mcpSignal.label })]
       );
@@ -9544,8 +10070,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             class: "gb-stop-pill",
             disabled: stopping,
             "data-call-id": mcpSignal.stopCallId,
-            title: stopping ? tr("overlay.barStoppingCmd") : tr("overlay.barStopCmd"),
-            "aria-label": stopping ? tr("overlay.barStoppingShort") : tr("overlay.barStopCmd"),
+            title: stopping ? "正在停止本机命令…" : "停止当前正在执行的本机命令",
+            "aria-label": stopping ? "停止中" : "停止当前本机命令",
           },
           stopping
             ? [el("span", { text: "…" })]
@@ -9574,7 +10100,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-tone": "cobalt",
           "data-active": String(state.drawerTab === "setup"),
         },
-        [svgIcon("terminal", 12), el("span", { text: needsPair ? tr("overlay.barPairGemini") : tr("overlay.barConnectLocal") })]
+        [svgIcon("terminal", 12), el("span", { text: needsPair ? "配对 Gemini" : "连接本机" })]
       );
       guideBtn.addEventListener("click", () => openOrToggleDrawer("setup"));
       midExtras.push(el("span", { class: "gb-bar-sep", "aria-hidden": "true" }), guideBtn);
@@ -9585,7 +10111,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         type: "button",
         class: "gb-bar-btn",
         "data-tone": "cobalt",
-        text: tr("overlay.barPendingCount", { count: active.length }),
+        text: `${active.length} 待确认`,
       });
       pendingBtn.addEventListener("click", () => {
         state.cardMinimized = !state.cardMinimized;
@@ -9600,7 +10126,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         type: "button",
         class: "gb-bar-btn",
         "data-tone": "warn",
-        text: count > 1 ? tr("overlay.barWebConsentCount", { count }) : tr("overlay.webConsentBadge"),
+        text: count > 1 ? `网页确认 ${count}` : "网页确认",
       });
       consentChip.addEventListener("click", () => {
         if (state.drawerTab) {
@@ -9642,7 +10168,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       } else {
         activateContent = [
           svgIcon(isActivated ? "check" : "plug", 13),
-          el("span", { text: state.activatingConnector ? tr("overlay.barActivating") : tr("overlay.barActivate") }),
+          el("span", { text: state.activatingConnector ? "激活中…" : "激活" }),
         ];
       }
       const activateBtn = el(
@@ -9656,11 +10182,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-morphing": isMorphing ? "true" : null,
           disabled: state.activatingConnector,
           title: isActivated
-            ? tr("overlay.barActivatedTitle", { name: targetConnName })
+            ? `「${targetConnName}」已激活（点击取消激活并移除输入框工具芯片）`
             : dash?.capabilities?.sessionTickets
-              ? tr("overlay.barActivateWithTicketTitle")
-              : tr("overlay.barAttachTitle", { name: targetConnName }),
-          "aria-label": isActivated ? tr("overlay.barDeactivateAria", { name: targetConnName }) : tr("overlay.barActivateAria", { name: targetConnName }),
+              ? "激活并填入会话凭证，由你发送；启用后其他会话也需携带凭证。"
+              : `把「${targetConnName}」挂载到当前 Gemini 输入框`,
+          "aria-label": isActivated ? `取消激活：${targetConnName}` : `激活工具：${targetConnName}`,
         },
         activateContent
       );
@@ -9680,8 +10206,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             type: "button",
             class: "gb-bar-btn gb-bar-icon-btn",
             "data-action": "fill-chat-ticket",
-            "aria-label": tr("overlay.barFillTicket"),
-            title: tr("overlay.barFillTicketTitle"),
+            "aria-label": "填入凭证",
+            title: "填入凭证：将本会话凭证追加到草稿，由你发送；启用后每次调用均需携带。",
           },
           [svgIcon("key", 13)]
         );
@@ -9721,11 +10247,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             "data-action": "open-notes",
             "data-active": String(state.drawerTab === "notes"),
             "data-tone": noteTone,
-            "aria-label": shownNoteCount > 0 ? tr("overlay.barNotesAriaCount", { count: shownNoteCount }) : tr("overlay.drawerNotes"),
+            "aria-label": shownNoteCount > 0 ? `插话（${shownNoteCount} 条排队中）` : "中途插话",
             title:
               shownNoteCount > 0
-                ? tr("overlay.barNotesTitleCount", { count: shownNoteCount })
-                : tr("overlay.barNotesTitle"),
+                ? `中途插话：当前有 ${shownNoteCount} 条排队等待送达`
+                : "中途插话：向正在执行的 Gemini 发送补充或转向指令",
           },
           shownNoteCount > 0
             ? [
@@ -9742,16 +10268,59 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         right.append(notesBtn);
       }
 
+      // 用法小百科纯图标入口（紧跟插话图标，克制不占地）
+      if (svcState === "ready" && !needsPair) {
+        const guideWikiBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-bar-btn",
+            "data-action": "open-guide",
+            "data-active": String(state.drawerTab === "guide"),
+            title: "用法小百科与一键快捷口令",
+            "aria-label": "打开用法小百科",
+          },
+          [svgIcon("book", 13)]
+        );
+        guideWikiBtn.addEventListener("click", () => openOrToggleDrawer("guide"));
+        right.append(guideWikiBtn);
+      }
+
+      // 上下文窗口水位估算 + 一键压缩入口
+      if (svcState === "ready" && !needsPair) {
+        const ctxM = estimateGeminiContextMetrics();
+        const ctxLabel = `${formatTokensShort(ctxM.totalTokens)} · ${Math.round(ctxM.pct)}%`;
+        const ctxTitle = `当前上下文估算：约 ${formatTokensShort(ctxM.totalTokens)} / ${formatTokensShort(ctxM.limitTokens)} tokens（${ctxM.turns} 轮对话）· 点击查看明细与一键 /compact 压缩`;
+        const ctxBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-bar-btn",
+            "data-action": "open-context",
+            "data-active": String(state.drawerTab === "context"),
+            "data-tone": ctxM.level === "danger" ? "warn" : null,
+            title: ctxTitle,
+            "aria-label": ctxTitle,
+          },
+          [
+            el("span", { class: "gb-ctx-dot", "data-level": ctxM.level, "aria-hidden": "true" }),
+            el("span", { text: ctxLabel }),
+          ]
+        );
+        ctxBtn.addEventListener("click", () => openOrToggleDrawer("context"));
+        right.append(ctxBtn);
+      }
+
       // 唯一的权限与项目设置入口：用语义图标 + 色彩表达权限状态，文字仅保留项目名（仅会话覆盖时附短标）
-      let settingsLabel = tr("overlay.barSettings");
+      let settingsLabel = "设置";
       let settingsIcon = "sliders";
       let settingsTone = null;
-      let settingsTitle = tr("overlay.barSettingsTitle");
+      let settingsTitle = "打开权限设置";
       if (state.selectedProjectId && dash) {
         const proj = dash.projects.find((p) => p.id === state.selectedProjectId);
         const summary = describePolicySummary(state.policyBaseline || state.policyDraft, proj, dash.plugins ?? []);
         const curSess = currentChatSession(dash);
-        const sessBadge = curSess?.mode && curSess.mode !== "inherit" && SESSION_MODE_BADGE_KEYS[curSess.mode] ? tr(SESSION_MODE_BADGE_KEYS[curSess.mode]) : "";
+        const sessBadge = curSess?.mode && curSess.mode !== "inherit" ? SESSION_MODE_BADGE[curSess.mode] : "";
         settingsLabel = sessBadge ? `${state.selectedProjectId} · ${sessBadge}` : state.selectedProjectId;
         if (curSess?.mode === "disabled") {
           settingsTone = "warn";
@@ -9770,15 +10339,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
         const modeDesc = summary.detail || summary.barLabel;
         settingsTitle = modeDesc ? `${state.selectedProjectId} · ${modeDesc}` : state.selectedProjectId;
-        if (sessBadge) settingsTitle = tr("overlay.barSettingsSessionPrefix", { badge: sessBadge, title: settingsTitle });
+        if (sessBadge) settingsTitle = `当前会话：${sessBadge} · ${settingsTitle}`;
       } else if (dash && dash.projects.length === 0 && canAddWorkspace(dash)) {
-        settingsLabel = tr("overlay.addWorkspaceBtn");
-        settingsTitle = tr("overlay.barAddFirstWsTitle");
+        settingsLabel = "＋ 添加工作区";
+        settingsTitle = "打开设置添加第一个工作区";
       }
       const hasUpdateDot = hasPendingUpdateBanner();
       if (hasUpdateDot) {
         const latestLabel = state.updateInfo?.latestTag || `v${state.updateInfo?.latestVersion}`;
-        settingsTitle = tr("overlay.barUpdateSuffix", { title: settingsTitle, tag: latestLabel });
+        settingsTitle = `${settingsTitle} · 发现新版本 ${latestLabel}`;
       }
       const settingsBtn = el(
         "button",
@@ -9806,10 +10375,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (visualIsland) {
       const brandTitle =
         svcState === "offline"
-          ? tr("overlay.islandHintOffline")
+          ? "Gemini Bridge（本机离线，悬停或点击展开）"
           : svcState === "error"
-            ? tr("overlay.islandHintDisconnected")
-            : tr("overlay.islandHintDefault");
+            ? "Gemini Bridge（未连接，悬停或点击展开）"
+            : "Gemini Bridge（悬停或点击展开）";
       const brandPill = el("span", { class: "gb-brand-pill", title: brandTitle }, [
         el("span", { text: "Gemini Bridge" }),
       ]);
@@ -9831,7 +10400,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           class: "gb-bar",
           role: islandCompact ? "button" : null,
           tabindex: islandCompact ? "0" : null,
-          "aria-label": islandCompact ? tr("overlay.barAriaCompact") : tr("overlay.barAria"),
+          "aria-label": islandCompact ? "展开 Gemini Bridge 控制台" : "Gemini Bridge 控制台",
           "aria-expanded": String(!islandCompact),
           "data-island": "true",
           "data-island-compact": String(islandCompact),
@@ -9858,7 +10427,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const canOpenRecordsFromBar = svcState === "ready" && !needsPair;
       const idleHint =
         canOpenRecordsFromBar && midExtras.length === 0
-          ? el("span", { class: "gb-bar-records-hint", "aria-hidden": "true", text: tr("overlay.barRecordsHint") })
+          ? el("span", { class: "gb-bar-records-hint", "aria-hidden": "true", text: "最近记录" })
           : null;
       const left = el(
         "div",
@@ -9868,8 +10437,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-active": canOpenRecordsFromBar ? String(state.drawerTab === "records") : null,
           role: canOpenRecordsFromBar ? "button" : null,
           tabindex: canOpenRecordsFromBar ? "0" : null,
-          title: canOpenRecordsFromBar ? tr("overlay.barRecordsClickTitle") : null,
-          "aria-label": canOpenRecordsFromBar ? tr("overlay.viewRecords") : null,
+          title: canOpenRecordsFromBar ? "点击查看最近记录" : null,
+          "aria-label": canOpenRecordsFromBar ? "查看最近记录" : null,
         },
         [
           el("span", { class: "gb-brand-pill" }, [statusDotEl, statusTextEl]),
@@ -10099,8 +10668,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     btn.setAttribute("data-gb-path-reveal", "1");
     btn.setAttribute("data-gb-path", targetPath);
     btn.setAttribute("data-state", "idle");
-    btn.setAttribute("title", tr("overlay.revealPathTitle", { path: targetPath }));
-    btn.setAttribute("aria-label", tr("overlay.revealPathTitle", { path: targetPath }));
+    btn.setAttribute("title", `在文件管理器中显示：${targetPath}`);
+    btn.setAttribute("aria-label", `在文件管理器中显示 ${targetPath}`);
     btn.append(svgIcon("folder", 12));
 
     let resetTimer = null;
@@ -10119,19 +10688,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       try {
         await transport.revealPath(currentPath, state.selectedProjectId || null);
         setRevealButtonVisual(btn, "ok");
-        btn.setAttribute("title", tr("overlay.revealPathDone", { path: currentPath }));
+        btn.setAttribute("title", `已在文件管理器中定位：${currentPath}`);
         resetTimer = setTimeout(() => {
           setRevealButtonVisual(btn, "idle");
-          btn.setAttribute("title", tr("overlay.revealPathTitle", { path: currentPath }));
+          btn.setAttribute("title", `在文件管理器中显示：${currentPath}`);
         }, 1500);
       } catch (err) {
-        const msg = err?.message || tr("overlay.revealPathFailed");
+        const msg = err?.message || "无法在文件管理器中打开该路径。";
         setRevealButtonVisual(btn, "error");
         btn.setAttribute("title", msg);
         showPathRevealToast(btn, msg, "error");
         resetTimer = setTimeout(() => {
           setRevealButtonVisual(btn, "idle");
-          btn.setAttribute("title", tr("overlay.revealPathTitle", { path: currentPath }));
+          btn.setAttribute("title", `在文件管理器中显示：${currentPath}`);
         }, 2800);
       }
     });
@@ -10206,8 +10775,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (hasBtn) {
         if (existingNext.getAttribute("data-gb-path") !== resolvedPath) {
           existingNext.setAttribute("data-gb-path", resolvedPath);
-          existingNext.setAttribute("title", tr("overlay.revealPathTitle", { path: resolvedPath }));
-          existingNext.setAttribute("aria-label", tr("overlay.revealPathTitle", { path: resolvedPath }));
+          existingNext.setAttribute("title", `在文件管理器中显示：${resolvedPath}`);
+          existingNext.setAttribute("aria-label", `在文件管理器中显示 ${resolvedPath}`);
         }
         revealScanCache.set(codeEl, {
           projectsKey,
@@ -10256,7 +10825,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     try {
       const dash = await transport.getDashboard();
       state.dashboard = dash;
-      if (dash?.uiLanguage) syncLangFromDashboard(dash.uiLanguage);
       state.transportError = null;
 
       const hasDashSummary =
@@ -10338,7 +10906,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       ensureRunningPoll();
     } catch (error) {
       if (destroyed) return;
-      state.transportError = error?.message || tr("overlay.errNotConnected");
+      state.transportError = error?.message || "未连接到本机服务";
       state.dashboard = null;
       state.approvals = [];
       state.activities = [];
@@ -10348,7 +10916,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (destroyed) return;
       const nextSig = JSON.stringify({
         path: location.pathname || "/",
-        lang: getLang(),
         err: state.transportError,
         st: state.dashboard?.service?.state,
         enf: state.dashboard?.enforcement,
@@ -10643,7 +11210,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (destroyed) return;
     destroyed = true;
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
-    unsubLangChange?.();
     unsubSkipStorage?.();
     unsubConnectorStorage?.();
     bottomRoot.removeEventListener("mouseenter", onIslandMouseEnter);

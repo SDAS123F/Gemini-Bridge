@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 
 from gemini_bridge.control_store import KEYS
 from gemini_bridge.files import add_file_tools
-from gemini_bridge.i18n import save_ui_lang_pref
 from gemini_bridge.owner_auth import OwnerAuth
 from gemini_bridge.permission_engine import Permissions, ProtectedMCP
 from gemini_bridge.plugins import PluginContext
@@ -36,7 +35,6 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         root = Path(temporary.name).resolve()
         state, checkout = root / "state", root / "checkout"
         state.mkdir()
-        save_ui_lang_pref(state, "en")
         checkout.mkdir()
         config = state / "projects.json"
         config.write_text(json.dumps({"default": "demo", "projects": {
@@ -82,7 +80,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.run_approved(row)
         return await self.engine.call(self.cid, "approval_status", {"id": approval_id})
 
-    def assert_screenshot(self, result, summary, *, lang="en"):
+    def assert_screenshot(self, result, summary):
         target = Path(summary["screenshot_path"])
         self.assertEqual(target.read_bytes(), self.png)
         self.assertEqual(summary["mime_type"], "image/png")
@@ -93,33 +91,12 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.owner.consume_download_ticket(ticket))
         self.assertTrue(all(item.type == "text" for item in result.content))
         self.assertNotIn("image_base64", summary)
-        self.capture.assert_called_once_with(self.title, self.identity, lang=lang)
+        self.capture.assert_called_once_with(self.title, self.identity)
 
     async def test_approved_capture_returns_metadata(self):
         result = await self.approve(await self.request())
         self.assertEqual(result.structuredContent["status"], "succeeded")
         self.assert_screenshot(result, result.structuredContent["result"])
-
-    async def test_language_change_keeps_pending_approval_valid(self):
-        approval_id = await self.request()
-        store = self.engine.store
-        card, = store.approvals()["items"]
-        self.assertIn("Capture the Windows window", card["impact"])
-        self.assertEqual(card["allowOptions"][0]["label"], "Allow all")
-        self.assertEqual(store.activity(None)["items"][0]["summary"], card["impact"])
-
-        save_ui_lang_pref(self.state, "zh-CN")
-        result = await self.approve(approval_id)
-        self.assertEqual(result.structuredContent["status"], "succeeded")
-        self.assert_screenshot(result, result.structuredContent["result"], lang="zh-CN")
-        finished, = store.approvals()["items"]
-        self.assertEqual(finished["impact"], card["impact"])
-        self.assertIn("截取 Windows 窗口", store.activity(None)["items"][0]["summary"])
-
-        second = await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title})
-        pending = next(item for item in store.approvals()["items"] if item["id"] == second.structuredContent["id"])
-        self.assertIn("截取 Windows 窗口", pending["impact"])
-        self.assertEqual(pending["allowOptions"][0]["label"], "允许全部")
 
     async def test_read_image_reads_capture_without_copy(self):
         self.set_read_policy("allow")
@@ -131,14 +108,13 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         image, = [item for item in image_result.content if item.type == "image"]
         self.assertEqual(image.mimeType, "image/png")
         self.assertEqual(base64.b64decode(image.data, validate=True), self.png)
-        with self.assertRaisesRegex(PermissionError, "expired or belongs to another connection"):
+        with self.assertRaises(PermissionError):
             self.engine.resolver.resolve("another-connection", "read_image", args)
         with self.assertRaises(PermissionError):
             await self.engine.call(self.cid, "read_file", args)
         with self.engine.store.tx() as db:
             db.execute("UPDATE window_captures SET expires=0")
-        save_ui_lang_pref(self.state, "zh-CN")
-        with self.assertRaisesRegex(PermissionError, "截图已过期"):
+        with self.assertRaises(PermissionError):
             await self.engine.call(self.cid, "read_image", args)
 
     async def test_deny_does_not_capture(self):

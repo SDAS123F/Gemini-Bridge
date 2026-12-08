@@ -50,13 +50,7 @@
   "capabilities": {
     "command": true,
     "workspaceAdd": true,
-    "pathReveal": true,
-    "uiLanguage": true
-  },
-  "uiLanguage": {
-    "pref": "auto",
-    "effective": "en",
-    "supported": ["en", "zh-CN"]
+    "pathReveal": true
   },
   "plugins": [
     {
@@ -101,7 +95,6 @@
 - `activeCalls` 为正在执行的 MCP 工具，按开始时间从新到旧。每项为 `{id,action,projectId,startedAt,stoppable?,approvalId?,sessionPath?}`；当该调用为可由本机立即中断的执行（如 `run_command` / `run_task`）时设置 `stoppable: true`。通过审批启动的作业带上对应的 `approvalId`，审批卡用它匹配停止目标。后台作业直到退出才移出列表。
 - `lastToolCall` 为最近结束的 MCP 工具调用，形如 `{id,action,projectId,status,createdAt,sessionPath?}`，`createdAt` 为结束时间。一次调用从执行中转为最近调用时沿用同一个 ID。等待审批、未执行的拒绝、审批状态查询与撤销、控制台保存权限均不计为工具执行。离线时是 `[]` 和 `null`；旧宿主可能省略字段。
 - `sessionPath` 是该调用绑定的会话路径。草稿转正时，已有调用也会更新为正式路径。页内灵动岛用它过滤执行状态，缺省时兼容原有显示；侧边栏和桌面伴侣仍监控全部调用。
-- `uiLanguage` 为本机统一的界面语言状态（持久化在状态目录 `ui_prefs.json`），浏览器扩展与桌面伴侣共享同一配置源。可通过 `prefs.setLanguage`（`{"v": 1, "op": "prefs.setLanguage", "lang": "auto" | "en" | "zh-CN"}`）在服务在线或离线时更新。
 
 ### 2.2 `policy.save`
 请求：

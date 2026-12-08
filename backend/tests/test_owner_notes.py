@@ -19,7 +19,6 @@ import jsonschema
 
 from gemini_bridge.cli import main as cli
 from gemini_bridge.control_store import Problem, Store
-from gemini_bridge.i18n import save_ui_lang_pref
 from gemini_bridge.native_host import dispatch
 from gemini_bridge.owner_auth import secret_connection_id
 from gemini_bridge.service import build_app
@@ -119,7 +118,6 @@ class OwnerNotesTests(unittest.TestCase):
         self.assertEqual(store.claim_pending_notes("cid", "read_file", token), [])
 
     def test_native_dashboard_and_mcp_delivery(self):
-        save_ui_lang_pref(self.state, "zh-CN")
         origin, secret = "https://notes.example", "owner-notes-test"
         project = self.state.parent / "demo"
         project.mkdir()

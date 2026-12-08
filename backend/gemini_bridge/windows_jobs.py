@@ -15,7 +15,9 @@ import win32job
 def environment():
     keys = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP",
             "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
-            "PROGRAMFILES(X86)", "PSMODULEPATH", "HOMEDRIVE", "HOMEPATH")
+            "PROGRAMFILES(X86)", "PSMODULEPATH", "HOMEDRIVE", "HOMEPATH",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+            "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME")
     env = {key: os.environ[key] for key in keys if key in os.environ}
     return env | {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 

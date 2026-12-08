@@ -13,7 +13,6 @@ import {
   listActivity,
   listApprovals,
   saveProjectPolicy,
-  setLanguage,
   setSessionMode,
   stopCall,
 } from "./api.js";
@@ -21,7 +20,7 @@ import {
 const ext = globalThis.browser ?? globalThis.chrome;
 const CHANNEL = "gemini-bridge-v1";
 const ALLOWED_ORIGIN = "https://gemini.google.com";
-const REPO_SLUG = "Sword-New-New/Gemini-Bridge";
+const REPO_SLUG = "SDAS123F/Gemini-Bridge";
 const REPO_URL = `https://github.com/${REPO_SLUG}`;
 const RELEASES_URL = `${REPO_URL}/releases/latest`;
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
@@ -235,8 +234,6 @@ async function handleOperation(message, sender) {
       return chatTicket(message.cid, message.path, message.draftToken, message.lookupOnly);
     case "session.mode":
       return setSessionMode(message.cid, message.path, message.mode);
-    case "prefs.setLanguage":
-      return setLanguage(message.lang);
     case "update.check":
       return checkRepoUpdate({ force: Boolean(message.force) });
     case "sidebar.open":

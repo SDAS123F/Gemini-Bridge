@@ -6,8 +6,6 @@ import shlex
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from .i18n import t
-
 reply_session = ContextVar("command_reply_session", default=None)
 
 
@@ -90,11 +88,11 @@ def match_dispatch(command, *, windows=None):
     return None
 
 
-def approval_notice(command, *, lang=None, directory=None):
+def approval_notice(command):
     match = match_dispatch(command)
     if match:
-        return t("approval.reply_instructions", lang=lang, directory=directory, sender=match[0])
-    return t("approval.reply_env", lang=lang, directory=directory)
+        return f"批准后将附带本会话回邮指令（from: {match[0]}）。"
+    return "批准后仅通过环境变量提供本会话回邮号，按原命令执行。"
 
 
 def quote_word(value, windows):

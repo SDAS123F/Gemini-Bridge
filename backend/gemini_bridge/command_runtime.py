@@ -238,8 +238,7 @@ def register_commands(ctx):
         if not cwd.is_dir() or resolver.owner(cwd) != project:
             raise PermissionError("Command working directory must belong to the registered project.")
         return Scope(project, ("command",), [str(cwd)], f"{action} · {cwd}"[:1800],
-                     command_prefix=command_prefix(command), impact_key="approval.impact.run_command",
-                     impact_args={"cwd": str(cwd)})
+                     command_prefix=command_prefix(command))
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
     async def run_command(command: Annotated[str, Field(min_length=1, max_length=4000)],

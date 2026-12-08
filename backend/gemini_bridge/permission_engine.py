@@ -16,7 +16,6 @@ from mcp.server.fastmcp import FastMCP
 from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
 from .files import before_publish, path_bindings
-from .i18n import t
 from .permission_scope import Resolver, Scope, file_stamp, preview
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
@@ -25,6 +24,10 @@ executing_job = contextvars.ContextVar("bridge_executing_job", default=None)
 secret_url_subject = contextvars.ContextVar("bridge_secret_url_subject", default=None)
 _ACTIVE_APPROVAL_STATES = ("pending", "approved", "running")
 _MAX_APPROVAL_WAIT_SECONDS = 45.0
+
+
+def _session_tickets_disabled() -> bool:
+    return os.environ.get("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def resolve_approval_wait_seconds(explicit: float | None = None) -> float:
@@ -58,11 +61,13 @@ class ProtectedMCP(FastMCP):
             "type": "object", "required": ["interrupted_by_owner", "_owner_messages"],
             "properties": {"interrupted_by_owner": {"const": True}, "_owner_messages": messages},
         }
+        tickets_disabled = _session_tickets_disabled()
         for tool in tools:
-            tool.inputSchema = {**tool.inputSchema, "properties": {
-                **tool.inputSchema.get("properties", {}),
-                "session_id": {"type": "string", "description": "本聊天的会话编号（当用户消息中包含「会话编号：...」时原样填入）。"},
-            }}
+            if not tickets_disabled:
+                tool.inputSchema = {**tool.inputSchema, "properties": {
+                    **tool.inputSchema.get("properties", {}),
+                    "session_id": {"type": "string", "description": "本聊天的会话编号（当用户消息中包含「会话编号：...」时原样填入）。"},
+                }}
             if tool.outputSchema:
                 original = dict(tool.outputSchema)
                 definitions = original.pop("$defs", None)
@@ -79,9 +84,7 @@ class ProtectedMCP(FastMCP):
         token = get_access_token()
         subject = token.subject if token else secret_url_subject.get()
         if not subject:
-            permissions = getattr(self, "permissions", None)
-            directory = permissions.store.directory if permissions is not None else None
-            raise PermissionError(t("permission.authentication_required", directory=directory))
+            raise PermissionError("An authenticated connection is required.")
         if name == "run_command" and (cancellation := getattr(self, "command_cancellation", None)):
             request_id = self._mcp_server.request_context.request_id
             return await cancellation.track(
@@ -109,19 +112,16 @@ class Permissions:
         @mcp.tool(annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
         def approval_status(id: str) -> dict:
             """Query your one-time request by ID. A succeeded request includes its result."""
-            raise RuntimeError(self._text("permission.authentication_required"))
+            raise RuntimeError("Requires an authenticated connection.")
 
         @mcp.tool(annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
         def cancel_approval(id: str) -> dict:
             """Cancel your pending request before the owner decides it."""
-            raise RuntimeError(self._text("permission.authentication_required"))
+            raise RuntimeError("Requires an authenticated connection.")
 
     @staticmethod
     def current_call():
         return active_call.get()
-
-    def _text(self, key):
-        return t(key, directory=self.store.directory)
 
     def prepare_command(self, cid, command):
         directory = str(Path(self.store.path).resolve().parent)
@@ -137,7 +137,7 @@ class Permissions:
     def identity(self, cid):
         self.sync_links()
         if cid not in self.links:
-            raise PermissionError(self._text("permission.connection_expired"))
+            raise PermissionError("Connection expired or revoked. Reconnect Gemini Bridge.")
 
     def power_grant(self):
         cid, scope, revision = active_call.get()
@@ -157,7 +157,7 @@ class Permissions:
     def ticket_binding(self, path):
         cid, scope, revision = active_call.get()
         if not self.target_allowed(path, scope):
-            raise PermissionError(self._text("permission.transfer_target_changed"))
+            raise PermissionError("Transfer target changed.")
         return {
             "cid": cid,
             "project": scope.project,
@@ -169,34 +169,34 @@ class Permissions:
     def verify_ticket(self, info):
         b = info.get("binding")
         if not b or b["cid"] not in self.auth.connections():
-            raise PermissionError(self._text("permission.transfer_expired"))
+            raise PermissionError("Transfer grant expired.")
         with self.store.tx() as db:
             revision, policy = self.store.policy(db, b["cid"], b["project"])
         path = Path(info["path"])
         generated = self.plugins.allows_download(path, b["rights"])
         if not generated and self.resolver.owner(path) != b["project"]:
-            raise PermissionError(self._text("permission.transfer_project_changed"))
+            raise PermissionError("Transfer project changed.")
         if (
             path.resolve() != path
             or file_stamp(path) != b["stamp"]
             or revision != b["revision"]
             or Scope(b["project"], b["rights"], [], "").mode(policy) == "deny"
         ):
-            raise PermissionError(self._text("permission.transfer_target_or_grant_changed"))
+            raise PermissionError("Transfer target or permission changed.")
 
     @staticmethod
-    def effective_mode(project_mode, scope, session_mode, *, lang=None):
+    def effective_mode(project_mode, scope, session_mode):
         if project_mode == "deny":
             return "deny", None
         if not session_mode or session_mode == "inherit":
             return project_mode, None
         if session_mode == "disabled":
-            return "deny", t("permission.session_disabled", lang=lang)
+            return "deny", "当前会话已暂停使用本机工具，请在 Gemini Bridge 中重新开启。"
         is_read_only = scope.permissions == ("read",)
         if session_mode == "readonly":
             if is_read_only:
                 return project_mode, None
-            return "deny", t("permission.session_readonly", lang=lang)
+            return "deny", "当前会话已设为仅只读，禁止写入、删除或执行命令。"
         if session_mode == "ask":
             if not is_read_only and project_mode == "allow":
                 return "ask", None
@@ -208,7 +208,11 @@ class Permissions:
         arguments = dict(arguments or {})
         session_id = arguments.pop("session_id", None)
         legacy_token = arguments.pop("session_token", None)
-        session = self.store.check_chat_ticket(cid, session_id if session_id is not None else legacy_token)
+        session = (
+            None
+            if _session_tickets_disabled()
+            else self.store.check_chat_ticket(cid, session_id if session_id is not None else legacy_token)
+        )
         with self.projects.snapshot():
             try:
                 return await self._snapshot_call(cid, name, arguments, session=session)
@@ -255,10 +259,9 @@ class Permissions:
         ])
 
     async def _snapshot_call(self, cid, name, arguments, *, session=None):
-        lang = self.store.language()
         tool = self.mcp._tool_manager.get_tool(name)
         if not tool:
-            raise ValueError(t("permission.unknown_tool", lang=lang))
+            raise ValueError("Unknown tool.")
         metadata = tool.fn_metadata
         a = metadata.arg_model.model_validate(metadata.pre_parse_json(arguments)).model_dump(
             mode="json", by_alias=True
@@ -283,7 +286,7 @@ class Permissions:
                     a.get("project"),
                     name,
                     "denied",
-                    t("permission.invalid_operation_scope", lang=lang),
+                    "操作的范围或参数未通过检查。",
                     str(exc)[:800],
                 )
             raise
@@ -291,35 +294,32 @@ class Permissions:
             revision, policy = self.store.policy(db, cid, scope.project)
             cur_sess = self.store.get_chat_session(db, cid, session["token"]) if session else None
             if session and cur_sess is None:
-                raise PermissionError(t("permission.session_expired", lang=lang))
+                raise PermissionError("会话凭证已失效，请重新填入凭证。")
             session = cur_sess
             project_mode = scope.mode(policy)
-            mode, session_deny_reason = self.effective_mode(
-                project_mode, scope, session["mode"] if session else None, lang=lang
-            )
+            mode, session_deny_reason = self.effective_mode(project_mode, scope, session["mode"] if session else None)
             if mode == "deny":
-                summary = session_deny_reason or self._activity_summary(name, a, scope, lang=lang)
-                self.store.event(db, None, cid, scope.project, name, "denied", summary)
+                self.store.event(db, None, cid, scope.project, name, "denied", session_deny_reason or self._activity_summary(name, a, scope))
         if mode == "deny":
-            raise PermissionError(session_deny_reason or t("permission.project_action_denied", lang=lang))
+            raise PermissionError(session_deny_reason or "Connection lacks permission for this project action.")
         if mode == "ask":
             if len(json.dumps(a)) > 4 * 1024 * 1024:
-                raise ValueError(t("permission.approval_too_large", lang=lang))
-            signature, diff = await asyncio.to_thread(preview, name, a, scope, lang=lang)
+                raise ValueError("Operation is too large for the approval queue; use a transfer link.")
+            signature, diff = await asyncio.to_thread(preview, name, a, scope)
             with self.store.tx() as db:
                 if self.store.policy(db, cid, scope.project)[0] != revision:
-                    raise PermissionError(t("permission.policy_changed_retry", lang=lang))
+                    raise PermissionError("Policy changed. Submit a fresh request.")
                 if session:
                     fresh_sess = self.store.get_chat_session(db, cid, session["token"])
                     if not fresh_sess or fresh_sess["revision"] != session["revision"]:
-                        raise PermissionError(t("permission.session_changed_retry", lang=lang))
+                        raise PermissionError("会话权限已变更，请重新发起请求。")
                 if interrupted := self.owner_interruption(db, cid, tool, scope, session):
                     return interrupted
                 snap_payload = {"signature": signature, "permissions": scope.permissions}
                 if session:
                     snap_payload["session"] = {"token": session["token"], "revision": session["revision"]}
                     if name == "run_command":
-                        snap_payload["replyNotice"] = approval_notice(a["command"], lang=lang)
+                        snap_payload["replyNotice"] = approval_notice(a["command"])
                 aid = self.store.enqueue(
                     db,
                     self.instance,
@@ -333,39 +333,31 @@ class Permissions:
                     snap_payload,
                     revision,
                     project_asks=project_mode == "ask",
-                    display_impact=scope.localized_impact(lang=lang),
-                    lang=lang,
                 )
                 notes = self.store.claim_notes(db, cid, name, time.time(), session["token"] if session else None)
             wait_seconds = resolve_approval_wait_seconds(self.approval_wait)
             final_row = await self._wait_for_approval(cid, aid, wait_seconds)
             if final_row and final_row["status"] not in _ACTIVE_APPROVAL_STATES:
-                lang = self.store.language()
                 extra_notes = self.store.claim_pending_notes(cid, name, session["token"] if session else None)
                 combined_notes = [*(notes or []), *(extra_notes or [])]
-                error_type = PermissionError
                 if final_row["result"]:
                     with self.store.tx() as db:
                         policy_match = self.store.policy(db, cid, final_row["project"])[0] == final_row["revision"]
                     if policy_match:
                         original = types.CallToolResult.model_validate_json(final_row["result"])
                         return self.attach_notes(original, combined_notes)
-                    err_msg = t("permission.project_permissions_changed", lang=lang)
+                    err_msg = "Project permissions changed."
                 elif final_row["status"] == "denied":
-                    err_msg = t("permission.owner_denied", lang=lang)
-                elif final_row["status"] == "failed":
-                    err_msg = t("permission.execution_failed", lang=lang)
-                    error_type = RuntimeError
+                    err_msg = "Owner denied this request."
                 else:
-                    status = t(f"activity.status.{final_row['status']}", lang=lang)
-                    err_msg = t("permission.approval_closed", lang=lang, status=status)
+                    err_msg = f"Approval {final_row['status']}."
                 if combined_notes:
                     err_result = types.CallToolResult(
                         isError=True, content=[types.TextContent(type="text", text=err_msg)]
                     )
                     return self.attach_notes(err_result, combined_notes)
-                raise error_type(err_msg)
-            receipt = {"id": aid, "status": "pending", "next": self._text("permission.approval_next")}
+                raise PermissionError(err_msg)
+            receipt = {"id": aid, "status": "pending", "next": "Call approval_status with this id."}
             if notes:
                 receipt["_owner_messages"] = notes
             return types.CallToolResult(
@@ -380,8 +372,7 @@ class Permissions:
             raise
         with self.store.tx() as db:
             state, log = self.describe(result)
-            summary = self._activity_summary(name, a, scope, lang=self.store.language())
-            self.store.event(db, None, cid, scope.project, name, state, summary, log)
+            self.store.event(db, None, cid, scope.project, name, state, self._activity_summary(name, a, scope), log)
         return result
 
     @staticmethod
@@ -391,9 +382,7 @@ class Permissions:
             return "interrupted", None
         # Log task output on explicit status reads. Never persist bearer download URLs in the activity feed.
         state = data.get("state")
-        if result.isError:
-            status = "failed"
-        elif state in ("running", "pending", "failed", "cancelled", "timed_out", "interrupted"):
+        if state in ("running", "pending", "failed", "cancelled", "timed_out", "interrupted"):
             status = state
         else:
             status = (
@@ -429,7 +418,7 @@ class Permissions:
             await asyncio.sleep(.12)
 
     @staticmethod
-    def _activity_summary(name, args, scope, *, lang=None):
+    def _activity_summary(name, args, scope):
         if name == "run_command":
             raw_cmd = str((args or {}).get("command") or "").strip()
             if raw_cmd:
@@ -440,7 +429,7 @@ class Permissions:
                 if cwd:
                     return f"{compact_cmd} · {cwd}"[:2000]
                 return compact_cmd[:2000]
-        return scope.summary(lang=lang)
+        return scope.summary()
 
     @staticmethod
     def _call_summary(name, args, scope):
@@ -483,11 +472,11 @@ class Permissions:
         tool = self.mcp._tool_manager.get_tool(name)
         current = self.resolver.resolve(cid, name, args)
         if current != scope:
-            raise PermissionError(self._text("permission.operation_target_changed"))
+            raise PermissionError("Operation target changed.")
         with self.store.tx() as db:
             rev, policy = self.store.policy(db, cid, scope.project)
             if rev != revision or scope.mode(policy) == "deny":
-                raise PermissionError(self._text("permission.project_permissions_changed"))
+                raise PermissionError("Project permissions changed.")
             if session is not None:
                 cur_sess = self.store.get_chat_session(db, cid, session["token"])
                 if (
@@ -495,7 +484,7 @@ class Permissions:
                     or cur_sess["revision"] != session["revision"]
                     or self.effective_mode(scope.mode(policy), scope, cur_sess["mode"])[0] == "deny"
                 ):
-                    raise PermissionError(self._text("permission.session_changed_abort"))
+                    raise PermissionError("会话权限已变更，本次操作已中止。")
                 session = cur_sess
             if interrupted := self.owner_interruption(db, cid, tool, scope, session, deferred=approval_id is not None):
                 return interrupted
@@ -534,16 +523,16 @@ class Permissions:
                 or path.resolve() != path
                 or (str(path) in stamps and file_stamp(path) != stamps[str(path)])
             ):
-                raise PermissionError(self._text("permission.file_changed"))
+                raise PermissionError("File changed during execution.")
             if cid not in self.auth.connections():
-                raise PermissionError(self._text("permission.connection_revoked"))
+                raise PermissionError("Connection revoked.")
             with self.store.tx() as db:
                 if self.store.policy(db, cid, scope.project)[0] != revision:
-                    raise PermissionError(self._text("permission.grant_changed"))
+                    raise PermissionError("Permission changed during execution.")
                 if session is not None:
                     cur_sess = self.store.get_chat_session(db, cid, session["token"])
                     if not cur_sess or cur_sess["revision"] != session["revision"]:
-                        raise PermissionError(self._text("permission.session_changed_abort"))
+                        raise PermissionError("会话权限已变更，本次操作已中止。")
 
         context = active_call.set((cid, scope, revision))
         plugin_tool = self.plugins.tools.get(name)
@@ -591,9 +580,8 @@ class Permissions:
         if wait_seconds <= 0:
             return None
         deadline = time.monotonic() + wait_seconds
+        row = None
         while True:
-            if cid not in self.auth.connections():
-                raise PermissionError(self._text("permission.connection_expired"))
             with self.store.tx() as db:
                 self.store.expire(db)
                 row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
@@ -602,14 +590,14 @@ class Permissions:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return row
-            await asyncio.sleep(min(0.2, remaining))
+            await asyncio.sleep(min(0.08, remaining))
 
     def status(self, cid, aid):
         with self.store.tx() as db:
             self.store.expire(db)
             row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
             if not row:
-                raise Problem("not_found", self._text("approval.unknown_request"))
+                raise Problem("not_found", "Unknown approval.")
             reply = {"id": aid, "status": "running" if row["status"] == "approved" else row["status"]}
             if row["result"] and self.store.policy(db, cid, row["project"])[0] == row["revision"]:
                 original = types.CallToolResult.model_validate_json(row["result"])
@@ -632,8 +620,7 @@ class Permissions:
             self.identity(cid)
             args = json.loads(row["args"])
             scope = self.resolver.resolve(cid, name, args)
-            lang = self.store.language()
-            signature, _ = await asyncio.to_thread(preview, name, args, scope, lang=lang)
+            signature, _ = await asyncio.to_thread(preview, name, args, scope)
             with self.store.tx() as db:
                 self.store.expire(db)
                 latest = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
@@ -677,7 +664,7 @@ class Permissions:
                     or signature != expected_signature
                     or scope.impact != row["impact"]
                 ):
-                    self.store.finish(db, row, "stale", t("permission.approval_stale", lang=lang))
+                    self.store.finish(db, row, "stale", "目标或权限已变化，须重新请求。")
                     return
                 db.execute("UPDATE approvals SET status='running' WHERE id=?", (aid,))
             self.identity(cid)
@@ -691,13 +678,10 @@ class Permissions:
                     )
             return
         state, log = self.describe(result)
-        lang = self.store.language()
-        summary = self._activity_summary(name, args, scope, lang=lang)
-        state_label = t(f"activity.status.{state}", lang=lang)
         with self.store.tx() as db:
             status = state if state in ("failed", "interrupted") else "succeeded"
             self.store.finish(
-                db, row, status, f"{summary} · {state_label}", result.model_dump_json(), log
+                db, row, status, self._activity_summary(name, args, scope) + " · " + state, result.model_dump_json(), log
             )
 
     async def worker(self):
@@ -705,10 +689,16 @@ class Permissions:
             for r in db.execute(
                 "SELECT * FROM approvals WHERE instance=? AND status='running'", (self.instance,)
             ).fetchall():
-                self.store.finish(db, r, "failed", self._text("permission.service_interrupted"))
+                self.store.finish(db, r, "failed", "服务在执行中断开，结果未知。")
         next_cleanup = next_sync = 0
+        in_flight: dict[str, asyncio.Task] = {}
+        max_concurrent_approvals = 4
         while True:
             try:
+                for done_aid in [k for k, t in in_flight.items() if t.done()]:
+                    task = in_flight.pop(done_aid)
+                    if not task.cancelled() and (exc := task.exception()):
+                        logger.exception("Approved task %s failed", done_aid, exc_info=exc)
                 if time.time() >= next_sync:
                     self.sync_links()
                     next_sync = time.time() + 5
@@ -722,16 +712,30 @@ class Permissions:
                         )
                         db.execute("DELETE FROM activity WHERE created<?", (cutoff,))
                         next_cleanup = time.time() + 3600
-                    row = db.execute(
-                        "SELECT * FROM approvals WHERE instance=? AND status='approved' ORDER BY created LIMIT 1",
-                        (self.instance,),
-                    ).fetchone()
-                if row:
-                    await self.run_approved(row)
+                    slots = max(0, max_concurrent_approvals - len(in_flight))
+                    rows = (
+                        db.execute(
+                            "SELECT * FROM approvals WHERE instance=? AND status='approved' ORDER BY created LIMIT ?",
+                            (self.instance, slots + len(in_flight)),
+                        ).fetchall()
+                        if slots > 0
+                        else []
+                    )
+                dispatched = False
+                for row in rows:
+                    aid = row["id"]
+                    if aid in in_flight:
+                        continue
+                    if len(in_flight) >= max_concurrent_approvals:
+                        break
+                    in_flight[aid] = asyncio.create_task(self.run_approved(row))
+                    dispatched = True
+                if dispatched:
+                    await asyncio.sleep(0.02)
                     continue
             except Exception:
                 logger.exception("Local approval worker failed")
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.06)
 
     def attach(self, app):
         if cancellation := getattr(self.mcp, "command_cancellation", None):

@@ -8,7 +8,6 @@ import sys
 
 from . import __version__
 from .control_store import Problem, Store
-from .i18n import save_ui_lang_pref, t, ui_language_payload
 from .settings import read_json, state_dir
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
@@ -62,7 +61,6 @@ def dashboard(directory, store, instance, service):
         projects, registry = [], "unavailable"
     if store:
         capabilities["ownerNoteScopes"] = True
-    capabilities["uiLanguage"] = True
     summary = store.dashboard(instance) if store else {
         "connections": [], "policies": [], "pendingCount": 0, "activeCalls": [], "lastToolCall": None,
     }
@@ -78,7 +76,6 @@ def dashboard(directory, store, instance, service):
         "mode": "local",
         "plugins": plugins,
         "capabilities": capabilities,
-        "uiLanguage": ui_language_payload(directory),
         "ownerNotes": store.list_notes(10) if store else [],
         "chatSessions": store.list_chat_sessions(instance) if store else [],
         **summary,
@@ -86,65 +83,58 @@ def dashboard(directory, store, instance, service):
 
 
 def dispatch(request, directory=None):
+    if not isinstance(request, dict) or type(request.get("v")) is not int or request["v"] != 1:
+        return error("version", "Unsupported native protocol version.")
+    fields = {
+        "dashboard.get": set(),
+        "projects.add": {"path"},
+        "projects.remove": {"projectId"},
+        "path.reveal": {"path"},
+        "policy.save": {"projectId", "policy", "revision"},
+        "approvals.list": set(),
+        "approvals.decide": {"id", "decision"},
+        "activity.list": {"cursor"},
+        "calls.stop": {"id"},
+        "notes.enqueue": {"text"},
+        "notes.cancel": {"id"},
+        "session.ticket": {"cid", "path"},
+        "session.mode": {"cid", "path", "mode"},
+    }
+    op = request.get("op")
+    if not isinstance(op, str) or op not in fields:
+        return error("unsupported", "Unknown native operation.")
+    if op == "path.reveal" and "projectId" in request:
+        fields[op].add("projectId")
+    if op == "projects.add":
+        fields[op] |= set(request) & {"name", "makeDefault"}
+    if op == "notes.enqueue":
+        fields[op] |= set(request) & {"mode", "cid", "from", "scope", "sessionPath"}
+    if op == "session.ticket":
+        fields[op] |= set(request) & {"draftToken", "lookupOnly"}
+    if op == "approvals.list" and "cursor" in request:
+        fields[op] = {"cursor"}
+    if request.keys() != fields[op] | {"v", "op"}:
+        return error("invalid_request", "Unexpected or missing native message fields.")
     try:
         directory = directory if directory is not None else state_dir()
-        if not isinstance(request, dict) or type(request.get("v")) is not int or request["v"] != 1:
-            return error("version", t("native.version", directory=directory))
-        fields = {
-            "dashboard.get": set(),
-            "projects.add": {"path"},
-            "projects.remove": {"projectId"},
-            "path.reveal": {"path"},
-            "policy.save": {"projectId", "policy", "revision"},
-            "approvals.list": set(),
-            "approvals.decide": {"id", "decision"},
-            "activity.list": {"cursor"},
-            "calls.stop": {"id"},
-            "notes.enqueue": {"text"},
-            "notes.cancel": {"id"},
-            "session.ticket": {"cid", "path"},
-            "session.mode": {"cid", "path", "mode"},
-            "prefs.setLanguage": {"lang"},
-        }
-        op = request.get("op")
-        if not isinstance(op, str) or op not in fields:
-            return error("unsupported", t("native.unsupported", directory=directory))
-        if op == "path.reveal" and "projectId" in request:
-            fields[op].add("projectId")
-        if op == "projects.add":
-            fields[op] |= set(request) & {"name", "makeDefault"}
-        if op == "notes.enqueue":
-            fields[op] |= set(request) & {"mode", "cid", "from", "scope", "sessionPath"}
-        if op == "session.ticket":
-            fields[op] |= set(request) & {"draftToken", "lookupOnly"}
-        if op == "approvals.list" and "cursor" in request:
-            fields[op] = {"cursor"}
-        if request.keys() != fields[op] | {"v", "op"}:
-            return error("invalid_request", t("native.invalid_fields", directory=directory))
         instance, service = health(directory)
         path = directory / "control.sqlite3"
         store = Store(path, note_instance=instance) if instance and path.is_file() else None
         if op == "dashboard.get":
             data = dashboard(directory, store, instance, service)
-        elif op == "prefs.setLanguage":
-            try:
-                save_ui_lang_pref(directory, request["lang"])
-            except ValueError as exc:
-                return error("invalid_request", str(exc))
-            data = {"uiLanguage": ui_language_payload(directory)}
         elif not store:
-            return error("unavailable", t("native.service_unavailable", directory=directory))
+            return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":
             if not store.catalog(instance).get("capabilities", {}).get("sessionTickets"):
-                return error("unavailable", t("native.update_helper", directory=directory))
+                return error("unavailable", "请先更新正在运行的本机助手。")
             lookup = request.get("lookupOnly", False)
             if type(lookup) is not bool:
-                return error("invalid_request", t("native.invalid_lookup", directory=directory))
+                return error("invalid_request", "无效的查询参数。")
             data = store.chat_ticket(instance, request["cid"], request["path"], request.get("draftToken"),
                                      lookup_only=lookup)
         elif op == "session.mode":
             if not store.catalog(instance).get("capabilities", {}).get("sessionModes"):
-                return error("unavailable", t("native.update_helper", directory=directory))
+                return error("unavailable", "请先更新正在运行的本机助手。")
             data = store.set_chat_mode(instance, request["cid"], request["path"], request["mode"])
         elif op == "notes.enqueue":
             data = {"note": store.enqueue_note(request["text"], cid=request.get("cid", "*"),
@@ -152,19 +142,19 @@ def dispatch(request, directory=None):
                                                session_path=request.get("sessionPath"), scope=request.get("scope"))}
         elif op == "notes.cancel":
             if not isinstance(request["id"], str):
-                return error("invalid_request", t("native.note_id", directory=directory))
+                return error("invalid_request", "Expected a note ID.")
             data = {"note": store.cancel_note(request["id"])}
         elif op == "path.reveal":
             catalog = store.catalog(instance)
             if not catalog.get("revealSupported"):
-                return error("unavailable", t("workspace.update_helper", directory=directory))
-            message = {"op": op, "path": request["path"], "projectId": request.get("projectId")}
-            target = native_workspace_request(catalog, message, directory=directory)
-            data = show_target(target, directory=directory)
+                return error("unavailable", "请更新并启动本机助手。")
+            target = native_workspace_request(catalog, {"op": op, "path": request["path"],
+                                                        "projectId": request.get("projectId")})
+            data = show_target(target)
         elif op == "projects.add":
-            data = native_add(store.catalog(instance), request, directory=directory)
+            data = native_add(store.catalog(instance), request)
         elif op == "projects.remove":
-            data = native_remove(store.catalog(instance), request, directory=directory)
+            data = native_remove(store.catalog(instance), request)
         elif op == "policy.save":
             catalog = store.catalog(instance)
             data = store.save(
@@ -184,9 +174,9 @@ def dispatch(request, directory=None):
     except (Problem, WorkspaceError, RevealError) as exc:
         return error(exc.code, str(exc))
     except (TypeError, ValueError, KeyError, RecursionError):
-        return error("invalid_request", t("native.invalid_data", directory=directory))
+        return error("invalid_request", "Invalid control data.")
     except (OSError, sqlite3.Error):
-        return error("unavailable", t("native.control_unavailable", directory=directory))
+        return error("unavailable", "无法访问本机权限数据。")
 
 
 def error(code, message):
@@ -196,7 +186,7 @@ def error(code, message):
 def send(out, reply):
     payload = json.dumps(reply, ensure_ascii=False).encode("utf-8")
     if len(payload) > MAX_REPLY:
-        payload = json.dumps(error("too_large", t("native.too_large", directory=state_dir()))).encode()
+        payload = json.dumps(error("too_large", "Dashboard payload exceeded its limit.")).encode()
     out.write(struct.pack("=I", len(payload)) + payload)
     out.flush()
 
@@ -207,7 +197,7 @@ def serve_frames(source, out):
             return
         length = struct.unpack("=I", header)[0]
         if not 0 < length <= MAX_REQUEST:
-            send(out, error("bad_length", t("native.bad_length", directory=state_dir())))
+            send(out, error("bad_length", "Invalid native message size."))
             return
         message = source.read(length)
         if len(message) != length:
@@ -215,7 +205,7 @@ def serve_frames(source, out):
         try:
             request = json.loads(message)
         except (ValueError, RecursionError):
-            send(out, error("invalid_json", t("native.invalid_json", directory=state_dir())))
+            send(out, error("invalid_json", "Expected a JSON object."))
             continue
         send(out, dispatch(request))
 
