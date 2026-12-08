@@ -1,12 +1,14 @@
-# Gemini Bridge — Antigravity 全能增强版
+# Gemini Bridge Plus（全机工作区增强版）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#快速安装windows-一键安装)
 
 > **致谢与开源声明**：本项目基于开源项目 [**Sword-New-New/Gemini-Bridge**](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT License）进行深度二次开发与功能增强。衷心感谢原作者构建了出色的本地 MCP 桥接底座与页内审批体验！
+>
+> **独立开源声明**：本项目为社区个人免费开源工具，与 Google、Gemini 或 Antigravity 官方无任何隶属、合作或授权关系；所有功能均在用户自有账号与平台服务条款及官方配额范围内运行。
 
-把 **Gemini 网页端（`gemini.google.com`，全面兼容 `Chat` 与 `Task` 模式）** 进化为全机本地协作与云端算力混合工作台——既拥有接近桌面 IDE 的全盘操控、超级流水线、前端自动验页与上下文续航，又充分发挥网页端独有的 **Google 实时搜索、Deep Research、Task 云算力沙箱、Nano Banana 多模态与跨设备手机远程操控** 优势。
+把 **Gemini 网页端（`gemini.google.com`，全面兼容 `Chat` 与 `Task` 模式）** 升级为类 Antigravity 体验的全机本地协作与云端算力混合工作区——既拥有接近桌面 IDE 的全盘操控、超级流水线、前端自动验页与上下文续航，又充分发挥网页端独有的 **Google 实时搜索、Deep Research、Task 云算力沙箱、Nano Banana 多模态与跨设备手机远程操控** 优势。
 
 ---
 
@@ -32,7 +34,7 @@
    > 读一下我剪贴板里的内容（如果是截图就看图），帮我解决并把最终可直接用的结果写回我剪贴板
 2. **本地办公文档直读 + 云算力精修回传**：
    > 用 `machine_parse_doc` 读取桌面上的《报告.docx》（或 `.pdf`/`.xlsx`/`.pptx`），结合 Google 最新联网资料审校润色，在云端生成排版精美的终版文档并通过 `machine_transfer_upload` 直接传回桌面
-3. **白嫖 Google `Task` 云算力处理大素材**：
+3. **联动 Google `Task` 云端沙箱处理大素材**：
    > 用 `machine_transfer_download` 把本地数据拉进云端沙箱，用云算力统计并生成交互式 HTML 报告，传回桌面后用 `web_audit` 自动验页
 4. **手机出门在外隔空取家里电脑文件**（配合 Tailscale 永久固定域名）：
    > 用 `machine_search_files` 找到电脑里最近改过的《xxx》，签发一条 10 分钟加密下载直链发我
@@ -52,7 +54,12 @@
   - **方案 B（零注册·临时域名）**：终端运行 `winget install Cloudflare.cloudflared`
 - *（可选加速）* `winget install BurntSushi.ripgrep.MSVC` 让全机全文检索提速 10 倍
 
-### 源码安装步骤
+### 方式一：小白直接下载整合包（推荐，免装 Node.js）
+1. 前往 [**Releases 最新版**](https://github.com/SDAS123F/Gemini-Bridge/releases/latest) 下载 `Gemini-Bridge-Antigravity版-v0.1.6.zip` 并解压到任意英文/常规路径；
+2. 双击解压目录里的 **`一键安装（首次运行）.bat`**，按窗口提示自动建环境并绑定浏览器扩展；
+3. 双击桌面生成的 **`启动 Gemini Bridge.bat`** 完成一次配对即可使用（详见包内 `使用说明（先看我）.md`）。
+
+### 方式二：开发者源码构建安装
 ```powershell
 git clone https://github.com/SDAS123F/Gemini-Bridge.git
 cd Gemini-Bridge
@@ -82,10 +89,11 @@ node extension/build.mjs --target=chromium
 
 ---
 
-## 安全与合规设计
-- **严格走官方通道**：100% 标准远程 MCP over Streamable HTTP + OAuth 2.0，不含任何自动刷网页 DOM 或违规自动化脚本。
+## 安全、合规与免责声明
+- **标准官方协议与默认手动确认**：后端严格采用标准远程 MCP over Streamable HTTP + OAuth 2.0，不抓包、不劫持接口、不绕过官方配额限制；前端扩展默认保留每次操作的手动审批（`skipWebConsent` 默认关闭），不含无人值守挂机或高频刷请求逻辑。
 - **硬性系统保护**：`machine_ops` 物理拒绝修改/移动/删除盘符根目录（`C:\`、`D:\` 等）、`C:\Windows`、`Program Files`、`ProgramData`、`C:\Users`、用户家目录根与 Bridge 自身凭据目录；批量删除默认进入 Windows 回收站。
-- **短效加密传输**：云端直传采用 256-bit 随机票据，默认 10 分钟过期、用完即毁，严禁将个人固定 MCP 地址共享给他人。
+- **短效加密传输与隐私隔离**：云端直传采用 256-bit 随机票据，默认 10 分钟过期、用完即毁。**本工具仅限个人本机自用，严禁将个人固定 MCP 地址或隧道域名分享给他人。**
+- **使用风险自担**：全机读写与终端命令执行均需使用者自行在本机授权放行，涉及修改、删除或执行命令前请仔细核对内容。本项目依据 [MIT License](LICENSE) 按「现状（AS-IS）」提供，不作任何明示或暗示担保，因个人授权或误操作导致的本地数据变动需由使用者自行承担。
 
 ---
 
