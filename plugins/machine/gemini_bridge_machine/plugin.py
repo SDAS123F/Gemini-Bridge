@@ -29,11 +29,6 @@ from .search_engine import (
     user_known_dirs,
 )
 from .skills_engine import list_local_skills, load_local_skill
-from .transfer_engine import (
-    MachineTransferStore,
-    format_download_item,
-    make_machine_download_handler,
-)
 
 RIGHT = "plugin:machine"
 TOOLS = {
@@ -47,7 +42,6 @@ TOOLS = {
     "machine_read_image",
     "machine_parse_doc",
     "machine_clipboard_read",
-    "machine_transfer_download",
     "machine_inspect",
     "machine_outline",
     "machine_list_skills",
@@ -85,13 +79,6 @@ class MachineSearchPlugin:
         mcp = ctx.mcp
         blocked_roots = (ctx.state.resolve(),)
         read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-        transfer_store = MachineTransferStore()
-        origin = getattr(ctx.auth, "issuer", "") or ""
-        if origin:
-            mcp.custom_route("/machine-download/{ticket}", methods=["GET"])(
-                make_machine_download_handler(transfer_store, blocked_roots=blocked_roots)
-            )
-            ctx.cleanup.append(transfer_store.purge_expired)
 
         def project_roots() -> list[str]:
             return [
@@ -132,9 +119,6 @@ class MachineSearchPlugin:
                 detail = f"解析办公文档 {_short(args.get('path', ''))}"
             elif action == "machine_clipboard_read":
                 detail = "读取本机 Windows 剪贴板"
-            elif action == "machine_transfer_download":
-                ps = args.get("paths") or []
-                detail = f"生成云端/手机临时下载直链（{len(ps)} 个文件：{_short(', '.join(ps[:3]))}）"
             elif action == "machine_inspect":
                 parts = []
                 if args.get("list_dirs"):
@@ -493,31 +477,6 @@ class MachineSearchPlugin:
                 max_chars=max_chars,
                 save_image_if_present=save_image_if_present,
             )
-
-        @mcp.tool(annotations=read_only)
-        async def machine_transfer_download(
-            paths: Annotated[list[str], Field(min_length=1, max_length=12)],
-            ttl_seconds: Annotated[int, Field(ge=30, le=3600)] = 600,
-            max_uses: Annotated[int, Field(ge=1, le=5)] = 2,
-            project: str | None = None,
-        ) -> dict:
-            """Issue short-lived encrypted HTTPS download URLs for 1–12 local files ANYWHERE on the machine (outside registered projects) so Google cloud Task sandboxes can `curl` them for cloud compute or the user can download them on mobile (为电脑任意位置 1–12 个文件签发短效加密 HTTPS 下载直链，供云端 Task 沙箱拉取计算或手机远程下载)."""
-            if not origin:
-                raise RuntimeError("Public origin is not configured on this server.")
-
-            def _issue_all() -> dict:
-                items = []
-                for p in paths:
-                    entry = transfer_store.issue_download(
-                        p,
-                        ttl_seconds=ttl_seconds,
-                        max_uses=max_uses,
-                        blocked_roots=blocked_roots,
-                    )
-                    items.append(format_download_item(origin, entry))
-                return {"ok": True, "count": len(items), "files": items}
-
-            return await asyncio.to_thread(_issue_all)
 
         ctx.register_tools(TOOLS, resolve)
 

@@ -5170,9 +5170,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     noteCountTone: "cobalt",
     noteCountTickAt: 0,
     dotAbsorbUntil: 0,
-    updateInfo: null,
-    updateChecking: false,
-    dismissedUpdateVersion: "",
     toast: null,
   };
 
@@ -5349,7 +5346,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let activateMorphTimer = null;
   let noteDecrementTimer = null;
   let dotAbsorbTimer = null;
-  let updateCheckTimer = null;
   let islandHoverTimer = null;
   let islandHovered = false;
   let destroyed = false;
@@ -5408,8 +5404,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   bottomRoot.addEventListener("mouseleave", onIslandMouseLeave);
 
   const DEFAULT_REPO_URL = "https://github.com/SDAS123F/Gemini-Bridge";
-  const DEFAULT_RELEASES_URL = `${DEFAULT_REPO_URL}/releases/latest`;
-  const DISMISSED_UPDATE_KEY = "gemini_bridge_dismissed_update_v1";
 
   function localExtensionVersion() {
     const fromTransport = String(transport.extensionVersion ?? "").trim();
@@ -5420,76 +5414,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     } catch {
       return "";
     }
-  }
-
-  function callCheckUpdate(force = false) {
-    if (typeof transport.checkUpdate === "function") {
-      return Promise.resolve(transport.checkUpdate(Boolean(force)));
-    }
-    if (transport.mode !== "extension") return Promise.resolve(null);
-    const ext = globalThis.browser ?? globalThis.chrome;
-    const payload = { channel: "gemini-bridge-v1", op: "update.check", force: Boolean(force) };
-    if (globalThis.browser?.runtime?.sendMessage) {
-      return ext.runtime.sendMessage(payload).then((reply) => (reply?.ok ? reply.data : null)).catch(() => null);
-    }
-    if (globalThis.chrome?.runtime?.sendMessage) {
-      return new Promise((resolve) => {
-        try {
-          globalThis.chrome.runtime.sendMessage(payload, (reply) => {
-            if (globalThis.chrome?.runtime?.lastError || !reply?.ok) return resolve(null);
-            resolve(reply.data);
-          });
-        } catch {
-          resolve(null);
-        }
-      });
-    }
-    return Promise.resolve(null);
-  }
-
-  function loadDismissedUpdateVersion() {
-    if (typeof transport.getDismissedUpdateVersion === "function") {
-      return Promise.resolve(transport.getDismissedUpdateVersion()).then((v) => String(v ?? "").trim()).catch(() => "");
-    }
-    const ext = globalThis.browser ?? globalThis.chrome;
-    const area = ext?.storage?.local;
-    if (area) {
-      if (globalThis.browser?.storage?.local?.get) {
-        return area.get(DISMISSED_UPDATE_KEY).then((r) => String(r?.[DISMISSED_UPDATE_KEY] ?? "").trim()).catch(() => "");
-      }
-      return new Promise((resolve) => {
-        try {
-          area.get([DISMISSED_UPDATE_KEY], (r) => resolve(String(r?.[DISMISSED_UPDATE_KEY] ?? "").trim()));
-        } catch {
-          resolve("");
-        }
-      });
-    }
-    try {
-      return Promise.resolve(String(localStorage.getItem(DISMISSED_UPDATE_KEY) || "").trim());
-    } catch {
-      return Promise.resolve("");
-    }
-  }
-
-  function saveDismissedUpdateVersion(ver) {
-    const cleaned = String(ver ?? "").trim();
-    state.dismissedUpdateVersion = cleaned;
-    if (typeof transport.setDismissedUpdateVersion === "function") {
-      Promise.resolve(transport.setDismissedUpdateVersion(cleaned)).catch(() => {});
-      return;
-    }
-    const ext = globalThis.browser ?? globalThis.chrome;
-    const area = ext?.storage?.local;
-    if (area) {
-      try {
-        area.set({ [DISMISSED_UPDATE_KEY]: cleaned });
-      } catch {}
-      return;
-    }
-    try {
-      localStorage.setItem(DISMISSED_UPDATE_KEY, cleaned);
-    } catch {}
   }
 
   const CTX_LIMIT_STORAGE_KEY = "gemini_bridge_ctx_limit_v1";
@@ -5643,18 +5567,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       prompt: "用 machine_parse_doc 读取桌面上的《文档名.docx》，结合最新资料帮我审校整理，并用 machine_write 把修改版存回桌面",
     },
     {
-      cat: "magic",
-      title: "☁️ 白嫖 Task 云算力 ↔ 本机双向直传",
-      desc: "把本地大素材用加密直链拉进 Google 云端沙箱猛算，成品一键回传落盘到 D 盘或桌面。",
-      prompt: "用 machine_transfer_download 把【填本地路径】拉进云端沙箱，用云算力分析生成精美 HTML/Word 报告，再通过 machine_transfer_upload 传回桌面",
-    },
-    {
-      cat: "magic",
-      title: "📱 手机 / 外出隔空取家里电脑文件",
-      desc: "只要家里黑框开着，手机 Gemini 挂同连接器即可搜文件并生成 10 分钟加密下载直链。",
-      prompt: "帮我用 machine_search_files 找一下电脑里最近改过的《关键词》文件，用 machine_transfer_download 生成 10 分钟下载直链发我",
-    },
-    {
       cat: "code",
       title: "⚡ 超级流水线：2 步改完项目不撞上限",
       desc: "machine_inspect 1 步摸清代码 + machine_pipeline 原子批量修改并自动语法检查/打包。",
@@ -5699,149 +5611,30 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     {
       cat: "tips",
       title: "🛡️ 权限模式与防踩坑建议",
-      desc: "写代码开「完全放开」最爽；大范围删文件切「审批模式」更安心；官方提示新版本点「暂不提醒」切勿覆盖本机 DIY 版。",
+      desc: "写代码开「完全放开」最爽；大范围删文件切「审批模式」更安心；网页端保持关闭自动跳过确认更稳妥。",
       prompt: "",
     },
   ];
 
-  function hasPendingUpdateBanner() {
-    const info = state.updateInfo;
-    if (!info || !info.hasUpdate || !info.latestVersion) return false;
-    return info.latestVersion !== state.dismissedUpdateVersion;
-  }
-
-  async function checkForRepoUpdate({ force = false, quiet = true } = {}) {
-    if (state.updateChecking) return state.updateInfo;
-    state.updateChecking = true;
-    if (!quiet) renderTop();
-    try {
-      const info = await callCheckUpdate(force);
-      if (destroyed) return null;
-      if (info && typeof info === "object") {
-        const curVer = String(info.currentVersion || localExtensionVersion() || "").trim();
-        const latestVer = String(info.latestVersion || "").trim().replace(/^v/i, "");
-        const hasUpdate =
-          typeof info.hasUpdate === "boolean"
-            ? info.hasUpdate
-            : Boolean(curVer && latestVer && compareReleaseVersions(latestVer, curVer) > 0);
-        state.updateInfo = {
-          ...info,
-          currentVersion: curVer,
-          latestVersion: latestVer,
-          latestTag: info.latestTag || (latestVer ? `v${latestVer}` : ""),
-          hasUpdate,
-          repoUrl: info.repoUrl || DEFAULT_REPO_URL,
-          releaseUrl: info.releaseUrl || DEFAULT_RELEASES_URL,
-        };
-        if (!quiet) {
-          if (info.ok === false) {
-            showToast(info.error || "检查更新失败", "error");
-          } else if (hasUpdate) {
-            if (state.dismissedUpdateVersion === latestVer) {
-              saveDismissedUpdateVersion("");
-            }
-            showToast(`发现新版本 ${state.updateInfo.latestTag}`, "ok");
-          } else {
-            showToast("当前已是最新版本", "ok");
-          }
-        }
-      } else if (!quiet) {
-        showToast("当前环境暂不支持在线检查更新", "info");
-      }
-      renderBottom();
-      if (state.drawerTab === "settings") renderTop();
-      return state.updateInfo;
-    } finally {
-      state.updateChecking = false;
-      if (!destroyed && state.drawerTab === "settings") renderTop();
-    }
-  }
-
-  function renderUpdateBannerNode() {
-    if (!hasPendingUpdateBanner()) return null;
-    const info = state.updateInfo;
-    const latestLabel = info.latestTag || `v${info.latestVersion}`;
-    const curLabel = info.currentVersion ? `当前 v${info.currentVersion}` : "";
-    const dismissBtn = el("button", {
-      type: "button",
-      class: "gb-btn-ghost",
-      "data-action": "dismiss-update",
-      text: "暂不提醒",
-    });
-    dismissBtn.addEventListener("click", () => {
-      saveDismissedUpdateVersion(info.latestVersion);
-      renderBottom();
-      renderTop();
-    });
-    return el("div", { class: "gb-update-banner", "data-section": "repo-update-banner" }, [
-      el("div", { class: "gb-update-banner-head" }, [
-        el("h4", { class: "gb-update-banner-title", text: `发现新版本 ${latestLabel}` }),
-        curLabel ? el("span", { class: "gb-update-banner-ver", text: curLabel }) : null,
-      ]),
-      info.summary ? el("p", { class: "gb-update-banner-sub", text: info.summary }) : null,
-      el("div", { class: "gb-update-banner-actions" }, [
-        el("a", {
-          class: "gb-update-link-btn",
-          "data-action": "open-release",
-          href: info.releaseUrl || DEFAULT_RELEASES_URL,
-          target: "_blank",
-          rel: "noopener noreferrer",
-          text: "前往 GitHub 更新",
-        }),
-        dismissBtn,
-      ]),
-    ]);
-  }
-
   function renderVersionFooterNode() {
-    const info = state.updateInfo;
-    const curVer = info?.currentVersion || localExtensionVersion();
+    const curVer = localExtensionVersion();
     const verLabel = curVer ? `v${curVer}` : "本地版";
-    let statusText = "";
-    if (state.updateChecking) {
-      statusText = "检查中…";
-    } else if (info?.hasUpdate && info.latestVersion) {
-      statusText = `有新版本 ${info.latestTag || `v${info.latestVersion}`}`;
-    } else if (info?.ok === true) {
-      statusText = "已是最新";
-    } else if (info?.ok === false) {
-      statusText = "检查失败";
-    }
-
-    const checkBtn = el("button", {
-      type: "button",
-      class: "gb-version-link",
-      "data-action": "check-repo-update",
-      disabled: state.updateChecking,
-      text: state.updateChecking ? "检查中…" : "检查更新",
-    });
-    checkBtn.addEventListener("click", () => {
-      checkForRepoUpdate({ force: true, quiet: false });
-    });
-
     const repoLink = el("a", {
       class: "gb-version-link",
-      href: info?.hasUpdate ? info.releaseUrl || DEFAULT_RELEASES_URL : info?.repoUrl || DEFAULT_REPO_URL,
+      href: DEFAULT_REPO_URL,
       target: "_blank",
       rel: "noopener noreferrer",
-      text: info?.hasUpdate ? "下载新版" : "GitHub",
+      text: "GitHub",
     });
 
     return el("div", { class: "gb-version-foot", "data-section": "repo-version-footer" }, [
       el("span", {
         class: "gb-version-meta",
-        text: statusText ? `Gemini Bridge ${verLabel} · ${statusText}` : `Gemini Bridge ${verLabel}`,
+        text: `Gemini Bridge ${verLabel}`,
       }),
-      el("span", { class: "gb-version-actions" }, [checkBtn, repoLink]),
+      el("span", { class: "gb-version-actions" }, [repoLink]),
     ]);
   }
-
-  loadDismissedUpdateVersion().then((ver) => {
-    if (destroyed || !ver) return;
-    state.dismissedUpdateVersion = ver;
-    renderBottom();
-    if (state.drawerTab === "settings") renderTop();
-  });
 
   function showToast(text, tone = "info") {
     state.toast = { text, tone };
@@ -8500,8 +8293,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     } else if (!dash) {
       body.append(el("div", { class: "gb-empty", text: "读取中…" }));
     } else if (isSettings) {
-      const updateBanner = renderUpdateBannerNode();
-      if (updateBanner) body.append(updateBanner);
       const notInstalled = dash.enforcement !== "active";
       if (dash.service?.state !== "ready") {
         body.append(renderSetupGuideContent());
@@ -10344,11 +10135,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         settingsLabel = "＋ 添加工作区";
         settingsTitle = "打开设置添加第一个工作区";
       }
-      const hasUpdateDot = hasPendingUpdateBanner();
-      if (hasUpdateDot) {
-        const latestLabel = state.updateInfo?.latestTag || `v${state.updateInfo?.latestVersion}`;
-        settingsTitle = `${settingsTitle} · 发现新版本 ${latestLabel}`;
-      }
       const settingsBtn = el(
         "button",
         {
@@ -10357,14 +10143,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-action": "open-settings",
           "data-active": String(state.drawerTab === "settings"),
           "data-tone": settingsTone,
-          "data-has-update": hasUpdateDot ? "true" : null,
           title: settingsTitle,
           "aria-label": settingsTitle,
         },
         [
           svgIcon(settingsIcon, 13),
           el("span", { class: "gb-bar-btn-text-cap", text: settingsLabel }),
-          hasUpdateDot ? el("span", { class: "gb-update-dot", "aria-hidden": "true" }) : null,
         ]
       );
       settingsBtn.addEventListener("click", () => openOrToggleDrawer("settings"));
@@ -11199,12 +10983,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   scheduleTrack(600);
   refreshAll(true, false);
   scanWebConsent();
-  if (typeof transport.checkUpdate === "function" || transport.mode === "extension") {
-    const initialDelay = typeof transport.checkUpdate === "function" && transport.mode !== "extension" ? 0 : 2400;
-    updateCheckTimer = setTimeout(() => {
-      if (!destroyed) checkForRepoUpdate({ force: false, quiet: true });
-    }, initialDelay);
-  }
 
   function destroyOverlay() {
     if (destroyed) return;
@@ -11245,7 +11023,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearTimeout(activateMorphTimer);
     clearTimeout(noteDecrementTimer);
     clearTimeout(dotAbsorbTimer);
-    clearTimeout(updateCheckTimer);
     clearTimeout(islandHoverTimer);
     clearInterval(countdownTimer);
     topHost.remove();

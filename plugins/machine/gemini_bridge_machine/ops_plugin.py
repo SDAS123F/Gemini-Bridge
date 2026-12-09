@@ -33,11 +33,6 @@ from .ops_engine import (
     write_machine_file,
 )
 from .search_engine import is_blocked_path, normalize_input_path
-from .transfer_engine import (
-    MachineTransferStore,
-    format_upload_item,
-    make_machine_upload_handler,
-)
 
 RIGHT = "plugin:machine_ops"
 TOOLS = {
@@ -54,7 +49,6 @@ TOOLS = {
     "machine_exec_stop",
     "machine_pipeline",
     "machine_clipboard_write",
-    "machine_transfer_upload",
 }
 CODEX_TOOLS = {
     "codex_run",
@@ -119,13 +113,6 @@ class MachineOpsPlugin:
         jobs = CommandJobs()
         codex_meta_by_job: dict[str, dict] = {}
         codex_enabled = is_codex_enabled()
-        upload_store = MachineTransferStore()
-        origin = getattr(ctx.auth, "issuer", "") or ""
-        if origin:
-            mcp.custom_route("/machine-upload/{ticket}", methods=["PUT", "POST"])(
-                make_machine_upload_handler(upload_store, blocked_roots=blocked_roots)
-            )
-            ctx.cleanup.append(upload_store.purge_expired)
 
         mutating = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
         exec_annot = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
@@ -239,10 +226,6 @@ class MachineOpsPlugin:
                     detail += f" 等共 {len(labels)} 步"
             elif action == "machine_clipboard_write":
                 detail = f"写入 Windows 剪贴板（{len(str(args.get('text') or ''))} 字符）"
-            elif action == "machine_transfer_upload":
-                target = assert_mutable_path(args["path"], blocked_roots, allow_nonexistent=True)
-                tag = "覆写" if args.get("overwrite") else "写入"
-                detail = f"生成云端直传落盘链接（{tag}）：{target}"
             elif action == "codex_run":
                 prompt_text = (args.get("prompt") or "").strip()
                 if not prompt_text:
@@ -584,28 +567,6 @@ class MachineOpsPlugin:
         ) -> dict:
             """Write plain text directly into the user's Windows clipboard so they can immediately Ctrl+V paste it anywhere (将整理好的内容直接写入本机 Windows 剪贴板，用户可直接 Ctrl+V 粘贴)."""
             return await asyncio.to_thread(write_clipboard, text)
-
-        @mcp.tool(annotations=mutating)
-        async def machine_transfer_upload(
-            path: Annotated[str, Field(min_length=1, max_length=1024)],
-            overwrite: bool = False,
-            ttl_seconds: Annotated[int, Field(ge=30, le=3600)] = 600,
-            project: str | None = None,
-        ) -> dict:
-            """Issue a one-time encrypted HTTPS upload URL (PUT or POST, up to 256 MiB, auto-creates parent folders) so a Google cloud Task sandbox can stream generated outputs/archives/PDFs/images directly onto ANY non-system path on the user's PC (为电脑任意非系统路径签发一次性加密 HTTPS 上传链接，供云端 Task 算力直接把生成的成品文件回传落盘到本机)."""
-            if not origin:
-                raise RuntimeError("Public origin is not configured on this server.")
-
-            def _issue() -> dict:
-                entry = upload_store.issue_upload(
-                    path,
-                    overwrite=overwrite,
-                    ttl_seconds=ttl_seconds,
-                    blocked_roots=blocked_roots,
-                )
-                return {"ok": True, **format_upload_item(origin, entry)}
-
-            return await asyncio.to_thread(_issue)
 
         registered_tools = set(TOOLS)
         if codex_enabled:

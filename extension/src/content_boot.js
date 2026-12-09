@@ -43,7 +43,6 @@
   // 用户再次手动开启后将持久保存至 v2 键，后续重启浏览器/服务均不会再次重置。
   const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
-  const DISMISSED_UPDATE_KEY = "gemini_bridge_dismissed_update_v1";
 
   function storageGetRaw(key, fallback) {
     const area = ext?.storage?.local;
@@ -129,9 +128,6 @@
     chatTicket: (cid, path, draftToken, lookupOnly = false) =>
       sendOp("session.ticket", { cid, path, lookupOnly, ...(draftToken ? {draftToken} : {}) }),
     setSessionMode: (cid, path, mode) => sendOp("session.mode", { cid, path, mode }),
-    checkUpdate: (force = false) => sendOp("update.check", { force: Boolean(force) }),
-    getDismissedUpdateVersion: () => storageGetRaw(DISMISSED_UPDATE_KEY, "").then((v) => String(v ?? "").trim()),
-    setDismissedUpdateVersion: (value) => storageSetRaw(DISMISSED_UPDATE_KEY, String(value ?? "").trim()),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),
     setSkipWebConsent: (value) => storageSetRaw(SKIP_KEY, Boolean(value)),

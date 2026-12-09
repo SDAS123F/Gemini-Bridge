@@ -23,11 +23,6 @@ from gemini_bridge_machine.codex_engine import (
 )
 from gemini_bridge_machine.doc_engine import parse_machine_doc
 from gemini_bridge_machine.image_engine import load_machine_image
-from gemini_bridge_machine.transfer_engine import (
-    MachineTransferStore,
-    make_machine_download_handler,
-    make_machine_upload_handler,
-)
 from gemini_bridge_machine.ops_engine import (
     assert_mutable_path,
     copy_machine_path,
@@ -430,6 +425,8 @@ class MachinePluginTests(unittest.TestCase):
                 os.environ.pop("GEMINI_BRIDGE_ENABLE_CODEX", None)
                 tools_off = list_mcp_tools(Path(tmp) / "state_off")
                 self.assertNotIn("codex_run", tools_off)
+                self.assertNotIn("machine_transfer_download", tools_off)
+                self.assertNotIn("machine_transfer_upload", tools_off)
                 self.assertTrue(
                     {
                         "machine_exec",
@@ -438,8 +435,6 @@ class MachinePluginTests(unittest.TestCase):
                         "machine_parse_doc",
                         "machine_clipboard_read",
                         "machine_clipboard_write",
-                        "machine_transfer_download",
-                        "machine_transfer_upload",
                         "machine_edit_batch",
                         "machine_exec_batch",
                         "machine_inspect",
@@ -531,11 +526,8 @@ class MachinePluginTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 load_machine_image(str(secret_img), include_ocr=False, blocked_roots=(state_dir.resolve(),))
 
-    def test_office_doc_parser_and_cloud_transfer_http(self) -> None:
+    def test_office_doc_parser_and_clipboard(self) -> None:
         import zipfile
-        from starlette.applications import Starlette
-        from starlette.routing import Route
-        from starlette.testclient import TestClient
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -598,35 +590,6 @@ class MachinePluginTests(unittest.TestCase):
             clip = read_clipboard(save_image_if_present=False)
             self.assertTrue(clip["ok"])
             self.assertIn(clip["kind"], ("text", "files", "empty"))
-
-            # 5. 全机云端流式下载与上传 HTTP 端到端测试
-            store = MachineTransferStore()
-            dl_entry = store.issue_download(str(docx_p), max_uses=1, blocked_roots=blocked)
-            up_target = root / "from_cloud" / "result.bin"
-            up_entry = store.issue_upload(str(up_target), overwrite=False, blocked_roots=blocked)
-            with self.assertRaises(PermissionError):
-                store.issue_upload(r"C:\Windows\blocked.txt", overwrite=True, blocked_roots=blocked)
-
-            mini_app = Starlette(
-                routes=[
-                    Route("/machine-download/{ticket}", make_machine_download_handler(store, blocked), methods=["GET"]),
-                    Route("/machine-upload/{ticket}", make_machine_upload_handler(store, blocked), methods=["PUT", "POST"]),
-                ]
-            )
-            with TestClient(mini_app) as client:
-                r_dl = client.get(f"/machine-download/{dl_entry['ticket']}")
-                self.assertEqual(r_dl.status_code, 200)
-                self.assertEqual(r_dl.content, docx_p.read_bytes())
-                # 单次用完即失效
-                self.assertEqual(client.get(f"/machine-download/{dl_entry['ticket']}").status_code, 404)
-
-                payload = b"CLOUD_COMPUTE_RESULT_BINARY_OK_12345"
-                r_up = client.put(f"/machine-upload/{up_entry['ticket']}", content=payload)
-                self.assertEqual(r_up.status_code, 200)
-                self.assertTrue(up_target.is_file())
-                self.assertEqual(up_target.read_bytes(), payload)
-                # 二次重放自动拒绝
-                self.assertEqual(client.put(f"/machine-upload/{up_entry['ticket']}", content=b"x").status_code, 404)
 
     def test_build_app_loads_all_three_plugins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

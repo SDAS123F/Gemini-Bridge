@@ -2888,7 +2888,7 @@ function makeDoc(...cards) {
   assert.equal(lisaPicked, 1, "应点击到真正弹出的 Linux Files Lisa 连接项");
 }
 
-// 13. 仓库版本更新检查与提醒（semver 比较 + 底栏小红点 + 设置抽屉横幅 + 暂不提醒 + 手动重查）
+// 13. 已禁用仓库自动更新提醒（避免误点上游覆盖增强版：保留静态版本脚注，不发请求/不弹横幅/无角标）
 {
   assert.equal(compareReleaseVersions("0.1.3", "0.1.2"), 1);
   assert.equal(compareReleaseVersions("v0.1.2", "0.1.2"), 0);
@@ -2902,9 +2902,7 @@ function makeDoc(...cards) {
   globalThis.window.location = { pathname: "/app/update-test" };
   globalThis.location = globalThis.window.location;
 
-  let dismissedVer = "";
   let checkCalls = 0;
-  let lastForce = false;
   const updDash = {
     service: { state: "ready", origin: "https://bridge.local" },
     enforcement: "active",
@@ -2923,65 +2921,31 @@ function makeDoc(...cards) {
   const updOverlay = mountGeminiBridgeOverlay({
     transport: {
       mode: "mock",
-      extensionVersion: "0.1.2",
+      extensionVersion: "0.1.6",
       getDashboard: async () => updDash,
       listApprovals: async () => ({ items: [] }),
       listActivity: async () => ({ items: [], nextCursor: null }),
-      checkUpdate: async (force = false) => {
+      checkUpdate: async () => {
         checkCalls += 1;
-        lastForce = Boolean(force);
-        return {
-          ok: true,
-          currentVersion: "0.1.2",
-          latestVersion: "0.1.3",
-          latestTag: "v0.1.3",
-          hasUpdate: true,
-          repoUrl: "https://github.com/Sword-New-New/Gemini-Bridge",
-          releaseUrl: "https://github.com/Sword-New-New/Gemini-Bridge/releases/tag/v0.1.3",
-          summary: "新增中途插话与实时工具摘要",
-        };
-      },
-      getDismissedUpdateVersion: async () => dismissedVer,
-      setDismissedUpdateVersion: async (v) => {
-        dismissedVer = v;
+        return { ok: true, hasUpdate: true, latestVersion: "9.9.9", latestTag: "v9.9.9" };
       },
     },
     shadowMode: "open",
   });
 
   await new Promise((r) => setTimeout(r, 40));
-  assert.ok(checkCalls >= 1, "挂载后应自动触发仓库版本检查");
+  assert.equal(checkCalls, 0, "挂载后不应自动触发在线版本检查");
   const updBottom = updDoc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
   const updTop = updDoc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
   const settingsBtn = updBottom.querySelector('[data-action="open-settings"]');
-  assert.equal(settingsBtn?.getAttribute("data-has-update"), "true", "有新版本时设置按钮应标记 data-has-update");
-  assert.ok(settingsBtn?.querySelector(".gb-update-dot"), "有新版本时设置按钮应展示轻量更新圆点");
+  assert.equal(settingsBtn?.getAttribute("data-has-update"), null, "设置按钮不应出现 data-has-update 标记");
+  assert.equal(settingsBtn?.querySelector(".gb-update-dot"), null, "设置按钮不应展示更新圆点");
 
   updOverlay.openDrawer("settings");
-  const banner = updTop.querySelector('[data-section="repo-update-banner"]');
-  assert.ok(banner && banner.textContent.includes("v0.1.3"), "打开设置抽屉应在顶部展示新版本更新横幅");
-  assert.ok(
-    updTop.querySelector('[data-action="open-release"]')?.getAttribute("href")?.includes("/releases/tag/v0.1.3"),
-    "更新按钮应指向 GitHub Release 页面"
-  );
+  assert.equal(updTop.querySelector('[data-section="repo-update-banner"]'), null, "设置抽屉不应展示更新提醒横幅");
+  assert.equal(updTop.querySelector('[data-action="check-repo-update"]'), null, "设置抽屉底部不应展示检查更新按钮");
   const foot = updTop.querySelector('[data-section="repo-version-footer"]');
-  assert.ok(foot && foot.textContent.includes("v0.1.2"), "设置抽屉底部应展示当前版本与手动检查入口");
-
-  // 点击「暂不提醒」后隐藏横幅与底栏更新点
-  updTop.querySelector('[data-action="dismiss-update"]').click();
-  assert.equal(dismissedVer, "0.1.3", "暂不提醒应持久化忽略的版本号");
-  assert.equal(updTop.querySelector('[data-section="repo-update-banner"]'), null, "忽略后横幅应消失");
-  assert.equal(
-    updBottom.querySelector('[data-action="open-settings"]')?.querySelector(".gb-update-dot"),
-    null,
-    "忽略后底栏更新圆点应隐藏"
-  );
-
-  // 点击「检查更新」应强制刷新并重新展示更新横幅
-  updTop.querySelector('[data-action="check-repo-update"]').click();
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(lastForce, true, "手动点击检查更新应传 force=true 绕过缓存");
-  assert.ok(updTop.querySelector('[data-section="repo-update-banner"]'), "手动查到新版本应重新显示更新横幅");
+  assert.ok(foot && foot.textContent.includes("v0.1.6"), "设置抽屉底部应仅展示静态当前版本号");
 
   updOverlay.destroy();
 }
