@@ -354,7 +354,21 @@ def build_app(
     permissions.attach(app)
     original_lifespan = app.router.lifespan_context
 
-    admin = WorkspaceAdmin(projects, permissions.store, origin, state / "projects.json", write_json)
+    machine_loaded = any(
+        item.get("permissionKey") in {"machine", "machine_ops"} for item in extensions.metadata
+    )
+
+    def _has_account_reveal_access():
+        return machine_loaded and permissions.store.has_plugin_grant(origin, ("machine", "machine_ops"))
+
+    admin = WorkspaceAdmin(
+        projects,
+        permissions.store,
+        origin,
+        state / "projects.json",
+        write_json,
+        account_access=_has_account_reveal_access,
+    )
 
     async def cleanup():
         while True:

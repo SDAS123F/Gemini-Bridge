@@ -693,3 +693,20 @@ class Store(NoteRouting):
             ],
             "nextCursor": str(rows[29]["seq"]) if len(rows) > 30 else None,
         }
+
+    def has_plugin_grant(self, instance, keys=("machine", "machine_ops"), modes=("allow", "ask")):
+        """判断当前实例是否存在至少一条活跃连接允许或询问指定全机插件权限。"""
+        key_set = set(keys)
+        mode_set = set(modes)
+        with self.tx() as db:
+            rows = db.execute(
+                "SELECT p.data FROM policies p "
+                "JOIN current_links l ON l.cid=p.cid "
+                "WHERE l.instance=?",
+                (instance,),
+            ).fetchall()
+        for row in rows:
+            plugin_modes = json.loads(row["data"]).get("plugins") or {}
+            if any(plugin_modes.get(key) in mode_set for key in key_set):
+                return True
+        return False

@@ -191,7 +191,7 @@
 请求：`{ "v": 1, "op": "path.reveal", "path": "/workspace/demo/src/app.py", "projectId": "demo" }`（`projectId` 可选）
 - 仅通过本机 Native Messaging 控制面调用，绝不暴露给 MCP 工具，仅允许用户在网页回复中主动点击本机路径按钮时触发；前端先检查 `dashboard.get` 的 `capabilities.pathReveal === true`，扩展方法为 `revealPath(path, projectId = null)`。
 - `path` 支持本机绝对路径，也支持配合 `projectId`（缺省用默认工作区）解析的相对路径；必须为本机已存在的普通文件或目录，拒绝空串、NUL 字符、协议 URL（如 `file://` / `http://`）以及受保护的 Bridge 状态/凭据目录。
-- **边界约束**：开源版及常规模式下仅允许定位已登记工作区范围内的路径（规范化解析符号链接后校验）；现役版若当前连接已开启账号级访问，可放行该系统账号可访问的普通已有路径，但仍屏蔽 Bridge 自身凭据与状态目录。
+- **边界约束**：未启用全机插件或全机权限被设为拒绝时，仅允许定位已登记工作区范围内的路径（规范化解析符号链接后校验）；当连接已启用 `machine` / `machine_ops` 全机访问权限（设为「允许」或「询问」）时，放行该系统账号可访问的普通已有本机路径（如桌面或任意盘符目录），但仍严格屏蔽 Bridge 自身凭据与状态目录及 `.ssh`/`.config` 等私密配置目录。
 - **仅定位、绝不执行**：本操作只打开系统文件管理器并选中目标（绝不直接启动/执行文件或脚本）：
   - Linux：文件优先通过 `org.freedesktop.FileManager1.ShowItems` 在文件管理器中高亮定位，失败时退回 `xdg-open` 打开其父目录；目录直接打开该目录；
   - Windows：文件通过 `SHOpenFolderAndSelectItems` 按完整 Shell 项目标识高亮选中，目录通过 `Shell.Application.Explore` 打开；路径以 Unicode 值传递，逗号、空格均保留。

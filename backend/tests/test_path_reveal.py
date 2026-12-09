@@ -156,3 +156,34 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failure.exception.code, "unavailable")
             self.assertEqual(com.CoInitializeEx.call_count, 4)
             self.assertEqual(com.CoUninitialize.call_count, 4)
+
+    async def test_machine_plugin_grant_unlocks_outside_workspace_reveal(self):
+        with self.admin.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO current_links VALUES (?, ?)", ("fixture", "conn-1"))
+            db.execute("INSERT OR REPLACE INTO connections VALUES (?, ?)", ("conn-1", "Gemini"))
+            db.execute(
+                "INSERT OR REPLACE INTO policies VALUES (?, ?, ?, ?)",
+                ("conn-1", "demo", 1, json.dumps({"plugins": {"machine": "deny", "machine_ops": "deny"}})),
+            )
+
+        self.admin.account_access = lambda: self.admin.store.has_plugin_grant("fixture", ("machine", "machine_ops"))
+        self.assertFalse(self.admin.account_access())
+        with patch.object(native_host, "desktop_available", return_value=True), patch.object(
+                native_host, "show_target", side_effect=lambda d: dict(d, revealed=True)):
+            denied = await self.frame("path.reveal", path=str(self.outside))
+            self.assertFalse(denied["ok"])
+            self.assertEqual(denied["error"]["code"], "outside_workspace")
+
+            with self.admin.store.tx() as db:
+                db.execute(
+                    "UPDATE policies SET revision=2, data=? WHERE cid=? AND project=?",
+                    (json.dumps({"plugins": {"machine": "allow", "machine_ops": "deny"}}), "conn-1", "demo"),
+                )
+            self.assertTrue(self.admin.account_access())
+            allowed = await self.frame("path.reveal", path=str(self.outside))
+            self.assertTrue(allowed["ok"], allowed)
+            self.assertEqual(allowed["data"]["path"], str(self.outside.resolve()))
+
+            blocked_state = await self.frame("path.reveal", path=str(self.state))
+            self.assertFalse(blocked_state["ok"])
+            self.assertEqual(blocked_state["error"]["code"], "invalid_path")
