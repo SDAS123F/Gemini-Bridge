@@ -5142,6 +5142,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
+    // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
+    autoRemention: true,
+    autoRementionTurnKey: null,
     // Gemini 网页 @ 菜单挂载的目标 MCP 连接名称（空字符串表示回退至 transport.defaultConnectorName）
     connectorName: "",
     connectorNameDraft: "",
@@ -5708,6 +5711,41 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   const ACTIVATED_PATHS_KEY = "gemini_bridge_activated_paths_v1";
   const DEACTIVATED_PATHS_KEY = "gemini_bridge_deactivated_paths_v1";
+  const AUTO_REMENTION_KEY = "gemini_bridge_auto_remention_v1";
+  const MENTION_TURNS_KEY = "gemini_bridge_mention_turns_v1";
+  const mentionTurnByPath = new Map();
+  try {
+    state.autoRemention = globalThis.localStorage?.getItem(AUTO_REMENTION_KEY) !== "0";
+    const rawTurns = globalThis.localStorage?.getItem(MENTION_TURNS_KEY);
+    if (rawTurns) {
+      const parsedTurns = JSON.parse(rawTurns);
+      if (parsedTurns && typeof parsedTurns === "object") {
+        for (const [k, v] of Object.entries(parsedTurns)) {
+          if (typeof k === "string" && k.startsWith("/") && Number.isFinite(v)) {
+            mentionTurnByPath.set(k, Number(v));
+          }
+        }
+      }
+    }
+  } catch {}
+  function setAutoRemention(enabled) {
+    state.autoRemention = Boolean(enabled);
+    if (!state.autoRemention) state.autoRementionTurnKey = null;
+    try {
+      globalThis.localStorage?.setItem(AUTO_REMENTION_KEY, state.autoRemention ? "1" : "0");
+    } catch {}
+  }
+  function getMentionTurn(pathname) {
+    return mentionTurnByPath.get(pathname) ?? 0;
+  }
+  function setMentionTurn(pathname, turnIndex) {
+    if (!pathname || isHomeUrlPath(pathname)) return;
+    mentionTurnByPath.set(pathname, Math.max(0, Number(turnIndex) || 0));
+    try {
+      const entries = [...mentionTurnByPath.entries()].slice(-100);
+      globalThis.localStorage?.setItem(MENTION_TURNS_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {}
+  }
   let homeDraftKey = null;
   let pendingHomeTicket = null;
   const firstUserTurn = () => document.querySelector("user-query, [data-message-author-role='user']");
@@ -5812,22 +5850,46 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
-  function hasSentConnectorInChat(doc, targetName) {
-    if (!doc?.querySelectorAll) return false;
+  function inspectChatTurns(doc, targetName) {
+    if (!doc?.querySelectorAll) return { userTurns: 0, lastMentionTurn: 0, hasMentioned: false };
     const turns = doc.querySelectorAll("user-query, [data-message-author-role='user']");
-    if (!turns || turns.length === 0) return false;
+    if (!turns || turns.length === 0) return { userTurns: 0, lastMentionTurn: 0, hasMentioned: false };
     const wanted = String(targetName ?? "").trim().toLowerCase();
+    let userTurns = 0;
+    let lastMentionTurn = 0;
     for (const turn of turns) {
       const txt = String(turn?.textContent ?? "");
-      if (!txt) continue;
-      if (TICKET_MARKER.test(txt)) {
-        TICKET_MARKER.lastIndex = 0;
-        return true;
-      }
+      if (!txt.trim()) continue;
+      userTurns++;
       TICKET_MARKER.lastIndex = 0;
-      if (wanted && txt.toLowerCase().includes(wanted)) return true;
+      const hasTicket = TICKET_MARKER.test(txt);
+      TICKET_MARKER.lastIndex = 0;
+      if (hasTicket || (wanted && txt.toLowerCase().includes(wanted))) {
+        lastMentionTurn = userTurns;
+      }
     }
-    return false;
+    return { userTurns, lastMentionTurn, hasMentioned: lastMentionTurn > 0 };
+  }
+
+  function hasSentConnectorInChat(doc, targetName) {
+    return inspectChatTurns(doc, targetName).hasMentioned;
+  }
+
+  const AMNESIA_REPLY_RE =
+    /(无法直接?(?:访问|读取|查看|操作|修改|打开).{0,12}(?:本地|本机|电脑|磁盘|桌面|文件夹?|目录|路径)|没有.{0,8}(?:访问|读取|操作).{0,8}(?:本地|本机|电脑|文件|磁盘).{0,6}权限|不能直接?(?:操作|读取|修改|打开).{0,10}(?:你|您)的?(?:电脑|本地|本机|文件)|请(?:手动|先)?.{0,6}(?:上传|发给我|复制到对话框))/;
+
+  function detectModelWorkspaceAmnesia(doc) {
+    if (!doc?.querySelectorAll) return false;
+    try {
+      const responses = doc.querySelectorAll("model-response, [data-message-author-role='model']");
+      if (!responses || responses.length === 0) return false;
+      const last = responses[responses.length - 1];
+      const txt = String(last?.innerText ?? last?.textContent ?? "").trim();
+      if (!txt || txt.length > 6000) return false;
+      return AMNESIA_REPLY_RE.test(txt);
+    } catch {
+      return false;
+    }
   }
 
   function isConnectorActiveNow() {
@@ -5852,6 +5914,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.pendingHomeActivatedAt = Date.now();
     } else {
       markChatPathActivated(curPath);
+      const { userTurns } = inspectChatTurns(document, effectiveConnectorName());
+      setMentionTurn(curPath, userTurns + 1);
+      state.autoRementionTurnKey = null;
     }
   }
 
@@ -6039,7 +6104,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return res;
   }
 
-  async function triggerActivateConnector(overrideName = "") {
+  async function triggerActivateConnector(overrideName = "", options = {}) {
+    const { quietAuto = false, reason = "" } = options || {};
     if (state.activatingConnector) return { status: "busy" };
     const targetName = normalizeConnectorName(overrideName) || effectiveConnectorName();
     state.activatingConnector = true;
@@ -6078,7 +6144,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (!wasActivated || res.status === "activated") {
           triggerActivateMorph();
         }
-        if (shouldFillTicket && !ticketFilledInHook) {
+        if (quietAuto) {
+          if (res.status === "activated") {
+            const note =
+              reason === "amnesia"
+                ? `检测到模型忘记工作区，已自动续挂「${res.name}」`
+                : `长对话护航：已自动续挂「${res.name}」以保持全机工作区模式`;
+            showToast(note, "ok");
+          }
+        } else if (shouldFillTicket && !ticketFilledInHook) {
           await fillCurrentChatTicket(activationPath, activationCid);
         } else if (ticketFilledInHook) {
           // fillCurrentChatTicket 已提示「凭证已填入草稿，请检查后发送」
@@ -6089,18 +6163,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         } else {
           showToast(`已激活「${res.name}」，可直接提问`, "ok");
         }
-      } else if (res.status === "needs_choice") {
+      } else if (!quietAuto && res.status === "needs_choice") {
         state.connectorPicker = {
           candidates: res.candidates || [],
           draft: effectiveConnectorName(),
           error: "",
         };
         showToast("检测到多个自定义连接，请点选一次以记住", "info");
-      } else if (res.status === "no_editor") {
+      } else if (!quietAuto && res.status === "no_editor") {
         showToast("未找到 Gemini 输入框，请先切到对话输入区域", "error");
-      } else if (res.status === "menu_timeout") {
+      } else if (!quietAuto && res.status === "menu_timeout") {
         showToast("未能唤起 Gemini @ 菜单，请先点一下输入框后再试", "error");
-      } else {
+      } else if (!quietAuto) {
         state.connectorPicker = {
           candidates: [],
           draft: effectiveConnectorName(),
@@ -6109,13 +6183,58 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       return res;
     } catch (err) {
-      if (!destroyed) showToast(err?.message || "激活工具失败", "error");
+      if (!destroyed && !quietAuto) showToast(err?.message || "激活工具失败", "error");
       return { status: "error", message: err?.message || "" };
     } finally {
       if (destroyed) return;
       state.activatingConnector = false;
       renderAll();
     }
+  }
+
+  let autoRementionPending = false;
+  function maybeAutoRementionInLongChat({ trigger = "idle" } = {}) {
+    if (!state.autoRemention || destroyed || document.hidden) return false;
+    if (state.activatingConnector || autoRementionPending) return false;
+    if (state.connectorPicker || state.riskConfirm || state.drawerTab) return false;
+    const dash = state.dashboard;
+    if (!dash || dash?.service?.state !== "ready") return false;
+    const curPath = location.pathname || "/";
+    if (isHomeUrlPath(curPath)) return false;
+    if (!isConnectorActiveNow() || state.deactivatedChatPaths.has(curPath)) return false;
+
+    const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+    const editor = findComposerEditor(document, pillEl);
+    if (!editor) return false;
+    const targetName = effectiveConnectorName();
+    if (hasConnectorMentionInEditor(editor, targetName)) return false;
+    // 仅在输入框为空时静默预插，避免抢占用户正在输入的光标或文本
+    if (getEditorPlainText(editor).trim().length > 0) return false;
+
+    // 避免打断页面上其他正在输入的可编辑控件
+    const activeEl = document.activeElement;
+    if (trigger !== "focusin" && activeEl && activeEl !== editor && isEditableElement(activeEl)) {
+      return false;
+    }
+
+    const { userTurns, lastMentionTurn } = inspectChatTurns(document, targetName);
+    const effectiveLastMention = Math.max(lastMentionTurn, getMentionTurn(curPath));
+    const turnsSinceMention = userTurns - effectiveLastMention;
+    const amnesia = !state.domMcpCalling && (dash?.activeCalls?.length ?? 0) === 0 && detectModelWorkspaceAmnesia(document);
+    const periodicDue = userTurns >= 3 && turnsSinceMention >= 2;
+    if (!amnesia && !periodicDue) return false;
+
+    const turnKey = `${curPath}#${userTurns}`;
+    if (state.autoRementionTurnKey === turnKey) return false;
+    state.autoRementionTurnKey = turnKey;
+    autoRementionPending = true;
+    Promise.resolve()
+      .then(() => triggerActivateConnector("", { quietAuto: true, reason: amnesia ? "amnesia" : "periodic" }))
+      .catch(() => {})
+      .finally(() => {
+        autoRementionPending = false;
+      });
+    return true;
   }
 
   function canAddWorkspace(dash = state.dashboard) {
@@ -8496,6 +8615,40 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ])
         );
 
+        const rementionToggle = el("button", {
+          type: "button",
+          class: "gb-toggle-pill",
+          role: "switch",
+          "data-action": "toggle-auto-remention",
+          "aria-checked": String(state.autoRemention),
+          "aria-label": "长对话防忘词自动续 @",
+        });
+        rementionToggle.addEventListener("click", () => {
+          setAutoRemention(!state.autoRemention);
+          showToast(
+            state.autoRemention ? "已开启长对话自动续挂 @ 工作区护航" : "已关闭长对话自动续挂 @",
+            "info"
+          );
+          renderTop();
+        });
+        body.append(
+          el("div", { class: "gb-switch-row", "data-on": String(state.autoRemention) }, [
+            el("div", { class: "gb-switch-left" }, [
+              el("span", { class: "gb-icon-badge", "data-tone": state.autoRemention ? "cobalt" : "neutral" }, [
+                svgIcon("plug", 13),
+              ]),
+              el("div", { class: "gb-switch-info" }, [
+                el("div", { class: "gb-switch-title", text: "长对话防忘词自动续 @" }),
+                el("div", {
+                  style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
+                  text: "长聊多轮或疑似忘记本地权限时，为空框自动补挂 @ 连接器",
+                }),
+              ]),
+            ]),
+            rementionToggle,
+          ])
+        );
+
         if (state.policySaveState === "error") {
           const errRow = el(
             "div",
@@ -8832,9 +8985,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
       });
 
+      const reawakeBtn = el(
+        "button",
+        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-reawake" },
+        [el("span", { text: "重新唤醒 @ 工作区" })]
+      );
+      reawakeBtn.addEventListener("click", async () => {
+        closeDrawerWithSmoothIsland();
+        await triggerActivateConnector();
+      });
+
       const actions = el("div", { class: "gb-ctx-actions" }, [
         compactBtn,
-        el("div", { class: "gb-ctx-btn-row" }, [resumeBtn, listBtn]),
+        el("div", { class: "gb-ctx-btn-row" }, [resumeBtn, listBtn, reawakeBtn]),
         el("p", {
           class: "gb-ctx-tip",
           text: "用法：旧对话点「一键压缩」落盘到本机 ~/.gemini/bridge_checkpoints 后，点左上角新开空白对话，再点「新对话续接」即可清空窗口无损续聊。",
@@ -10734,6 +10897,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
       }
       scanRevealablePaths();
+      if (silent) {
+        maybeAutoRementionInLongChat({ trigger: "idle" });
+      }
     }
   }
 
@@ -10818,6 +10984,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     scheduleTrack(620, true);
   };
+  const onFocusIn = (event) => {
+    if (destroyed) return;
+    const target = event?.target;
+    if (!target || topHost.contains(target) || bottomHost.contains(target)) return;
+    const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+    const editor = findComposerEditor(document, pillEl);
+    if (editor && (target === editor || editor.contains?.(target))) {
+      maybeAutoRementionInLongChat({ trigger: "focusin" });
+    }
+  };
   window.addEventListener("resize", onResize, { passive: true });
   window.addEventListener("popstate", onPopState);
   window.addEventListener("pageshow", onPageShow);
@@ -10825,6 +11001,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   window.addEventListener("beforeunload", onPageHide);
   document.addEventListener("transitionend", onTransitionEnd, true);
   document.addEventListener("click", onPageClick, true);
+  document.addEventListener("focusin", onFocusIn, true);
 
   let pendingVisibleRescan = false;
   let mutateTimer = null;
@@ -11000,6 +11177,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     window.removeEventListener("beforeunload", onPageHide);
     document.removeEventListener("transitionend", onTransitionEnd, true);
     document.removeEventListener("click", onPageClick, true);
+    document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     observer.disconnect();
     pillResizeObserver?.disconnect();

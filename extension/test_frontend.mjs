@@ -1602,61 +1602,61 @@ function makeDoc(...cards) {
 }
 
 // 8. 灵动岛「激活工具」一键挂载 MCP 连接测试（菜单分区识名 / 保留已输入文字 / 防重复 / 自动识名 / 多候选弹窗 / 失败撤回 / 设置保存）
-{
-  const makeMenuItem = (label) => {
-    const item = new MockElement("div", { role: "menuitem", "aria-label": label }, label);
-    item._rect = { left: 420, top: 360, width: 280, height: 34, right: 700, bottom: 394 };
-    return item;
+const makeMenuItem = (label) => {
+  const item = new MockElement("div", { role: "menuitem", "aria-label": label }, label);
+  item._rect = { left: 420, top: 360, width: 280, height: 34, right: 700, bottom: 394 };
+  return item;
+};
+
+function makeGeminiMentionScene(menuSpecs, initialValue = "") {
+  const doc = makeDoc();
+  globalThis.document = doc;
+  globalThis.location = { pathname: "/app/demo-chat" };
+
+  const pill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+  pill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+  const editor = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+  editor.value = initialValue;
+  editor._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+  pill.append(editor);
+  doc.body.children[0].append(pill);
+
+  let menuEl = null;
+  const picked = [];
+  let suppressedWhileMenuOpened = false;
+  const closeMenu = () => {
+    if (menuEl) {
+      menuEl.remove();
+      menuEl = null;
+    }
   };
 
-  function makeGeminiMentionScene(menuSpecs, initialValue = "") {
-    const doc = makeDoc();
-    globalThis.document = doc;
-    globalThis.location = { pathname: "/app/demo-chat" };
-
-    const pill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
-    pill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const editor = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
-    editor.value = initialValue;
-    editor._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
-    pill.append(editor);
-    doc.body.children[0].append(pill);
-
-    let menuEl = null;
-    const picked = [];
-    let suppressedWhileMenuOpened = false;
-    const closeMenu = () => {
-      if (menuEl) {
-        menuEl.remove();
-        menuEl = null;
+  editor.addEventListener("input", () => {
+    const val = String(editor.value || "");
+    if (/^@(?:\s|$)/.test(val) && !menuEl) {
+      if (doc.documentElement.getAttribute("data-gb-activating-mention") === "1") {
+        suppressedWhileMenuOpened = true;
       }
-    };
-
-    editor.addEventListener("input", () => {
-      const val = String(editor.value || "");
-      if (/^@(?:\s|$)/.test(val) && !menuEl) {
-        if (doc.documentElement.getAttribute("data-gb-activating-mention") === "1") {
-          suppressedWhileMenuOpened = true;
-        }
-        menuEl = new MockElement("div", { role: "menu" });
-        menuEl._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
-        for (const label of menuSpecs) {
-          const item = makeMenuItem(label);
-          item.addEventListener("click", () => {
-            const cleanTitle = label.split(/[,，]/)[0].trim();
-            picked.push(cleanTitle);
-            // 模拟 Gemini 将头部 '@' 替换为官方 \ufeff<Name>\ufeff 芯片并保留原文字
-            editor.value = String(editor.value || "").replace(/^@\s?/, `\ufeff${cleanTitle}\ufeff `);
-            closeMenu();
-          });
-          menuEl.append(item);
-        }
-        doc.body.append(menuEl);
+      menuEl = new MockElement("div", { role: "menu" });
+      menuEl._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
+      for (const label of menuSpecs) {
+        const item = makeMenuItem(label);
+        item.addEventListener("click", () => {
+          const cleanTitle = label.split(/[,，]/)[0].trim();
+          picked.push(cleanTitle);
+          editor.value = String(editor.value || "").replace(/^@\s?/, `\ufeff${cleanTitle}\ufeff `);
+          closeMenu();
+        });
+        menuEl.append(item);
       }
-    });
+      doc.body.append(menuEl);
+    }
+  });
 
-    return { doc, pill, editor, picked, closeMenu, wasSuppressed: () => suppressedWhileMenuOpened };
-  }
+  return { doc, pill, editor, picked, closeMenu, wasSuppressed: () => suppressedWhileMenuOpened };
+}
+
+{
 
   // 8A. 菜单分区解析：正确隔离 Skill、内置 Google 应用与自定义 MCP
   {
@@ -3151,4 +3151,110 @@ function makeDoc(...cards) {
   assert.ok(!sideCard.textContent.includes("approved"), "侧边栏活动列表不应泄露英文 approved");
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta)");
+// ============================================================
+// 15. 长对话防忘词自动续 @ 护航：定期刷新 + 失忆秒纠偏 + 不干扰用户输入
+// ============================================================
+{
+  const savedLoc = globalThis.location;
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const origLocalStorage = globalThis.localStorage;
+  const origSessionStorage = globalThis.sessionStorage;
+
+  const storeMap = new Map();
+  const makeStorageObj = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+  globalThis.localStorage = makeStorageObj(storeMap);
+  globalThis.sessionStorage = makeStorageObj(new Map());
+  globalThis.localStorage.setItem("gemini_bridge_activated_paths_v1", JSON.stringify(["/app/long-work-1"]));
+  globalThis.localStorage.setItem("gemini_bridge_mention_turns_v1", JSON.stringify({ "/app/long-work-1": 1 }));
+
+  const scene = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "");
+  const doc = scene.doc;
+  const editor = scene.editor;
+
+  // 构建 3 轮对话历史，且最近 2 轮未带 @ 芯片
+  const addUserTurn = (txt) => {
+    const u = new MockElement("user-query");
+    u.textContent = txt;
+    doc.body.children[0].append(u);
+  };
+  const addModelTurn = (txt) => {
+    const m = new MockElement("model-response");
+    m.textContent = txt;
+    doc.body.children[0].append(m);
+  };
+  addUserTurn("帮我先看下项目");
+  addModelTurn("已查看本地目录。");
+  addUserTurn("继续修改一下按钮颜色");
+  addModelTurn("已修改。");
+  addUserTurn("然后再查一下配置");
+  addModelTurn("抱歉，我无法直接访问您电脑上的本地文件，请将文件上传给我。");
+
+  globalThis.document = doc;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/long-work-1" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const ov = mountGeminiBridgeOverlay({
+    transport: {
+      mode: "extension",
+      browserKind: "chromium",
+      defaultConnectorName: "Gemini Bridge",
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645 },
+        enforcement: "active",
+        capabilities: { command: true, workspaceAdd: true, pathReveal: true },
+        connections: [{ id: "conn_1", label: "Gemini Web" }],
+        projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+        plugins: [],
+        policies: [{ projectId: "demo", connectionId: "conn_1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+        ownerNotes: [],
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+    },
+    theme: "light",
+    shadowMode: "open",
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    // 15A. 聚焦空输入框时，满足长对话/失忆条件 -> 自动静默挂载 @Gemini Bridge 芯片
+    for (const fn of [...(doc._listeners.get("focusin") ?? [])]) {
+      fn({ target: editor });
+    }
+    await new Promise((r) => setTimeout(r, 320));
+    assert.deepEqual(scene.picked, ["Gemini Bridge"], "长对话空框聚焦时应自动续挂一次 @ 连接器芯片");
+    assert.ok(String(editor.value).includes("Gemini Bridge"), "自动续挂后输入框应包含 @ 连接器芯片");
+
+    // 15B. 模拟用户手动删掉芯片且已在输入文字 -> 同轮不反复塞回、绝不覆盖用户输入
+    editor.value = "我自己的半句输入";
+    for (const fn of [...(doc._listeners.get("focusin") ?? [])]) {
+      fn({ target: editor });
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(scene.picked, ["Gemini Bridge"], "输入框有用户文字或同轮已提示后不应再次自动插入");
+    assert.equal(editor.value, "我自己的半句输入");
+  } finally {
+    ov.destroy();
+    globalThis.localStorage = origLocalStorage;
+    globalThis.sessionStorage = origSessionStorage;
+    globalThis.location = savedLoc;
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention)");
