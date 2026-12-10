@@ -160,6 +160,14 @@
     chatTicket: (cid, path, draftToken, lookupOnly = false) =>
       sendOp("session.ticket", { cid, path, lookupOnly, ...(draftToken ? {draftToken} : {}) }),
     setSessionMode: (cid, path, mode) => sendOp("session.mode", { cid, path, mode }),
+    checkRepoUpdate: (force = false) => sendOp("repo.check_update", { force: Boolean(force) }),
+    applyRepoUpdate: async (downloadUrl, targetVersion = "") => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动点击「一键自动更新」按钮触发升级。"), { code: "invalid_request" });
+      }
+      return sendOp("repo.apply_update", { downloadUrl, ...(targetVersion ? { targetVersion } : {}) });
+    },
+    reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),
     setSkipWebConsent: (value) => storageSetRaw(SKIP_KEY, Boolean(value)),

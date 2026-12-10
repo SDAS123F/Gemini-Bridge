@@ -6,12 +6,13 @@ import sqlite3
 import struct
 import sys
 
-from . import __version__
+from . import __plus_repo__, __plus_version__, __version__
 from .control_store import Problem, Store
 from .settings import read_json, state_dir
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
+from .self_updater import apply_plus_update, check_plus_update
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
@@ -47,7 +48,10 @@ def dashboard(directory, store, instance, service):
         capabilities = dict(data.get("capabilities", {}), workspaceAdd=bool(data.get("workspaceEndpoint")),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
-                            pathAttach=bool(data.get("revealSupported"))) if store else {}
+                            pathAttach=bool(data.get("revealSupported")),
+                            repoUpdate=True,
+                            plusVersion=__plus_version__,
+                            plusRepo=__plus_repo__) if store else {}
         plugins = data.get("plugins", []) if store else []
         for name, p in list(data["projects"].items())[:64]:
             projects.append(
@@ -92,6 +96,8 @@ def dispatch(request, directory=None):
         "projects.remove": {"projectId"},
         "path.reveal": {"path"},
         "path.read_attachment": {"path"},
+        "repo.check_update": set(),
+        "repo.apply_update": {"downloadUrl"},
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -109,6 +115,10 @@ def dispatch(request, directory=None):
         fields[op].add("projectId")
     if op == "path.read_attachment":
         fields[op] |= set(request) & {"projectId", "offset", "length"}
+    if op == "repo.check_update":
+        fields[op] |= set(request) & {"force"}
+    if op == "repo.apply_update":
+        fields[op] |= set(request) & {"targetVersion"}
     if op == "projects.add":
         fields[op] |= set(request) & {"name", "makeDefault"}
     if op == "notes.enqueue":
@@ -165,6 +175,14 @@ def dispatch(request, directory=None):
                 target,
                 offset=request.get("offset", 0),
                 length=request.get("length", MAX_ATTACHMENT_CHUNK_BYTES),
+            )
+        elif op == "repo.check_update":
+            data = check_plus_update(directory, force=bool(request.get("force", False)))
+        elif op == "repo.apply_update":
+            data = apply_plus_update(
+                directory,
+                request["downloadUrl"],
+                target_version=str(request.get("targetVersion") or ""),
             )
         elif op == "projects.add":
             data = native_add(store.catalog(instance), request)

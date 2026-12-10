@@ -3301,6 +3301,59 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   opacity: 0.5;
   cursor: default;
 }
+
+.gb-bar-btn { position: relative; }
+.gb-update-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cobalt-ink);
+  box-shadow: 0 0 0 1.5px var(--bg-panel);
+  pointer-events: none;
+}
+
+.gb-update-banner {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--cobalt) 9%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--cobalt) 28%, var(--border));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gb-update-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.gb-update-title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gb-update-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+.gb-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 `;
 
 export function compareReleaseVersions(a, b) {
@@ -3308,23 +3361,34 @@ export function compareReleaseVersions(a, b) {
     const cleaned = String(raw ?? "").trim().replace(/^v/i, "");
     const m = cleaned.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/);
     if (!m) return null;
+    const pre = m[4] || "";
+    const parts = pre ? pre.split(".").map((s) => (/^\d+$/.test(s) ? Number(s) : s.toLowerCase())) : [];
+    const tier = !pre ? 0 : parts[0] === "plus" ? 1 : -1;
     return {
       major: Number(m[1] || 0),
       minor: Number(m[2] || 0),
       patch: Number(m[3] || 0),
-      pre: m[4] || "",
+      tier,
+      parts: tier === 1 ? parts.slice(1) : parts,
     };
   };
   const pa = parse(a);
   const pb = parse(b);
   if (!pa || !pb) return 0;
-  for (const key of ["major", "minor", "patch"]) {
+  for (const key of ["major", "minor", "patch", "tier"]) {
     if (pa[key] !== pb[key]) return pa[key] > pb[key] ? 1 : -1;
   }
-  if (!pa.pre && !pb.pre) return 0;
-  if (!pa.pre) return 1;
-  if (!pb.pre) return -1;
-  return pa.pre === pb.pre ? 0 : pa.pre > pb.pre ? 1 : -1;
+  const len = Math.max(pa.parts.length, pb.parts.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa.parts[i];
+    const vb = pb.parts[i];
+    if (va === vb) continue;
+    if (va === undefined) return -1;
+    if (vb === undefined) return 1;
+    if (typeof va === "number" && typeof vb === "number") return va > vb ? 1 : -1;
+    return String(va) > String(vb) ? 1 : -1;
+  }
+  return 0;
 }
 
 function sanitizeCommandPrefixes(list) {
@@ -5189,6 +5253,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     noteCountTickAt: 0,
     dotAbsorbUntil: 0,
     toast: null,
+    repoUpdate: {
+      checked: false,
+      checking: false,
+      updating: false,
+      hasUpdate: false,
+      info: null,
+      error: "",
+    },
   };
 
   let unsubSkipStorage = null;
@@ -5424,6 +5496,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const DEFAULT_REPO_URL = "https://github.com/SDAS123F/Gemini-Bridge";
 
   function localExtensionVersion() {
+    const plus = String(state.dashboard?.capabilities?.plusVersion ?? "").trim();
+    if (plus) return plus;
     const fromTransport = String(transport.extensionVersion ?? "").trim();
     if (fromTransport) return fromTransport;
     try {
@@ -5646,23 +5720,178 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
   ];
 
+  function canCheckRepoUpdate() {
+    const dash = state.dashboard;
+    return Boolean(dash?.capabilities?.repoUpdate) && typeof transport.checkRepoUpdate === "function";
+  }
+
+  async function runRepoUpdateCheck(force = false) {
+    if (!canCheckRepoUpdate() || state.repoUpdate.checking || state.repoUpdate.updating) return null;
+    state.repoUpdate.checking = true;
+    state.repoUpdate.error = "";
+    if (force) renderTop();
+    try {
+      const res = await transport.checkRepoUpdate(Boolean(force));
+      if (destroyed) return res;
+      const slug = String(res?.repoSlug ?? "");
+      const relUrl = String(res?.releaseUrl ?? "");
+      if ((slug && slug !== "SDAS123F/Gemini-Bridge") || /sword-new-new/i.test(relUrl)) {
+        state.repoUpdate.checked = true;
+        state.repoUpdate.hasUpdate = false;
+        state.repoUpdate.info = null;
+        return null;
+      }
+      state.repoUpdate.checked = true;
+      if (res?.ok) {
+        const curVer = String(res.currentVersion || localExtensionVersion() || "");
+        const latestVer = String(res.latestVersion || res.latestTag || "");
+        const hasNew = Boolean(
+          res.hasUpdate ?? (curVer && latestVer && compareReleaseVersions(latestVer, curVer) > 0)
+        );
+        state.repoUpdate.hasUpdate = hasNew;
+        state.repoUpdate.info = res;
+        state.repoUpdate.error = "";
+        if (force) {
+          showToast(
+            hasNew
+              ? `发现 SDAS123F 增强版（非原版）新版本 v${latestVer.replace(/^v/i, "")}`
+              : `当前已是 SDAS123F 增强版最新（v${curVer.replace(/^v/i, "")}）`,
+            hasNew ? "info" : "ok"
+          );
+        }
+      } else {
+        state.repoUpdate.hasUpdate = false;
+        state.repoUpdate.error = res?.error || "检查更新失败";
+        if (force) showToast(state.repoUpdate.error, "error");
+      }
+      renderTop();
+      renderBottom();
+      return res;
+    } catch (err) {
+      if (!destroyed) {
+        state.repoUpdate.error = err?.message || "检查更新失败";
+        if (force) showToast(state.repoUpdate.error, "error");
+        renderTop();
+      }
+      return null;
+    } finally {
+      if (!destroyed) state.repoUpdate.checking = false;
+    }
+  }
+
+  async function runRepoApplyUpdate() {
+    const info = state.repoUpdate.info;
+    if (!info?.downloadUrl || state.repoUpdate.updating || typeof transport.applyRepoUpdate !== "function") {
+      return;
+    }
+    state.repoUpdate.updating = true;
+    state.repoUpdate.error = "";
+    renderTop();
+    try {
+      const targetVer = String(info.latestVersion || info.latestTag || "");
+      const res = await transport.applyRepoUpdate(info.downloadUrl, targetVer);
+      if (destroyed) return;
+      state.repoUpdate.hasUpdate = false;
+      state.repoUpdate.updating = false;
+      state.repoUpdate.info = {
+        ...info,
+        currentVersion: res?.version || targetVer,
+        hasUpdate: false,
+      };
+      showToast(
+        `已自动更新至 SDAS123F 增强版 v${String(res?.version || targetVer).replace(/^v/i, "")}！正在重载扩展…`,
+        "ok"
+      );
+      renderTop();
+      renderBottom();
+      if (res?.reloadExtension && typeof transport.reloadExtension === "function") {
+        setTimeout(() => {
+          transport.reloadExtension?.().catch?.(() => {});
+        }, 500);
+      }
+    } catch (err) {
+      if (!destroyed) {
+        state.repoUpdate.updating = false;
+        state.repoUpdate.error = err?.message || "自动更新失败";
+        showToast(state.repoUpdate.error, "error");
+        renderTop();
+      }
+    }
+  }
+
+  function renderRepoUpdateBannerNode() {
+    const info = state.repoUpdate.info;
+    if (!state.repoUpdate.hasUpdate || !info) return null;
+    const latestVer = String(info.latestVersion || info.latestTag || "").replace(/^v/i, "");
+    const curVer = String(info.currentVersion || localExtensionVersion() || "").replace(/^v/i, "");
+
+    const applyBtn = el("button", {
+      type: "button",
+      class: "gb-btn-primary",
+      "data-action": "apply-repo-update",
+      disabled: state.repoUpdate.updating || typeof transport.applyRepoUpdate !== "function",
+      text: state.repoUpdate.updating ? "自动更新中…" : "自动更新到最新版",
+    });
+    applyBtn.addEventListener("click", (ev) => {
+      if (transport.mode === "extension" && ev && !ev.isTrusted) return;
+      runRepoApplyUpdate();
+    });
+
+    const notesLink = info.releaseUrl
+      ? el("a", {
+          class: "gb-version-link",
+          href: info.releaseUrl,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: "更新说明",
+        })
+      : null;
+
+    return el("div", { class: "gb-update-banner", "data-section": "repo-update-banner" }, [
+      el("div", { class: "gb-update-info" }, [
+        el("div", { class: "gb-update-title" }, [
+          el("span", { text: `发现 SDAS123F 增强版更新 · v${latestVer}` }),
+        ]),
+        el("div", {
+          class: "gb-update-sub",
+          text: `来自 SDAS123F/Gemini-Bridge（非 Sword-New-New 原版 · 当前 v${curVer || "0.1.6"}）· 自动保留本地配置与记忆库`,
+        }),
+      ]),
+      el("div", { class: "gb-update-actions" }, [notesLink, applyBtn].filter(Boolean)),
+    ]);
+  }
+
   function renderVersionFooterNode() {
     const curVer = localExtensionVersion();
-    const verLabel = curVer ? `v${curVer}` : "本地版";
+    const verLabel = curVer ? `v${curVer.replace(/^v/i, "")}` : "本地版";
     const repoLink = el("a", {
       class: "gb-version-link",
       href: DEFAULT_REPO_URL,
       target: "_blank",
       rel: "noopener noreferrer",
-      text: "GitHub",
+      text: "GitHub (SDAS123F)",
     });
+
+    const actionNodes = [];
+    if (canCheckRepoUpdate()) {
+      const chkBtn = el("button", {
+        type: "button",
+        class: "gb-version-link",
+        "data-action": "check-repo-update",
+        disabled: state.repoUpdate.checking || state.repoUpdate.updating,
+        text: state.repoUpdate.checking ? "检查中…" : "检查更新",
+      });
+      chkBtn.addEventListener("click", () => runRepoUpdateCheck(true));
+      actionNodes.push(chkBtn);
+    }
+    actionNodes.push(repoLink);
 
     return el("div", { class: "gb-version-foot", "data-section": "repo-version-footer" }, [
       el("span", {
         class: "gb-version-meta",
-        text: `Gemini Bridge ${verLabel}`,
+        text: `Gemini Bridge Plus（SDAS123F 增强版 · 非原版） ${verLabel}`,
       }),
-      el("span", { class: "gb-version-actions" }, [repoLink]),
+      el("span", { class: "gb-version-actions" }, actionNodes),
     ]);
   }
 
@@ -8445,6 +8674,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       } else if (state.workspaceAddForm) {
         body.append(renderWorkspaceAddBox());
       } else if (dash.projects.length === 0) {
+        const updateBanner0 = renderRepoUpdateBannerNode();
+        if (updateBanner0) body.append(updateBanner0);
         if (allowWorkspaceAdd) {
           const addBtn = el(
             "button",
@@ -8475,6 +8706,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         // 统一的风险勾选确认页（打钩后才可点确认）
         body.append(renderRiskConfirmBox());
       } else {
+        const updateBanner = renderRepoUpdateBannerNode();
+        if (updateBanner) body.append(updateBanner);
         const project = dash.projects.find((p) => p.id === state.selectedProjectId) ?? dash.projects[0];
         const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
         const draft = state.policyDraft;
@@ -10358,13 +10591,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-action": "open-settings",
           "data-active": String(state.drawerTab === "settings"),
           "data-tone": settingsTone,
-          title: settingsTitle,
+          "data-has-update": state.repoUpdate.hasUpdate ? "true" : null,
+          title: state.repoUpdate.hasUpdate
+            ? `${settingsTitle} · 发现 SDAS123F 增强版新版本`
+            : settingsTitle,
           "aria-label": settingsTitle,
         },
         [
           svgIcon(settingsIcon, 13),
           el("span", { class: "gb-bar-btn-text-cap", text: settingsLabel }),
-        ]
+          state.repoUpdate.hasUpdate ? el("span", { class: "gb-update-dot", "aria-hidden": "true" }) : null,
+        ].filter(Boolean)
       );
       settingsBtn.addEventListener("click", () => openOrToggleDrawer("settings"));
       right.append(settingsBtn);
@@ -11107,6 +11344,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
       }
       scanRevealablePaths();
+      if (!state.repoUpdate.checked && canCheckRepoUpdate()) {
+        runRepoUpdateCheck(false);
+      }
     }
   }
 

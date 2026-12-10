@@ -142,6 +142,11 @@ export const revealPath = (path, projectId = null) => request("path.reveal", { p
 export const readAttachmentChunk = (path, projectId = null, offset = 0, length = 393216) =>
   request("path.read_attachment", { path, projectId, offset, length });
 
+export const checkRepoUpdate = (force = false) => request("repo.check_update", { force: Boolean(force) });
+
+export const applyRepoUpdate = (downloadUrl, targetVersion = "") =>
+  request("repo.apply_update", { downloadUrl, ...(targetVersion ? { targetVersion } : {}) });
+
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 

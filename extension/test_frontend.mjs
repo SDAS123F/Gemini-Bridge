@@ -2888,12 +2888,14 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   assert.equal(lisaPicked, 1, "应点击到真正弹出的 Linux Files Lisa 连接项");
 }
 
-// 13. 已禁用仓库自动更新提醒（避免误点上游覆盖增强版：保留静态版本脚注，不发请求/不弹横幅/无角标）
+// 13. SDAS123F 增强版专属更新提醒（清晰标注非原版、仅向 SDAS123F/Gemini-Bridge 检查、支持点击一键自动更新）
 {
   assert.equal(compareReleaseVersions("0.1.3", "0.1.2"), 1);
   assert.equal(compareReleaseVersions("v0.1.2", "0.1.2"), 0);
   assert.equal(compareReleaseVersions("0.1.2-rc1", "0.1.2"), -1);
   assert.equal(compareReleaseVersions("0.2.0", "0.1.9"), 1);
+  assert.equal(compareReleaseVersions("0.1.6-plus.1", "0.1.6"), 1);
+  assert.equal(compareReleaseVersions("v0.1.6-plus.2", "0.1.6-plus.1"), 1);
 
   const updPill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
   updPill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
@@ -2903,6 +2905,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   globalThis.location = globalThis.window.location;
 
   let checkCalls = 0;
+  let applyCalls = 0;
+  let reloaded = false;
   const updDash = {
     service: { state: "ready", origin: "https://bridge.local" },
     enforcement: "active",
@@ -2912,7 +2916,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     plugins: [],
     policies: [],
     pendingCount: 0,
-    capabilities: {},
+    capabilities: { repoUpdate: true, plusVersion: "0.1.6-plus.1", plusRepo: "SDAS123F/Gemini-Bridge" },
     activeCalls: [],
     lastToolCall: null,
     ownerNotes: [],
@@ -2925,27 +2929,57 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       getDashboard: async () => updDash,
       listApprovals: async () => ({ items: [] }),
       listActivity: async () => ({ items: [], nextCursor: null }),
-      checkUpdate: async () => {
+      checkRepoUpdate: async () => {
         checkCalls += 1;
-        return { ok: true, hasUpdate: true, latestVersion: "9.9.9", latestTag: "v9.9.9" };
+        return {
+          ok: true,
+          repoSlug: "SDAS123F/Gemini-Bridge",
+          editionLabel: "SDAS123F 增强版（非 Sword-New-New 原版）",
+          currentVersion: "0.1.6-plus.1",
+          hasUpdate: true,
+          latestVersion: "0.1.6-plus.2",
+          latestTag: "v0.1.6-plus.2",
+          releaseUrl: "https://github.com/SDAS123F/Gemini-Bridge/releases/tag/v0.1.6-plus.2",
+          downloadUrl: "https://github.com/SDAS123F/Gemini-Bridge/releases/download/v0.1.6-plus.2/pkg.zip",
+        };
+      },
+      applyRepoUpdate: async (url, ver) => {
+        applyCalls += 1;
+        assert.ok(url.includes("SDAS123F/Gemini-Bridge"));
+        assert.equal(ver, "0.1.6-plus.2");
+        return { ok: true, updated: true, version: "0.1.6-plus.2", reloadExtension: true };
+      },
+      reloadExtension: async () => {
+        reloaded = true;
+        return { reloading: true };
       },
     },
     shadowMode: "open",
   });
 
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(checkCalls, 0, "挂载后不应自动触发在线版本检查");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(checkCalls, 1, "支持 repoUpdate 能力时应在就绪后检查一次 SDAS123F 增强版更新");
   const updBottom = updDoc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
   const updTop = updDoc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
   const settingsBtn = updBottom.querySelector('[data-action="open-settings"]');
-  assert.equal(settingsBtn?.getAttribute("data-has-update"), null, "设置按钮不应出现 data-has-update 标记");
-  assert.equal(settingsBtn?.querySelector(".gb-update-dot"), null, "设置按钮不应展示更新圆点");
+  assert.equal(settingsBtn?.getAttribute("data-has-update"), "true", "有增强版更新时设置按钮应展示 data-has-update");
+  assert.ok(settingsBtn?.querySelector(".gb-update-dot"), "有增强版更新时设置按钮应展示提示圆点");
 
   updOverlay.openDrawer("settings");
-  assert.equal(updTop.querySelector('[data-section="repo-update-banner"]'), null, "设置抽屉不应展示更新提醒横幅");
-  assert.equal(updTop.querySelector('[data-action="check-repo-update"]'), null, "设置抽屉底部不应展示检查更新按钮");
+  const banner = updTop.querySelector('[data-section="repo-update-banner"]');
+  assert.ok(banner, "设置抽屉顶部应展示增强版专属更新横幅");
+  assert.ok(banner.textContent.includes("SDAS123F 增强版") && banner.textContent.includes("非"), "横幅必须明确标注属于本增强版而非原版");
   const foot = updTop.querySelector('[data-section="repo-version-footer"]');
-  assert.ok(foot && foot.textContent.includes("v0.1.6"), "设置抽屉底部应仅展示静态当前版本号");
+  assert.ok(foot && foot.textContent.includes("SDAS123F 增强版") && foot.textContent.includes("0.1.6-plus.1"), "版本脚注应明确显示增强版身份与版本号");
+  assert.ok(updTop.querySelector('[data-action="check-repo-update"]'), "设置抽屉底部应包含手动检查更新按钮");
+
+  const applyBtn = updTop.querySelector('[data-action="apply-repo-update"]');
+  assert.ok(applyBtn, "横幅内应有一键自动更新按钮");
+  applyBtn.click();
+  await new Promise((r) => setTimeout(r, 560));
+  assert.equal(applyCalls, 1, "点击一键更新应触发 applyRepoUpdate");
+  assert.equal(reloaded, true, "更新完成后应自动触发扩展热重载");
+  assert.equal(updTop.querySelector('[data-section="repo-update-banner"]'), null, "更新完成后应自动收起更新横幅");
 
   updOverlay.destroy();
 }

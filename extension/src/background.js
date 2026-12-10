@@ -3,8 +3,10 @@
 
 import {
   addWorkspace,
+  applyRepoUpdate,
   cancelNote,
   chatTicket,
+  checkRepoUpdate,
   readAttachmentChunk,
   removeWorkspace,
   revealPath,
@@ -47,6 +49,17 @@ async function handleOperation(message, sender) {
       return revealPath(message.path, message.projectId);
     case "path.read_attachment":
       return readAttachmentChunk(message.path, message.projectId, message.offset ?? 0, message.length ?? 393216);
+    case "repo.check_update":
+      return checkRepoUpdate(Boolean(message.force));
+    case "repo.apply_update":
+      return applyRepoUpdate(message.downloadUrl, message.targetVersion ?? "");
+    case "repo.reload_extension":
+      setTimeout(() => {
+        try {
+          ext?.runtime?.reload?.();
+        } catch {}
+      }, 280);
+      return { reloading: true };
     case "projects.add":
       return addWorkspace(message.path, message.name, message.makeDefault);
     case "projects.remove":
