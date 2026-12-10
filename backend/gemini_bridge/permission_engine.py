@@ -372,7 +372,13 @@ class Permissions:
             raise
         with self.store.tx() as db:
             state, log = self.describe(result)
-            self.store.event(db, None, cid, scope.project, name, state, self._activity_summary(name, a, scope), log)
+            # 历史动态表只记录已返回的终态结果：查询类工具返回目标仍在 running/pending 时，
+            # 此次查询调用本身已结束（记为 succeeded），避免界面刷出大量永久卡在「执行中」的条目。
+            status = state if state in ("failed", "interrupted", "cancelled", "timed_out") else "succeeded"
+            summary = self._activity_summary(name, a, scope)
+            if state in ("running", "pending"):
+                summary = f"{summary} · {state}"
+            self.store.event(db, None, cid, scope.project, name, status, summary, log)
         return result
 
     @staticmethod

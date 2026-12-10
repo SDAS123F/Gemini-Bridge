@@ -247,6 +247,28 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.dashboard()["activeCalls"], [])
         self.assertEqual(len(store.dashboard("other")["activeCalls"]), 1)
 
+    async def test_direct_status_reads_do_not_leave_running_activity(self):
+        from mcp import types as mcp_types
+
+        @self.mcp.tool()
+        async def command_status(job_id: str) -> mcp_types.CallToolResult:
+            return mcp_types.CallToolResult(
+                content=[mcp_types.TextContent(type="text", text="running")],
+                structuredContent={"state": "running", "log_tail": "step 2/4"},
+            )
+
+        with patch.object(
+            self.engine.resolver,
+            "resolve",
+            return_value=self.engine.resolver.resolve(self.cid, "read_file", {"path": str(self.file)}),
+        ):
+            res = await self.engine.call(self.cid, "command_status", {"job_id": "job-1"})
+        self.assertEqual(res.structuredContent["state"], "running")
+        items = self.engine.store.activity(None)["items"]
+        self.assertEqual(items[0]["action"], "command_status")
+        self.assertEqual(items[0]["status"], "succeeded")
+        self.assertIn("running", items[0]["summary"])
+
 
 class WorktreeResolutionTests(unittest.TestCase):
     def test_batch_checks_each_repository_once_and_reloads_removed_worktree(self):
