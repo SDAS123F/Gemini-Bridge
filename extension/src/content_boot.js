@@ -106,6 +106,38 @@
       }
       return sendOp("path.reveal", { path, projectId });
     },
+    readAttachment: async (path, projectId = null) => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请点击路径旁的附带进输入框按钮。"), { code: "invalid_request" });
+      }
+      const chunks = [];
+      let offset = 0;
+      let meta = null;
+      for (let guard = 0; guard < 64; guard++) {
+        const part = await sendOp("path.read_attachment", { path, projectId, offset, length: 393216 });
+        meta = part;
+        const bin = atob(part.dataB64 || "");
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        chunks.push(arr);
+        if (part.eof || !part.nextOffset || part.nextOffset <= offset) break;
+        offset = part.nextOffset;
+      }
+      const total = chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Uint8Array(total);
+      let pos = 0;
+      for (const c of chunks) {
+        merged.set(c, pos);
+        pos += c.length;
+      }
+      return {
+        path: meta?.path || path,
+        fileName: meta?.fileName || "attachment",
+        mimeType: meta?.mimeType || "application/octet-stream",
+        totalSize: total,
+        bytes: merged,
+      };
+    },
     addWorkspace: (path, name = "", makeDefault = false) => sendOp("projects.add", { path, name, makeDefault }),
     removeWorkspace: (projectId) => sendOp("projects.remove", { projectId }),
     getDashboard: () => sendOp("dashboard.get"),

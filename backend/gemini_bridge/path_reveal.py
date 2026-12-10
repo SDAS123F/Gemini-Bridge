@@ -1,4 +1,5 @@
 """Validate a local path in the service and reveal it from the desktop native host."""
+import base64
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -6,6 +7,26 @@ import shutil
 import stat
 import subprocess
 import sys
+
+MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
+MAX_ATTACHMENT_CHUNK_BYTES = 393216
+ATTACHMENT_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 
 
 class RevealError(ValueError):
@@ -151,3 +172,43 @@ def show_target(data):
             folder = path.parent if kind == "file" else path
             subprocess.Popen([opener, str(folder) + "/."], start_new_session=True, **quiet)
     return dict(data, revealed=True)
+
+
+def read_attachment_chunk(data, *, offset=0, length=MAX_ATTACHMENT_CHUNK_BYTES):
+    """在已通过 path.reveal 权限校验的基础上，安全分片读取常见图片/文档附件供粘贴进聊天框。"""
+    if data.get("kind") != "file":
+        raise RevealError("invalid_path", "只支持把具体文件（而非文件夹）附带进聊天框。")
+    path = Path(data["path"])
+    ext = path.suffix.lower()
+    mime = ATTACHMENT_MIME.get(ext)
+    if not mime:
+        raise RevealError("invalid_path", f"暂不支持将 {ext or '未知类型'} 直接附带进输入框。")
+    if not isinstance(offset, int) or offset < 0:
+        raise RevealError("invalid_request", "无效的读取偏移量。")
+    if not isinstance(length, int) or length <= 0 or length > MAX_ATTACHMENT_CHUNK_BYTES:
+        raise RevealError("invalid_request", "单次读取分片大小超出限制。")
+    try:
+        st = path.lstat()
+        if path.resolve(strict=True) != path or not stat.S_ISREG(st.st_mode):
+            raise RevealError("invalid_path", "文件路径已变化，请重新定位。")
+    except FileNotFoundError as exc:
+        raise RevealError("not_found", "文件已不存在或被移走。") from exc
+    total_size = int(st.st_size)
+    if total_size > MAX_ATTACHMENT_BYTES:
+        raise RevealError("invalid_path", "文件超过 16 MiB 上限，请改用压缩版或云端直传。")
+    if offset > total_size:
+        raise RevealError("invalid_request", "读取位置超出文件大小。")
+    with path.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read(length)
+    next_offset = offset + len(chunk)
+    return {
+        "path": str(path),
+        "fileName": path.name,
+        "mimeType": mime,
+        "totalSize": total_size,
+        "offset": offset,
+        "nextOffset": next_offset,
+        "eof": next_offset >= total_size,
+        "dataB64": base64.b64encode(chunk).decode("ascii"),
+    }

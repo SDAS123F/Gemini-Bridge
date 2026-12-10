@@ -5,6 +5,7 @@ import {
   addWorkspace,
   cancelNote,
   chatTicket,
+  readAttachmentChunk,
   removeWorkspace,
   revealPath,
   decideApproval,
@@ -44,6 +45,8 @@ async function handleOperation(message, sender) {
       return getDashboard();
     case "path.reveal":
       return revealPath(message.path, message.projectId);
+    case "path.read_attachment":
+      return readAttachmentChunk(message.path, message.projectId, message.offset ?? 0, message.length ?? 393216);
     case "projects.add":
       return addWorkspace(message.path, message.name, message.makeDefault);
     case "projects.remove":

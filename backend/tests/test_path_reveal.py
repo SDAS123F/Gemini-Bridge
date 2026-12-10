@@ -187,3 +187,40 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             blocked_state = await self.frame("path.reveal", path=str(self.state))
             self.assertFalse(blocked_state["ok"])
             self.assertEqual(blocked_state["error"]["code"], "invalid_path")
+
+    async def test_path_read_attachment_chunks_and_safety_filters(self):
+        img = self.workspace / "idle.png"
+        payload = (b"\x89PNG\r\n\x1a\n" + b"ABCD" * 1200)
+        img.write_bytes(payload)
+        bad_exe = self.workspace / "tool.exe"
+        bad_exe.write_bytes(b"MZ")
+
+        c1 = await self.frame("path.read_attachment", path=img.name, offset=0, length=2000)
+        self.assertTrue(c1["ok"], c1)
+        self.assertEqual(c1["data"]["fileName"], "idle.png")
+        self.assertEqual(c1["data"]["mimeType"], "image/png")
+        self.assertFalse(c1["data"]["eof"])
+
+        import base64
+        buf = bytearray(base64.b64decode(c1["data"]["dataB64"]))
+        nxt = c1["data"]["nextOffset"]
+        while not c1["data"]["eof"]:
+            c1 = await self.frame("path.read_attachment", path=img.name, offset=nxt, length=2000)
+            self.assertTrue(c1["ok"], c1)
+            buf.extend(base64.b64decode(c1["data"]["dataB64"]))
+            nxt = c1["data"]["nextOffset"]
+        self.assertEqual(bytes(buf), payload)
+
+        disallowed = await self.frame("path.read_attachment", path=bad_exe.name)
+        self.assertFalse(disallowed["ok"])
+        self.assertEqual(disallowed["error"]["code"], "invalid_path")
+
+        outside_img = self.root / "outside.png"
+        outside_img.write_bytes(payload)
+        denied = await self.frame("path.read_attachment", path=str(outside_img))
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["error"]["code"], "outside_workspace")
+
+        self.admin.account_access = lambda: True
+        allowed = await self.frame("path.read_attachment", path=str(outside_img))
+        self.assertTrue(allowed["ok"], allowed)

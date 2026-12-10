@@ -139,6 +139,9 @@ export const listActivity = (cursor = null) => request("activity.list", { cursor
 
 export const revealPath = (path, projectId = null) => request("path.reveal", { path, projectId });
 
+export const readAttachmentChunk = (path, projectId = null, offset = 0, length = 393216) =>
+  request("path.read_attachment", { path, projectId, offset, length });
+
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 

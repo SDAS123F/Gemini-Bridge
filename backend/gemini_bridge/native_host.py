@@ -11,7 +11,7 @@ from .control_store import Problem, Store
 from .settings import read_json, state_dir
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
-from .path_reveal import RevealError, desktop_available, show_target
+from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
@@ -46,7 +46,8 @@ def dashboard(directory, store, instance, service):
         )
         capabilities = dict(data.get("capabilities", {}), workspaceAdd=bool(data.get("workspaceEndpoint")),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
-                            pathReveal=bool(data.get("revealSupported")) and desktop_available()) if store else {}
+                            pathReveal=bool(data.get("revealSupported")) and desktop_available(),
+                            pathAttach=bool(data.get("revealSupported"))) if store else {}
         plugins = data.get("plugins", []) if store else []
         for name, p in list(data["projects"].items())[:64]:
             projects.append(
@@ -90,6 +91,7 @@ def dispatch(request, directory=None):
         "projects.add": {"path"},
         "projects.remove": {"projectId"},
         "path.reveal": {"path"},
+        "path.read_attachment": {"path"},
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -105,6 +107,8 @@ def dispatch(request, directory=None):
         return error("unsupported", "Unknown native operation.")
     if op == "path.reveal" and "projectId" in request:
         fields[op].add("projectId")
+    if op == "path.read_attachment":
+        fields[op] |= set(request) & {"projectId", "offset", "length"}
     if op == "projects.add":
         fields[op] |= set(request) & {"name", "makeDefault"}
     if op == "notes.enqueue":
@@ -151,6 +155,17 @@ def dispatch(request, directory=None):
             target = native_workspace_request(catalog, {"op": op, "path": request["path"],
                                                         "projectId": request.get("projectId")})
             data = show_target(target)
+        elif op == "path.read_attachment":
+            catalog = store.catalog(instance)
+            if not catalog.get("revealSupported"):
+                return error("unavailable", "请更新并启动本机助手。")
+            target = native_workspace_request(catalog, {"op": "path.reveal", "path": request["path"],
+                                                        "projectId": request.get("projectId")})
+            data = read_attachment_chunk(
+                target,
+                offset=request.get("offset", 0),
+                length=request.get("length", MAX_ATTACHMENT_CHUNK_BYTES),
+            )
         elif op == "projects.add":
             data = native_add(store.catalog(instance), request)
         elif op == "projects.remove":

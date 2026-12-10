@@ -3186,13 +3186,16 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     const m = new MockElement("model-response");
     m.textContent = txt;
     doc.body.children[0].append(m);
+    return m;
   };
   addUserTurn("帮我先看下项目");
   addModelTurn("已查看本地目录。");
   addUserTurn("继续修改一下按钮颜色");
   addModelTurn("已修改。");
   addUserTurn("然后再查一下配置");
-  addModelTurn("抱歉，我无法直接访问您电脑上的本地文件，请将文件上传给我。");
+  const lastModelMsg = addModelTurn("抱歉，我无法直接访问您电脑上的本地文件，请将文件上传给我。");
+  const imgCode = new MockElement("code", {}, "D:\\桌宠\\assets\\idle.png");
+  lastModelMsg.append(imgCode);
 
   globalThis.document = doc;
   globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/long-work-1" };
@@ -3212,7 +3215,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       getDashboard: async () => ({
         service: { state: "ready", version: "0.1.6", port: 47645 },
         enforcement: "active",
-        capabilities: { command: true, workspaceAdd: true, pathReveal: true },
+        capabilities: { command: true, workspaceAdd: true, pathReveal: true, pathAttach: true },
         connections: [{ id: "conn_1", label: "Gemini Web" }],
         projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
         plugins: [],
@@ -3222,6 +3225,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
         lastToolCall: null,
         ownerNotes: [],
       }),
+      revealPath: async (p) => ({ path: p, kind: "file", revealed: true }),
+      readAttachment: async () => ({ fileName: "idle.png", mimeType: "image/png", bytes: new Uint8Array([137, 80, 78, 71]), totalSize: 4 }),
       listApprovals: async () => ({ items: [] }),
       listActivity: async () => ({ items: [], nextCursor: null }),
     },
@@ -3261,6 +3266,16 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
     assert.ok(topShadow?.querySelector('[data-action="ctx-mem-save"]'), "上下文抽屉应包含「存入项目记忆库」按钮");
     assert.ok(topShadow?.querySelector('[data-action="ctx-mem-recall"]'), "上下文抽屉应包含「拉取项目记忆」按钮");
+
+    // 15E. 验证同前缀不同后缀连接名（如 Gemini Bridge PC）不会被误判缺失而重复叠插
+    editor.value = "\ufeffGemini Bridge PC\ufeff 就在这个位置啊";
+    assert.equal(hasConnectorMentionInEditor(editor, "Gemini Bridge"), true, "同前缀自定义连接名应视为已挂载，禁止双芯片叠加");
+
+    // 15F. 验证可附带本地图片路径旁边会同步挂载 [📎] 一键附带进输入框按钮
+    ov.rescanPaths();
+    const attachBtns = doc.querySelectorAll('[data-gb-path-attach="1"]');
+    assert.equal(attachBtns.length, 1, "图片路径旁应渲染出 [📎] 直接附带进输入框按钮");
+    assert.equal(attachBtns[0].getAttribute("data-gb-path"), "D:\\桌宠\\assets\\idle.png");
   } finally {
     ov.destroy();
     globalThis.localStorage = origLocalStorage;

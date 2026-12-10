@@ -137,6 +137,9 @@ const ICON_PATHS = {
   folder: [
     ["path", { d: "M3.5 7.5a2 2 0 0 1 2-2h4.2l1.8 2H18.5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9Z" }],
   ],
+  paperclip: [
+    ["path", { d: "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" }],
+  ],
   message: [
     ["path", { d: "M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12Z" }],
   ],
@@ -3916,16 +3919,28 @@ export function hasConnectorMentionInEditor(editor, name) {
   // Gemini 官方提及芯片文本以 \ufeff<Name>\ufeff 形式存在于富文本编辑器中
   const lower = raw.toLowerCase();
   if (lower.includes(`\ufeff${norm}\ufeff`)) return true;
+  // 若用户选用了同前缀连接（如 "Gemini Bridge PC"），或输入框里已带有同类/任意 @ 芯片标记，均视为已挂载以杜绝双重叠插
+  const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`\\ufeff${escaped}(?:\\s+[^\\ufeff]+)?\\ufeff`, "i").test(raw)) return true;
   const chipNodes = editor.querySelectorAll?.(
     '[contenteditable="false"], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
   );
   if (chipNodes) {
     for (const chip of chipNodes) {
       const chipText = normalizeConnectorName(chip.textContent || chip.getAttribute?.("data-extension-name") || "").toLowerCase();
-      if (chipText === norm) return true;
+      if (chipText === norm || (norm && chipText.startsWith(norm + " "))) return true;
     }
   }
   return false;
+}
+
+function hasAnyMentionChipInEditor(editor, targetName = "") {
+  if (!editor) return false;
+  if (targetName && hasConnectorMentionInEditor(editor, targetName)) return true;
+  const raw = getEditorPlainText(editor);
+  if (/\ufeff[^\ufeff]{1,80}\ufeff/.test(raw)) return true;
+  const chips = editor.querySelectorAll?.('[data-mention], [data-extension-name], [contenteditable="false"]');
+  return Boolean(chips && chips.length > 0);
 }
 
 function getEditorPlainText(editor) {
@@ -6219,7 +6234,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const editor = findComposerEditor(document, pillEl);
     if (!editor) return false;
     const targetName = effectiveConnectorName();
-    if (hasConnectorMentionInEditor(editor, targetName)) return false;
+    if (hasAnyMentionChipInEditor(editor, targetName)) return false;
     // 仅在输入框为空时静默预插，避免抢占用户正在输入的光标或文本
     if (getEditorPlainText(editor).trim().length > 0) return false;
 
@@ -10600,6 +10615,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Boolean(dash?.capabilities?.pathReveal) && typeof transport.revealPath === "function";
   }
 
+  function canAttachPath() {
+    const dash = state.dashboard;
+    return Boolean(dash?.capabilities?.pathAttach) && typeof transport.readAttachment === "function";
+  }
+
+  const ATTACHABLE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|pdf|txt|md|csv|json|docx|xlsx|pptx)$/i;
+  function isAttachableLocalPath(targetPath) {
+    return ATTACHABLE_EXT_RE.test(String(targetPath || "").trim());
+  }
+
   function clearPathRevealToast() {
     clearTimeout(pathRevealToastTimer);
     pathRevealToastTimer = null;
@@ -10634,15 +10659,131 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function clearRevealablePathButtons() {
     clearPathRevealToast();
-    for (const btn of document.querySelectorAll('[data-gb-path-reveal="1"]')) {
+    for (const btn of document.querySelectorAll('[data-gb-path-reveal="1"], [data-gb-path-attach="1"]')) {
       btn.remove();
     }
   }
 
-  function setRevealButtonVisual(btn, visual) {
+  function setPathBtnVisual(btn, visual, idleIcon = "folder") {
     btn.setAttribute("data-state", visual);
-    const iconName = visual === "ok" ? "check" : visual === "error" ? "alert" : "folder";
+    const iconName = visual === "ok" ? "check" : visual === "error" ? "alert" : idleIcon;
     btn.replaceChildren(svgIcon(iconName, 12));
+  }
+
+  function setRevealButtonVisual(btn, visual) {
+    setPathBtnVisual(btn, visual, "folder");
+  }
+
+  async function attachLocalFileToComposer(fileData) {
+    const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+    const editor = findComposerEditor(document, pillEl);
+    if (!editor) {
+      throw new Error("未找到 Gemini 输入框，请先切到对话页面后再试。");
+    }
+    const FileCtor = globalThis.File;
+    const DTCtor = globalThis.DataTransfer;
+    if (typeof FileCtor !== "function" || typeof DTCtor !== "function") {
+      throw new Error("当前浏览器环境不支持本地附件模拟粘贴。");
+    }
+    const file = new FileCtor([fileData.bytes], fileData.fileName || "attachment.png", {
+      type: fileData.mimeType || "application/octet-stream",
+    });
+    const dt = new DTCtor();
+    dt.items.add(file);
+
+    editor.focus?.();
+    let handled = false;
+    if (typeof globalThis.ClipboardEvent === "function") {
+      try {
+        const pasteEv = new globalThis.ClipboardEvent("paste", {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        });
+        if (!pasteEv.clipboardData && dt) {
+          try {
+            Object.defineProperty(pasteEv, "clipboardData", { value: dt });
+          } catch {}
+        }
+        handled = editor.dispatchEvent(pasteEv) === false;
+      } catch {
+        handled = false;
+      }
+    }
+    if (!handled && typeof globalThis.DragEvent === "function") {
+      try {
+        const dropTarget = pillEl || editor;
+        const dropEv = new globalThis.DragEvent("drop", {
+          dataTransfer: dt,
+          bubbles: true,
+          cancelable: true,
+        });
+        handled = dropTarget.dispatchEvent(dropEv) === false;
+      } catch {
+        handled = false;
+      }
+    }
+    if (!handled) {
+      const fileInput =
+        pillEl?.querySelector?.('input[type="file"]') ||
+        pillEl?.parentElement?.querySelector?.('input[type="file"]') ||
+        document.querySelector('input[type="file"]');
+      if (fileInput) {
+        try {
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+          handled = true;
+        } catch {}
+      }
+    }
+    return { handled, fileName: file.name };
+  }
+
+  function createPathAttachButton(targetPath) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "gb-path-reveal-btn";
+    btn.setAttribute("data-gb-path-attach", "1");
+    btn.setAttribute("data-gb-path", targetPath);
+    btn.setAttribute("data-state", "idle");
+    btn.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${targetPath}`);
+    btn.setAttribute("aria-label", `附带进输入框 ${targetPath}`);
+    btn.append(svgIcon("paperclip", 12));
+
+    let resetTimer = null;
+    btn.addEventListener("click", async (event) => {
+      if (transport.mode === "extension" && event && event.isTrusted !== true) {
+        return;
+      }
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      if (btn.getAttribute("data-state") === "busy") return;
+      if (!canAttachPath()) return;
+      clearTimeout(resetTimer);
+      btn.setAttribute("data-state", "busy");
+      const currentPath = btn.getAttribute("data-gb-path") || targetPath;
+      try {
+        const fileData = await transport.readAttachment(currentPath, state.selectedProjectId || null);
+        await attachLocalFileToComposer(fileData);
+        setPathBtnVisual(btn, "ok", "paperclip");
+        btn.setAttribute("title", `已附带进输入框：${fileData.fileName}`);
+        showPathRevealToast(btn, `已将「${fileData.fileName}」附带进输入框，检查后发送即可`, "info");
+        resetTimer = setTimeout(() => {
+          setPathBtnVisual(btn, "idle", "paperclip");
+          btn.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${currentPath}`);
+        }, 1800);
+      } catch (err) {
+        const msg = err?.message || "无法将该文件附带进输入框。";
+        setPathBtnVisual(btn, "error", "paperclip");
+        btn.setAttribute("title", msg);
+        showPathRevealToast(btn, msg, "error");
+        resetTimer = setTimeout(() => {
+          setPathBtnVisual(btn, "idle", "paperclip");
+          btn.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${currentPath}`);
+        }, 2800);
+      }
+    });
+    return btn;
   }
 
   function createPathRevealButton(targetPath) {
@@ -10694,23 +10835,37 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const revealScanCache = new WeakMap();
 
   function scanRevealablePaths() {
-    if (!canRevealPath()) {
+    const allowReveal = canRevealPath();
+    const allowAttach = canAttachPath();
+    if (!allowReveal && !allowAttach) {
       clearRevealablePathButtons();
       return;
     }
     const projects = state.dashboard?.projects ?? [];
     const hasWorkspace = projects.length > 0;
-    const projectsKey = projects.map((p) => `${p?.id || ""}:${p?.path || ""}`).join("|");
+    const projectsKey = `${projects.map((p) => `${p?.id || ""}:${p?.path || ""}`).join("|")}|R:${allowReveal ? 1 : 0}|A:${allowAttach ? 1 : 0}`;
     const blockParentDirs = new Map();
     const codes = document.querySelectorAll("code");
     for (const codeEl of codes) {
       if (!codeEl || !codeEl.parentElement) continue;
       if (topHost.contains(codeEl) || bottomHost.contains(codeEl)) continue;
-      const existingNext = codeEl.nextSibling;
-      const hasBtn =
-        existingNext &&
-        existingNext.nodeType === 1 &&
-        existingNext.getAttribute?.("data-gb-path-reveal") === "1";
+      let cursorSib = codeEl.nextSibling;
+      let existingReveal = null;
+      let existingAttach = null;
+      while (cursorSib && cursorSib.nodeType === 1) {
+        if (cursorSib.getAttribute?.("data-gb-path-reveal") === "1" && !existingReveal) {
+          existingReveal = cursorSib;
+          cursorSib = cursorSib.nextSibling;
+          continue;
+        }
+        if (cursorSib.getAttribute?.("data-gb-path-attach") === "1" && !existingAttach) {
+          existingAttach = cursorSib;
+          cursorSib = cursorSib.nextSibling;
+          continue;
+        }
+        break;
+      }
+      const hasBtn = Boolean(existingReveal || existingAttach);
       const rawText = codeEl.textContent || "";
 
       const cached = revealScanCache.get(codeEl);
@@ -10740,7 +10895,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         : extractRevealableLocalPath(rawText, { projects, hasWorkspace, parentDir });
 
       if (!resolvedPath) {
-        if (hasBtn) existingNext.remove();
+        existingReveal?.remove?.();
+        existingAttach?.remove?.();
         revealScanCache.set(codeEl, {
           projectsKey,
           rawText,
@@ -10756,25 +10912,42 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (blockEl && nextDir) {
         blockParentDirs.set(blockEl, nextDir);
       }
-      if (hasBtn) {
-        if (existingNext.getAttribute("data-gb-path") !== resolvedPath) {
-          existingNext.setAttribute("data-gb-path", resolvedPath);
-          existingNext.setAttribute("title", `在文件管理器中显示：${resolvedPath}`);
-          existingNext.setAttribute("aria-label", `在文件管理器中显示 ${resolvedPath}`);
+      const wantReveal = allowReveal;
+      const wantAttach = allowAttach && isAttachableLocalPath(resolvedPath);
+
+      if (wantReveal) {
+        if (existingReveal) {
+          if (existingReveal.getAttribute("data-gb-path") !== resolvedPath) {
+            existingReveal.setAttribute("data-gb-path", resolvedPath);
+            existingReveal.setAttribute("title", `在文件管理器中显示：${resolvedPath}`);
+            existingReveal.setAttribute("aria-label", `在文件管理器中显示 ${resolvedPath}`);
+          }
+        } else {
+          existingReveal = createPathRevealButton(resolvedPath);
+          codeEl.parentElement.insertBefore(existingReveal, codeEl.nextSibling);
         }
-        revealScanCache.set(codeEl, {
-          projectsKey,
-          rawText,
-          insideExcluded: false,
-          blockEl,
-          parentDir,
-          nextDir,
-          hasBtn: true,
-        });
-        continue;
+      } else {
+        existingReveal?.remove?.();
+        existingReveal = null;
       }
-      const btn = createPathRevealButton(resolvedPath);
-      codeEl.parentElement.insertBefore(btn, codeEl.nextSibling);
+
+      if (wantAttach) {
+        if (existingAttach) {
+          if (existingAttach.getAttribute("data-gb-path") !== resolvedPath) {
+            existingAttach.setAttribute("data-gb-path", resolvedPath);
+            existingAttach.setAttribute("title", `直接附带进 Gemini 输入框（Nano Banana 生图/读文档免手动拖拽）：${resolvedPath}`);
+            existingAttach.setAttribute("aria-label", `附带进输入框 ${resolvedPath}`);
+          }
+        } else {
+          existingAttach = createPathAttachButton(resolvedPath);
+          const anchorAfter = existingReveal || codeEl;
+          codeEl.parentElement.insertBefore(existingAttach, anchorAfter.nextSibling);
+        }
+      } else {
+        existingAttach?.remove?.();
+        existingAttach = null;
+      }
+
       revealScanCache.set(codeEl, {
         projectsKey,
         rawText,
@@ -10782,7 +10955,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         blockEl,
         parentDir,
         nextDir,
-        hasBtn: true,
+        hasBtn: Boolean(existingReveal || existingAttach),
       });
     }
   }

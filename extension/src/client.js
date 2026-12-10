@@ -70,6 +70,37 @@ export async function revealPath(path, projectId = null) {
   return realApi.revealPath(path, projectId);
 }
 
+export async function readAttachment(path, projectId = null) {
+  if (!IS_EXTENSION) throw Object.assign(new Error("预览模式不支持读取本机文件。"), { code: "unavailable" });
+  const chunks = [];
+  let offset = 0;
+  let meta = null;
+  for (let guard = 0; guard < 64; guard++) {
+    const part = await realApi.readAttachmentChunk(path, projectId, offset, 393216);
+    meta = part;
+    const bin = atob(part.dataB64 || "");
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    chunks.push(arr);
+    if (part.eof || !part.nextOffset || part.nextOffset <= offset) break;
+    offset = part.nextOffset;
+  }
+  const total = chunks.reduce((acc, c) => acc + c.length, 0);
+  const merged = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.length;
+  }
+  return {
+    path: meta?.path || path,
+    fileName: meta?.fileName || "attachment",
+    mimeType: meta?.mimeType || "application/octet-stream",
+    totalSize: total,
+    bytes: merged,
+  };
+}
+
 export async function addWorkspace(path, name = "", makeDefault = false) {
   if (!IS_LIVE) return (await ensureMock()).addWorkspace(path, name, makeDefault);
   return realApi.addWorkspace(path, name, makeDefault);
