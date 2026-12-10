@@ -3231,22 +3231,36 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
 
   try {
     await new Promise((r) => setTimeout(r, 40));
-    // 15A. 聚焦空输入框时，满足长对话/失忆条件 -> 自动静默挂载 @Gemini Bridge 芯片
+    // 15A. 非真实用户触发（isTrusted !== true）绝不执行，确保零后台误触与零风控
     for (const fn of [...(doc._listeners.get("focusin") ?? [])]) {
-      fn({ target: editor });
+      fn({ target: editor, isTrusted: false });
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(scene.picked, [], "伪造或非用户聚焦事件绝不能触发自动续 @");
+
+    // 15B. 真人点击（isTrusted: true）聚焦空输入框时，满足长对话/失忆条件 -> 自动挂回 @ 连接器芯片
+    for (const fn of [...(doc._listeners.get("focusin") ?? [])]) {
+      fn({ target: editor, isTrusted: true });
     }
     await new Promise((r) => setTimeout(r, 320));
-    assert.deepEqual(scene.picked, ["Gemini Bridge"], "长对话空框聚焦时应自动续挂一次 @ 连接器芯片");
+    assert.deepEqual(scene.picked, ["Gemini Bridge"], "真人点击空框聚焦时应自动续挂一次 @ 连接器芯片");
     assert.ok(String(editor.value).includes("Gemini Bridge"), "自动续挂后输入框应包含 @ 连接器芯片");
 
-    // 15B. 模拟用户手动删掉芯片且已在输入文字 -> 同轮不反复塞回、绝不覆盖用户输入
+    // 15C. 模拟用户手动删掉芯片且已在输入文字 -> 同轮不反复塞回、绝不覆盖用户输入
     editor.value = "我自己的半句输入";
     for (const fn of [...(doc._listeners.get("focusin") ?? [])]) {
-      fn({ target: editor });
+      fn({ target: editor, isTrusted: true });
     }
     await new Promise((r) => setTimeout(r, 120));
     assert.deepEqual(scene.picked, ["Gemini Bridge"], "输入框有用户文字或同轮已提示后不应再次自动插入");
     assert.equal(editor.value, "我自己的半句输入");
+
+    // 15D. 验证上下文抽屉中的内置记忆库快捷按钮可正常渲染与点击填充
+    ov.openDrawer("context");
+    await new Promise((r) => setTimeout(r, 25));
+    const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
+    assert.ok(topShadow?.querySelector('[data-action="ctx-mem-save"]'), "上下文抽屉应包含「存入项目记忆库」按钮");
+    assert.ok(topShadow?.querySelector('[data-action="ctx-mem-recall"]'), "上下文抽屉应包含「拉取项目记忆」按钮");
   } finally {
     ov.destroy();
     globalThis.localStorage = origLocalStorage;

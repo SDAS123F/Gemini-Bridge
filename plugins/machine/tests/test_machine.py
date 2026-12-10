@@ -15,6 +15,7 @@ from gemini_bridge.command_runtime import CommandJobs
 from gemini_bridge.service import build_app, server_instructions
 from gemini_bridge_machine.checkpoint_engine import list_checkpoints, load_checkpoint, save_checkpoint
 from gemini_bridge_machine.clipboard_engine import read_clipboard
+from gemini_bridge_machine.memory_engine import manage_memories, recall_memories, save_memory
 from gemini_bridge_machine.codex_engine import (
     extract_session_id,
     format_codex_result,
@@ -442,6 +443,9 @@ class MachinePluginTests(unittest.TestCase):
                         "machine_save_checkpoint",
                         "machine_list_checkpoints",
                         "machine_load_checkpoint",
+                        "machine_memory_save",
+                        "machine_memory_recall",
+                        "machine_memory_manage",
                     }.issubset(tools_off)
                 )
 
@@ -490,6 +494,78 @@ class MachinePluginTests(unittest.TestCase):
                 os.environ.pop("GEMINI_BRIDGE_CHECKPOINT_DIR", None)
             else:
                 os.environ["GEMINI_BRIDGE_CHECKPOINT_DIR"] = old_dir
+
+    def test_memory_vault_save_recall_manage_and_chinese_search(self) -> None:
+        old_dir = os.environ.get("GEMINI_BRIDGE_MEMORY_DIR")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["GEMINI_BRIDGE_MEMORY_DIR"] = tmp
+                ref_img = Path(tmp) / "dance_atlas_6x5.png"
+                ref_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+                proj = r"D:\Projects\PetApp"
+
+                pin_res = save_memory(
+                    title="古风舞画风与帧数铁律",
+                    content="严格保持 512x512 透明底，30 帧无缝循环。",
+                    kind="pin",
+                    project_scope=proj,
+                    tags="画风,帧数",
+                )
+                self.assertTrue(pin_res["ok"])
+                self.assertFalse(pin_res["updated"])
+
+                # 同标题同作用域再次保存 -> 自动 upsert 覆盖而不新增冗余条
+                pin_upd = save_memory(
+                    title="古风舞画风与帧数铁律",
+                    content="严格保持 512x512 透明底，45 帧补齐后无缝循环。",
+                    kind="pin",
+                    project_scope=proj.lower(),
+                )
+                self.assertTrue(pin_upd["updated"])
+                self.assertEqual(pin_upd["memory"]["id"], pin_res["memory"]["id"])
+
+                asset_res = save_memory(
+                    title="无损参考图锚点",
+                    content="补帧前必须先查看此 6x5 图集参考。",
+                    kind="asset",
+                    project_scope=proj,
+                    refs=[str(ref_img)],
+                    tags="参考图",
+                )
+                pitfall_res = save_memory(
+                    title="RIFE 透明边缘残影",
+                    content="需做平滑 smoothstep alpha 去重影处理。",
+                    kind="pitfall",
+                    project_scope=proj,
+                    tags="补帧,去重影",
+                )
+                save_memory(
+                    title="其他无关项目笔记",
+                    content="毫不相关的内容",
+                    kind="fact",
+                    project_scope=r"D:\Other\App",
+                )
+
+                # 不传 query 也自动置顶召回本项目 pin + asset，且精准返回存在的可看参考图
+                recalled = recall_memories(project_scope=proj, query="去重影")
+                ids = [m["id"] for m in recalled["memories"]]
+                self.assertIn(pin_res["memory"]["id"], ids)
+                self.assertIn(asset_res["memory"]["id"], ids)
+                self.assertIn(pitfall_res["memory"]["id"], ids)
+                self.assertEqual(recalled["image_refs"], [str(ref_img)])
+                self.assertNotIn("其他无关项目笔记", json.dumps(recalled, ensure_ascii=False))
+
+                listed = manage_memories(action="list", project_scope=proj)
+                self.assertEqual(listed["count"], 3)
+
+                deleted = manage_memories(action="delete", memory_id=pitfall_res["memory"]["id"])
+                self.assertEqual(deleted["deleted"], 1)
+                self.assertEqual(manage_memories(action="list", project_scope=proj)["count"], 2)
+        finally:
+            if old_dir is None:
+                os.environ.pop("GEMINI_BRIDGE_MEMORY_DIR", None)
+            else:
+                os.environ["GEMINI_BRIDGE_MEMORY_DIR"] = old_dir
 
     def test_smart_image_loader_optimizes_large_png_and_protects_state(self) -> None:
         from PIL import Image as PilImage

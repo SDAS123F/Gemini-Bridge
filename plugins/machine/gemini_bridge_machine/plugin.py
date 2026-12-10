@@ -15,6 +15,7 @@ from .checkpoint_engine import list_checkpoints, load_checkpoint, save_checkpoin
 from .clipboard_engine import read_clipboard
 from .doc_engine import parse_machine_doc
 from .image_engine import DEFAULT_MAX_DIMENSION, load_machine_image
+from .memory_engine import manage_memories, recall_memories, save_memory
 from .search_engine import (
     analyze_disk_usage,
     find_rg_binary,
@@ -49,6 +50,9 @@ TOOLS = {
     "machine_save_checkpoint",
     "machine_list_checkpoints",
     "machine_load_checkpoint",
+    "machine_memory_save",
+    "machine_memory_recall",
+    "machine_memory_manage",
 }
 
 
@@ -147,6 +151,13 @@ class MachineSearchPlugin:
                 detail = "列出已保存的上下文检查点"
             elif action == "machine_load_checkpoint":
                 detail = f"恢复上下文检查点：{_short(args.get('checkpoint_id', 'latest'), 60)}"
+            elif action == "machine_memory_save":
+                detail = f"写入本地记忆库 [{args.get('kind', 'pin')}]：{_short(args.get('title', ''), 80)}"
+            elif action == "machine_memory_recall":
+                q = args.get("query") or args.get("project_scope")
+                detail = "检索本地记忆库" + (f"：{_short(q, 70)}" if q else "")
+            elif action == "machine_memory_manage":
+                detail = f"管理本地记忆库（{args.get('action', 'list')}）"
             else:
                 detail = action
             # targets 置空避免 preview() 对整盘目录执行全树哈希（tree_stamp）导致卡顿
@@ -446,6 +457,67 @@ class MachineSearchPlugin:
         ) -> dict:
             """Load the latest or a specific saved context checkpoint to resume work seamlessly in a fresh chat (读取最新或指定编号的本地无损检查点，在全新对话中秒速接续之前的进度)."""
             return await asyncio.to_thread(load_checkpoint, checkpoint_id=checkpoint_id)
+
+        @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+        async def machine_memory_save(
+            title: Annotated[str, Field(min_length=1, max_length=120)],
+            content: Annotated[str, Field(min_length=1, max_length=12000)],
+            kind: Literal["pin", "asset", "pitfall", "fact"] = "pin",
+            project_scope: str = "global",
+            refs: Annotated[list[str], Field(max_length=20)] = (),
+            tags: str = "",
+            memory_id: str = "",
+            project: str | None = None,
+        ) -> dict:
+            """Persist a long-term project rule (`pin`), lossless reference image/file anchor (`asset`), bug pitfall (`pitfall`), or milestone fact (`fact`) into the local SQLite FTS5 Memory Vault so rules and visual references NEVER get lost after Google web context compaction or across chats (将核心画风比例规则、参考图绝对路径、避坑经验与阶段成果写入内置本地记忆库，上下文压缩或新开对话永不失忆)."""
+            return await asyncio.to_thread(
+                save_memory,
+                title=title,
+                content=content,
+                kind=kind,
+                project_scope=project_scope,
+                refs=refs,
+                tags=tags,
+                memory_id=memory_id,
+            )
+
+        @mcp.tool(annotations=read_only)
+        async def machine_memory_recall(
+            query: str = "",
+            project_scope: str = "",
+            kind: str = "",
+            limit: Annotated[int, Field(ge=1, le=40)] = 15,
+            include_pins: bool = True,
+            project: str | None = None,
+        ) -> dict:
+            """Recall pinned project rules (`pin`), reference asset paths (`asset`), and FTS5-matched pitfalls/facts from the built-in local Memory Vault. Call this IMMEDIATELY whenever resuming a project, after web context compaction/summarization, or when prior reference images/constraints feel missing (从本地记忆库召回当前项目的置顶规范、参考图路径与避坑记忆；遇到长对话折叠/参考图过期/刚接手项目时优先调用，若返回了 `image_refs` 请紧接着用 `machine_read_image` 复看无损图)."""
+            return await asyncio.to_thread(
+                recall_memories,
+                query=query,
+                project_scope=project_scope,
+                kind=kind,
+                limit=limit,
+                include_pins=include_pins,
+            )
+
+        @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+        async def machine_memory_manage(
+            action: Literal["list", "delete", "clear_project"] = "list",
+            memory_id: str = "",
+            project_scope: str = "",
+            kind: str = "",
+            limit: Annotated[int, Field(ge=1, le=100)] = 30,
+            project: str | None = None,
+        ) -> dict:
+            """List, delete an outdated entry (`delete`), or clear a project scope (`clear_project`) in the local Memory Vault (查看、删除过期或清理指定项目的本地记忆条目)."""
+            return await asyncio.to_thread(
+                manage_memories,
+                action=action,
+                memory_id=memory_id,
+                project_scope=project_scope,
+                kind=kind,
+                limit=limit,
+            )
 
         @mcp.tool(annotations=read_only)
         async def machine_parse_doc(

@@ -5613,6 +5613,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     {
       cat: "tips",
+      title: "🧠 写入内置记忆库（规则 / 参考图永不失忆）",
+      desc: "把画风比例规范、无损参考图路径、已踩坑点永久存进本地 SQLite 记忆库，网页压缩也不丢失。",
+      prompt: "请提炼当前项目的核心画风/技术铁律（kind=pin）、参考图/关键文件绝对路径（kind=asset，填入 refs）和已避坑点（kind=pitfall），调用 machine_memory_save 永久存入本地记忆库",
+    },
+    {
+      cat: "tips",
+      title: "🔍 从本地记忆库拉回规范与参考图",
+      desc: "感觉 Gemini 失忆、参考图引用过期或新开对话时，一键召回置顶约束并复看参考图。",
+      prompt: "请调用 machine_memory_recall 检索本项目在本地记忆库中的置顶约束、参考图路径与避坑记录；如有存在的图片路径请顺手用 machine_read_image 查看确认",
+    },
+    {
+      cat: "tips",
       title: "🛡️ 权限模式与防踩坑建议",
       desc: "写代码开「完全放开」最爽；大范围删文件切「审批模式」更安心；网页端保持关闭自动跳过确认更稳妥。",
       prompt: "",
@@ -8638,10 +8650,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 svgIcon("plug", 13),
               ]),
               el("div", { class: "gb-switch-info" }, [
-                el("div", { class: "gb-switch-title", text: "长对话防忘词自动续 @" }),
+                el("div", { class: "gb-switch-title", text: "点击空框自动续挂 @（防长对话忘词）" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "长聊多轮或疑似忘记本地权限时，为空框自动补挂 @ 连接器",
+                  text: "仅在你本人点击空输入框且多轮未带 @ 或疑似失忆时，才顺手补挂连接器（绝不后台静默点按）",
                 }),
               ]),
             ]),
@@ -8995,9 +9007,34 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         await triggerActivateConnector();
       });
 
+      const memSaveBtn = el(
+        "button",
+        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-mem-save" },
+        [el("span", { text: "存入项目记忆库" })]
+      );
+      memSaveBtn.addEventListener("click", () => {
+        fillComposerWithBridgePrompt(
+          "请提炼当前项目的核心规则（kind=pin）、参考图/关键文件路径（kind=asset，填入 refs）及已踩坑点（kind=pitfall），调用 machine_memory_save 永久存入本地记忆库。",
+          "已填入「存入项目记忆库」指令，按回车发送即可保存"
+        );
+      });
+
+      const memRecallBtn = el(
+        "button",
+        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-mem-recall" },
+        [el("span", { text: "拉取项目记忆" })]
+      );
+      memRecallBtn.addEventListener("click", () => {
+        fillComposerWithBridgePrompt(
+          "请调用 machine_memory_recall 检索本项目全部置顶规则、参考图与避坑记忆；如有返回图片路径请顺手用 machine_read_image 重看确认。",
+          "已填入「拉取项目记忆」指令，按回车发送即可恢复"
+        );
+      });
+
       const actions = el("div", { class: "gb-ctx-actions" }, [
         compactBtn,
         el("div", { class: "gb-ctx-btn-row" }, [resumeBtn, listBtn, reawakeBtn]),
+        el("div", { class: "gb-ctx-btn-row" }, [memSaveBtn, memRecallBtn]),
         el("p", {
           class: "gb-ctx-tip",
           text: "用法：旧对话点「一键压缩」落盘到本机 ~/.gemini/bridge_checkpoints 后，点左上角新开空白对话，再点「新对话续接」即可清空窗口无损续聊。",
@@ -10897,9 +10934,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
       }
       scanRevealablePaths();
-      if (silent) {
-        maybeAutoRementionInLongChat({ trigger: "idle" });
-      }
     }
   }
 
@@ -10986,6 +11020,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   };
   const onFocusIn = (event) => {
     if (destroyed) return;
+    // 严格仅响应真实用户交互聚焦，绝不响应页面脚本伪造事件，也绝不在后台静默触发 DOM 操作
+    if (transport.mode === "extension" && event?.isTrusted !== true) return;
     const target = event?.target;
     if (!target || topHost.contains(target) || bottomHost.contains(target)) return;
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
