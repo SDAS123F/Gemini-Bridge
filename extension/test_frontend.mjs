@@ -3320,4 +3320,204 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention)");
+// ============================================================
+// 16. 授权提示音：本机审批卡 / 网页端确认卡触发、自动跳过静默、开关与试听、跨标签去重
+// ============================================================
+{
+  const savedLoc = globalThis.location;
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const origLocalStorage = globalThis.localStorage;
+  const origSessionStorage = globalThis.sessionStorage;
+  const origAudioContext = globalThis.AudioContext;
+
+  const storeMap = new Map();
+  const makeStorageObj = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+  globalThis.localStorage = makeStorageObj(storeMap);
+  globalThis.sessionStorage = makeStorageObj(new Map());
+
+  const playedEvents = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = "running";
+      this.currentTime = 1.0;
+      this.destination = {};
+      this.closed = false;
+    }
+    createOscillator() {
+      const rec = { type: "sine", freq: 0, started: false, stopped: false };
+      return {
+        set type(v) {
+          rec.type = v;
+        },
+        get type() {
+          return rec.type;
+        },
+        frequency: {
+          setValueAtTime: (f) => {
+            rec.freq = f;
+          },
+        },
+        connect() {},
+        start: () => {
+          rec.started = true;
+          playedEvents.push(rec);
+        },
+        stop: () => {
+          rec.stopped = true;
+        },
+      };
+    }
+    createGain() {
+      return {
+        gain: {
+          setValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect() {},
+      };
+    }
+    resume() {
+      this.state = "running";
+      return Promise.resolve();
+    }
+    close() {
+      this.closed = true;
+      this.state = "closed";
+    }
+  }
+  globalThis.AudioContext = MockAudioContext;
+
+  const scene = makeGeminiMentionScene(["Gemini Bridge"], "");
+  const doc = scene.doc;
+  globalThis.document = doc;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/sound-test-1" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let mockApprovals = [];
+  let savedSoundPref = true;
+  const ov = mountGeminiBridgeOverlay({
+    transport: {
+      mode: "extension",
+      browserKind: "chromium",
+      defaultConnectorName: "Gemini Bridge",
+      getApprovalSound: async () => savedSoundPref,
+      setApprovalSound: async (v) => {
+        savedSoundPref = Boolean(v);
+      },
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645 },
+        enforcement: "active",
+        capabilities: { command: true, workspaceAdd: true, pathReveal: true },
+        connections: [{ id: "conn_1", label: "Gemini Web" }],
+        projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+        plugins: [],
+        policies: [
+          {
+            projectId: "demo",
+            connectionId: "conn_1",
+            revision: 1,
+            policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+          },
+        ],
+        pendingCount: mockApprovals.filter((a) => a.status === "pending").length,
+        activeCalls: [],
+        lastToolCall: null,
+        ownerNotes: [],
+      }),
+      listApprovals: async () => ({ items: mockApprovals }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+    },
+    theme: "light",
+    shadowMode: "open",
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(playedEvents.length, 0, "初始无待审批任务时不应发出提示音");
+
+    // 16A. 新到达 1 条高危本机待审批卡（delete_file）-> 发出 3 音高危提示音
+    mockApprovals = [
+      {
+        id: "app_sound_1",
+        projectId: "demo",
+        action: "delete_file",
+        status: "pending",
+        summary: "删除旧临时文件",
+        targets: ["D:\\demo\\old.tmp"],
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ];
+    await ov.refresh(false);
+    assert.equal(playedEvents.length, 3, "新到达高危本机审批卡应播放 3 音提示音");
+
+    // 16B. 同一张未处理的审批卡重复轮询 -> 不重复响铃
+    await ov.refresh(false);
+    assert.equal(playedEvents.length, 3, "同一张本机审批卡不应重复响铃");
+
+    // 16C. 打开设置抽屉：包含「需要授权时发出提示音」开关与「试听」按钮
+    ov.openDrawer("settings");
+    await new Promise((r) => setTimeout(r, 20));
+    const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
+    const toggleBtn = topShadow?.querySelector('[data-action="toggle-approval-sound"]');
+    const testBtn = topShadow?.querySelector('[data-action="test-approval-sound"]');
+    assert.ok(toggleBtn, "设置抽屉应渲染授权提示音开关");
+    assert.ok(testBtn, "设置抽屉应渲染提示音试听按钮");
+    assert.equal(toggleBtn.getAttribute("aria-checked"), "true", "授权提示音默认应为开启");
+
+    // 16D. 点击「试听」即使在冷却时间内也能强制播放 2 音普通提示音
+    testBtn.click();
+    assert.equal(playedEvents.length, 5, "点击试听按钮应立即播放 2 音提示音");
+
+    // 16E. 关闭开关后，新到达的网页端确认卡不再响铃
+    toggleBtn.click();
+    assert.equal(savedSoundPref, false, "关闭提示音开关应持久化为 false");
+    const consentCard = new MockElement("remy-confirmation-card-v2").append(
+      new MockElement("h3", {}, "Gemini Bridge"),
+      makeBtn("要允许 Gemini 使用“write_file”吗？"),
+      makeBtn("不允许"),
+      makeBtn("允许一次")
+    );
+    doc.body.append(consentCard);
+    ov.rescanConsent();
+    assert.equal(playedEvents.length, 5, "关闭提示音后弹出网页端确认卡不应响铃");
+
+    // 16F. 重新开启开关后，清除冷却时间戳并新增第 2 张网页端确认卡 -> 播放提示音
+    const toggleBtn2 = topShadow?.querySelector('[data-action="toggle-approval-sound"]');
+    toggleBtn2.click();
+    assert.equal(savedSoundPref, true, "开启提示音开关应持久化为 true");
+    assert.equal(playedEvents.length, 7, "手动开启提示音时应播放确认提示音");
+    // 等待跳过 1.2s 冷却
+    await new Promise((r) => setTimeout(r, 1250));
+    const consentCard2 = new MockElement("remy-confirmation-card-v2").append(
+      new MockElement("h3", {}, "Gemini Bridge"),
+      makeBtn("要允许 Gemini 使用“machine_write”吗？"),
+      makeBtn("不允许"),
+      makeBtn("允许一次")
+    );
+    doc.body.append(consentCard2);
+    ov.rescanConsent();
+    assert.equal(playedEvents.length, 9, "新弹出的网页端确认卡应播放 2 音提示音");
+  } finally {
+    ov.destroy();
+    globalThis.AudioContext = origAudioContext;
+    globalThis.localStorage = origLocalStorage;
+    globalThis.sessionStorage = origSessionStorage;
+    globalThis.location = savedLoc;
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound)");

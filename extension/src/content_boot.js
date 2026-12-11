@@ -43,6 +43,7 @@
   // 用户再次手动开启后将持久保存至 v2 键，后续重启浏览器/服务均不会再次重置。
   const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
+  const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
 
   function storageGetRaw(key, fallback) {
     const area = ext?.storage?.local;
@@ -175,6 +176,9 @@
     getConnectorName: () => storageGetRaw(CONNECTOR_NAME_KEY, "").then((v) => String(v ?? "").trim()),
     setConnectorName: (value) => storageSetRaw(CONNECTOR_NAME_KEY, String(value ?? "").trim()),
     onConnectorNameChange: (listener) => storageOnChangeRaw(CONNECTOR_NAME_KEY, (v) => listener(String(v ?? "").trim())),
+    getApprovalSound: () => storageGetRaw(APPROVAL_SOUND_KEY, true).then((v) => v !== false),
+    setApprovalSound: (value) => storageSetRaw(APPROVAL_SOUND_KEY, Boolean(value)),
+    onApprovalSoundChange: (listener) => storageOnChangeRaw(APPROVAL_SOUND_KEY, (v) => listener(v !== false)),
   };
 
   try {

@@ -151,6 +151,10 @@ const ICON_PATHS = {
     ["path", { d: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20" }],
     ["path", { d: "M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" }],
   ],
+  bell: [
+    ["path", { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }],
+    ["path", { d: "M13.73 21a2 2 0 0 1-3.46 0" }],
+  ],
 };
 
 function svgIcon(name, size = 14, extraClass = "") {
@@ -1296,6 +1300,12 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 
 .gb-switch-info { min-width: 0; }
 .gb-switch-title { font-size: 12.5px; font-weight: 540; color: var(--ink); }
+.gb-switch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 
 .gb-risk-tip {
   padding: 10px 12px;
@@ -5221,6 +5231,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
+    // 需要授权时（本机审批卡 / 网页端确认卡）发出提示音
+    approvalSound: true,
     // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
     autoRemention: true,
     autoRementionTurnKey: null,
@@ -5293,6 +5305,145 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       renderBottom();
       scanWebConsent();
     });
+  }
+
+  const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
+  const SOUND_STAMP_KEY = "gemini_bridge_sound_stamp_v1";
+  let approvalAudioCtx = null;
+  let lastSoundPlayedAt = 0;
+  let approvalsAlertSeeded = false;
+  let webConsentAlertSeeded = false;
+  const seenAlertApprovalIds = new Set();
+  const seenAlertWebConsentEls = new WeakSet();
+  const seenAlertWebConsentFps = new Map();
+
+  let unsubApprovalSoundStorage = null;
+  if (typeof transport.getApprovalSound === "function") {
+    Promise.resolve(transport.getApprovalSound())
+      .then((enabled) => {
+        if (destroyed) return;
+        const nextVal = enabled !== false;
+        if (nextVal !== state.approvalSound) {
+          state.approvalSound = nextVal;
+          renderTop();
+        }
+      })
+      .catch(() => {});
+  } else {
+    try {
+      state.approvalSound = globalThis.localStorage?.getItem(APPROVAL_SOUND_KEY) !== "0";
+    } catch {}
+  }
+  if (typeof transport.onApprovalSoundChange === "function") {
+    unsubApprovalSoundStorage = transport.onApprovalSoundChange((nextVal) => {
+      if (destroyed) return;
+      const enabled = nextVal !== false;
+      if (enabled === state.approvalSound) return;
+      state.approvalSound = enabled;
+      renderTop();
+    });
+  }
+
+  function setApprovalSound(enabled) {
+    state.approvalSound = Boolean(enabled);
+    if (typeof transport.setApprovalSound === "function") {
+      Promise.resolve(transport.setApprovalSound(state.approvalSound)).catch(() => {});
+    } else {
+      try {
+        globalThis.localStorage?.setItem(APPROVAL_SOUND_KEY, state.approvalSound ? "1" : "0");
+      } catch {}
+    }
+  }
+
+  function ensureApprovalAudioContext() {
+    const AudioCtor = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (typeof AudioCtor !== "function") return null;
+    if (!approvalAudioCtx || approvalAudioCtx.state === "closed") {
+      try {
+        approvalAudioCtx = new AudioCtor();
+      } catch {
+        return null;
+      }
+    }
+    return approvalAudioCtx;
+  }
+
+  function unlockApprovalAudio() {
+    if (!state.approvalSound) return;
+    const ctx = ensureApprovalAudioContext();
+    if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
+      ctx.resume().catch(() => {});
+    }
+  }
+
+  function playApprovalChime(level = "normal", options = {}) {
+    const force = Boolean(options?.force);
+    if (!force && !state.approvalSound) return false;
+    const now = Date.now();
+    if (!force && now - lastSoundPlayedAt < 1200) return false;
+    const dedupKey = typeof options?.dedupKey === "string" ? options.dedupKey : "";
+    if (!force && dedupKey) {
+      try {
+        const raw = globalThis.localStorage?.getItem(SOUND_STAMP_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.key === dedupKey && Number.isFinite(parsed.at) && now - parsed.at < 15000) {
+            return false;
+          }
+        }
+        globalThis.localStorage?.setItem(SOUND_STAMP_KEY, JSON.stringify({ key: dedupKey, at: now }));
+      } catch {}
+    }
+    const ctx = ensureApprovalAudioContext();
+    if (!ctx || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
+      return false;
+    }
+    lastSoundPlayedAt = now;
+    const scheduleNotes = () => {
+      try {
+        const baseTime = (Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0) + 0.015;
+        const notes =
+          level === "high"
+            ? [
+                { freq: 698.46, offset: 0, dur: 0.14, gain: 0.15, type: "triangle" },
+                { freq: 880.0, offset: 0.11, dur: 0.14, gain: 0.15, type: "triangle" },
+                { freq: 1046.5, offset: 0.22, dur: 0.24, gain: 0.16, type: "sine" },
+              ]
+            : [
+                { freq: 659.25, offset: 0, dur: 0.15, gain: 0.14, type: "sine" },
+                { freq: 880.0, offset: 0.12, dur: 0.26, gain: 0.15, type: "sine" },
+              ];
+        for (const n of notes) {
+          const osc = ctx.createOscillator();
+          const gainNode = ctx.createGain();
+          osc.type = n.type;
+          if (osc.frequency?.setValueAtTime) {
+            osc.frequency.setValueAtTime(n.freq, baseTime + n.offset);
+          } else if (osc.frequency) {
+            osc.frequency.value = n.freq;
+          }
+          if (gainNode.gain?.setValueAtTime) {
+            gainNode.gain.setValueAtTime(0.0001, baseTime + n.offset);
+            gainNode.gain.exponentialRampToValueAtTime?.(n.gain, baseTime + n.offset + 0.018);
+            gainNode.gain.exponentialRampToValueAtTime?.(0.0001, baseTime + n.offset + n.dur);
+          }
+          osc.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          osc.start(baseTime + n.offset);
+          osc.stop(baseTime + n.offset + n.dur + 0.02);
+        }
+      } catch {}
+    };
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      Promise.resolve(ctx.resume())
+        .then(() => {
+          if (!destroyed) scheduleNotes();
+        })
+        .catch(() => {});
+    } else {
+      scheduleNotes();
+    }
+    return true;
   }
 
   const defaultConnectorName = normalizeConnectorName(transport.defaultConnectorName || "Gemini Bridge") || "Gemini Bridge";
@@ -8909,6 +9060,50 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ])
         );
 
+        const soundToggle = el("button", {
+          type: "button",
+          class: "gb-toggle-pill",
+          role: "switch",
+          "data-action": "toggle-approval-sound",
+          "aria-checked": String(state.approvalSound),
+          "aria-label": "需要授权时发出提示音",
+        });
+        soundToggle.addEventListener("click", () => {
+          const next = !state.approvalSound;
+          setApprovalSound(next);
+          if (next) playApprovalChime("normal", { force: true });
+          showToast(next ? "已开启授权提示音" : "已关闭授权提示音", "info");
+          renderTop();
+        });
+        const soundTestBtn = el("button", {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "test-approval-sound",
+          title: "试听授权提示音",
+          text: "试听",
+        });
+        soundTestBtn.addEventListener("click", () => {
+          const ok = playApprovalChime("normal", { force: true });
+          showToast(ok ? "已播放授权提示音" : "当前环境暂不支持播放提示音", ok ? "info" : "error");
+        });
+        body.append(
+          el("div", { class: "gb-switch-row", "data-on": String(state.approvalSound) }, [
+            el("div", { class: "gb-switch-left" }, [
+              el("span", { class: "gb-icon-badge", "data-tone": state.approvalSound ? "cobalt" : "neutral" }, [
+                svgIcon("bell", 13),
+              ]),
+              el("div", { class: "gb-switch-info" }, [
+                el("div", { class: "gb-switch-title", text: "需要授权时发出提示音" }),
+                el("div", {
+                  style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
+                  text: "本机审批卡或网页端「允许」确认弹出时响铃提醒（切到后台标签页也能听到）",
+                }),
+              ]),
+            ]),
+            el("div", { class: "gb-switch-actions" }, [soundTestBtn, soundToggle]),
+          ])
+        );
+
         if (state.policySaveState === "error") {
           const errRow = el(
             "div",
@@ -10838,6 +11033,27 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.detectedConsentCards = remaining;
     syncHijackedCards(remaining);
     if (remaining.length > prevCount) state.webCardMinimized = false;
+    for (const [fp, ts] of seenAlertWebConsentFps.entries()) {
+      if (now - ts > 15000) seenAlertWebConsentFps.delete(fp);
+    }
+    const newlyAlertableCards = [];
+    for (const card of remaining) {
+      const hostEl = card.hideEl || card.cardEl;
+      const seenEl = seenAlertWebConsentEls.has(card.cardEl) || (hostEl && seenAlertWebConsentEls.has(hostEl));
+      const seenFp = seenAlertWebConsentFps.has(card.fingerprint);
+      if (!seenEl && !seenFp) newlyAlertableCards.push(card);
+      seenAlertWebConsentEls.add(card.cardEl);
+      if (hostEl) seenAlertWebConsentEls.add(hostEl);
+      seenAlertWebConsentFps.set(card.fingerprint, now);
+    }
+    if (!webConsentAlertSeeded) {
+      webConsentAlertSeeded = true;
+    } else if (newlyAlertableCards.length > 0) {
+      const hasRisky = newlyAlertableCards.some((c) => Boolean(c.risky));
+      playApprovalChime(hasRisky ? "high" : "normal", {
+        dedupKey: `web:${newlyAlertableCards[0].fingerprint}`,
+      });
+    }
     if (nextSig !== prevSig) {
       renderTop();
       renderBottom();
@@ -11241,6 +11457,26 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         state.approvals = [];
       }
       if (activeApprovals().length > prevPending) state.cardMinimized = false;
+      if (!approvalsAlertSeeded) {
+        for (const a of state.approvals) {
+          if (a?.id) seenAlertApprovalIds.add(a.id);
+        }
+        approvalsAlertSeeded = true;
+      } else {
+        const newlyPending = [];
+        for (const a of state.approvals) {
+          if (!a?.id) continue;
+          const isNew = !seenAlertApprovalIds.has(a.id);
+          seenAlertApprovalIds.add(a.id);
+          if (isNew && a.status === "pending") newlyPending.push(a);
+        }
+        if (newlyPending.length > 0) {
+          const hasHigh = newlyPending.some((a) => isHighRiskItem(a));
+          playApprovalChime(hasHigh ? "high" : "normal", {
+            dedupKey: `app:${newlyPending[0].id}`,
+          });
+        }
+      }
 
       if (hasDashSummary) {
         const lt = isCurrentSessionItem(dash?.lastToolCall) ? dash?.lastToolCall : null;
@@ -11351,6 +11587,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const onKeyDown = (event) => {
+    unlockApprovalAudio();
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       const path = event.composedPath?.() ?? [event.target];
       const inOverlay = path.some((n) => n === topHost || n === bottomHost);
@@ -11402,6 +11639,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   };
   const onTransitionEnd = () => syncAnchors(false);
   const onPageClick = (event) => {
+    unlockApprovalAudio();
     const target = event.target;
     if (
       target === topHost ||
@@ -11454,6 +11692,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   let pendingVisibleRescan = false;
   let mutateTimer = null;
+  let hiddenConsentTimer = null;
 
   const onVisibilityChange = () => {
     if (destroyed) return;
@@ -11465,6 +11704,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       clearTimeout(mutateTimer);
       return;
     }
+    clearTimeout(hiddenConsentTimer);
     const hadPending = pendingVisibleRescan;
     pendingVisibleRescan = false;
     syncAnchors(true);
@@ -11493,6 +11733,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const observer = new MutationObserver((records) => {
     if (document.hidden) {
       pendingVisibleRescan = true;
+      if (state.approvalSound) {
+        clearTimeout(hiddenConsentTimer);
+        hiddenConsentTimer = setTimeout(() => {
+          if (!destroyed && document.hidden && state.approvalSound) {
+            scanWebConsent();
+          }
+        }, 450);
+      }
       return;
     }
     let external = false;
@@ -11592,10 +11840,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (scanDomMcpActivity() ||
           state.dashboard?.activeCalls?.some((call) => call && isCurrentSessionItem(call)) ||
           getLegacyRunningApproval());
-      const delay = document.hidden ? 6000 : busy ? 850 : 3000;
+      const delay = document.hidden ? (state.approvalSound ? 4500 : 6000) : busy ? 850 : 3000;
       liveTimer = setTimeout(async () => {
         if (destroyed) return;
-        if (!document.hidden && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
+        const allowPoll = !document.hidden || state.approvalSound;
+        if (allowPoll && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
         }
         scheduleLivePoll();
@@ -11615,6 +11864,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     destroyed = true;
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
     unsubSkipStorage?.();
+    unsubApprovalSoundStorage?.();
     unsubConnectorStorage?.();
     bottomRoot.removeEventListener("mouseenter", onIslandMouseEnter);
     bottomRoot.removeEventListener("mouseleave", onIslandMouseLeave);
@@ -11651,7 +11901,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearTimeout(noteDecrementTimer);
     clearTimeout(dotAbsorbTimer);
     clearTimeout(islandHoverTimer);
+    clearTimeout(hiddenConsentTimer);
     clearInterval(countdownTimer);
+    try {
+      approvalAudioCtx?.close?.();
+    } catch {}
+    approvalAudioCtx = null;
     topHost.remove();
     bottomHost.remove();
   }
