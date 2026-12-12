@@ -73,19 +73,48 @@ class PowerShellJob:
     def __init__(self, job, stopping):
         self.job = job
         self.stopping = stopping
+        self.exiting = {}
 
     def terminate(self):
         # Close admission before termination, including during broker startup.
         win32event.SetEvent(self.stopping)
-        win32job.TerminateJobObject(self.job, 1)
+        # ActiveProcesses can reach zero before process handles become signalled.
+        try:
+            for pid in win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicProcessIdList):
+                if pid in self.exiting:
+                    continue
+                try:
+                    process = win32api.OpenProcess(
+                        win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_INFORMATION, False, pid
+                    )
+                except win32api.error:
+                    continue  # Already exited or inaccessible.
+                try:
+                    if win32job.IsProcessInJob(process, self.job):
+                        self.exiting[pid] = process
+                finally:
+                    if pid not in self.exiting:
+                        process.Close()
+        finally:
+            win32job.TerminateJobObject(self.job, 1)
 
     def active_processes(self):
         info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicAccountingInformation)
-        return info["ActiveProcesses"]
+        if info["ActiveProcesses"]:
+            return info["ActiveProcesses"]
+        return sum(win32event.WaitForSingleObject(process, 0) == win32event.WAIT_TIMEOUT
+                   for process in self.exiting.values())
 
     def close(self):
-        self.job.Close()
-        self.stopping.Close()
+        try:
+            self.job.Close()
+        finally:
+            try:
+                self.stopping.Close()
+            finally:
+                for process in self.exiting.values():
+                    process.Close()
+                self.exiting.clear()
 
 
 def join_shell(name, pid):

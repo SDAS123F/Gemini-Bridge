@@ -22,7 +22,9 @@ class Store(NoteRouting):
         self.note_instance = note_instance
         self.path = path
         with self.tx() as db:
+            # executescript commits any pending transaction before executing its SQL.
             db.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,label TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS catalogs(instance TEXT PRIMARY KEY,data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS current_links(instance TEXT,cid TEXT,PRIMARY KEY(instance,cid));
@@ -61,7 +63,6 @@ class Store(NoteRouting):
                 CREATE TABLE IF NOT EXISTS window_captures(
                     path TEXT PRIMARY KEY, cid TEXT NOT NULL, project TEXT NOT NULL, expires REAL NOT NULL);
             """)
-        with self.tx() as db:
             self.migrate_notes(db)
             cols = {row["name"] for row in db.execute("PRAGMA table_info(chat_sessions)").fetchall()}
             if "mode" not in cols:

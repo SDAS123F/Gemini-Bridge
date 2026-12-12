@@ -324,6 +324,7 @@ function makeDoc(...cards) {
     makeBtn("允许一次"),
     makeBtn("始终允许")
   );
+  Object.defineProperty(flatCard, "innerText", { get() { throw new Error("forced layout"); } });
   const flatFound = scanGeminiConsentCards(makeDoc(flatCard));
   assert.equal(flatFound.length, 1, "扁平布局确认卡必须识别到 1 张");
   assert.equal(flatFound[0].hideEl, flatCard);
@@ -3281,6 +3282,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     for (const fn of [...(doc._listeners.get("focusin") ?? [])]) {
       fn({ target: editor, isTrusted: true });
     }
+    for (const fn of doc._listeners.get("click") ?? []) fn({ target: editor, isTrusted: true });
     await new Promise((r) => setTimeout(r, 320));
     assert.deepEqual(scene.picked, ["Gemini Bridge"], "真人点击空框聚焦时应自动续挂一次 @ 连接器芯片");
     assert.ok(String(editor.value).includes("Gemini Bridge"), "自动续挂后输入框应包含 @ 连接器芯片");
@@ -3335,6 +3337,17 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     }
     await new Promise((r) => setTimeout(r, 120));
     assert.deepEqual(scene.picked, ["Gemini Bridge", "Gemini Bridge"], "同轮删掉芯片后再次点击空框不应重复塞回");
+    for (const change of ["typing", "route"]) {
+      addUserTurn(change);
+      editor.value = "";
+      for (const fn of doc._listeners.get("focusin") ?? []) fn({ target: editor, isTrusted: true });
+      await new Promise(r => setTimeout(r, 10));
+      if (change === "typing") editor.value = "draft";
+      else globalThis.location.pathname = "/app/other";
+      await new Promise(r => setTimeout(r, 120));
+      assert.equal(editor.value, change === "typing" ? "draft" : "");
+      assert.equal(scene.picked.length, 2);
+    }
   } finally {
     ov.destroy();
     globalThis.localStorage = origLocalStorage;
@@ -3366,8 +3379,10 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   globalThis.sessionStorage = makeStorageObj(new Map());
 
   const playedEvents = [];
+  let context;
   class MockAudioContext {
     constructor() {
+      context = this;
       this.state = "running";
       this.currentTime = 1.0;
       this.destination = {};
@@ -3534,6 +3549,22 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     doc.body.append(consentCard2);
     ov.rescanConsent();
     assert.equal(playedEvents.length, 9, "新弹出的网页端确认卡应播放 2 音提示音");
+    const stampKey = "gemini_bridge_sound_stamp_v1";
+    const previous = storeMap.get(stampKey);
+    await new Promise(r => setTimeout(r, 1250));
+    context.state = "suspended";
+    context.resume = () => Promise.reject(new Error("blocked"));
+    mockApprovals = [{ ...mockApprovals[0], id: "blocked" }];
+    await ov.refresh(false);
+    assert.equal(storeMap.get(stampKey), previous);
+    context.state = "running";
+    storeMap.set(stampKey, JSON.stringify({ key: "app:other", at: Date.now() }));
+    mockApprovals = [{ ...mockApprovals[0], id: "other" }];
+    await ov.refresh(false);
+    assert.equal(playedEvents.length, 9);
+    ov.destroy();
+    assert.equal(context.closed, true);
+    assert.equal(doc._listeners.get("focusin")?.size ?? 0, 0);
   } finally {
     ov.destroy();
     globalThis.AudioContext = origAudioContext;
@@ -3614,6 +3645,27 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     const r4 = await apiMod.getDashboard();
     assert.equal(connectCount, 2, "长连接断开后应自动重连 1 次");
     assert.equal(r4.echoOp, "dashboard.get");
+    shouldDropOnce = true;
+    await assert.rejects(apiMod.refreshTunnel());
+    assert.equal(connectCount, 2, "写操作断线不能重放");
+    await apiMod.getDashboard();
+    assert.equal(connectCount, 3);
+    const original = globalThis.setTimeout;
+    let expire;
+    try {
+      globalThis.setTimeout = (fn, ms, ...args) => {
+        if (ms === 18000) { expire = fn; return null; }
+        return original(fn, ms, ...args);
+      };
+      const timed = apiMod.getDashboard();
+      const queued = apiMod.listActivity();
+      expire();
+      await assert.rejects(timed, { code: "native_timeout" });
+      assert.equal((await queued).echoOp, "activity.list");
+      assert.equal(connectCount, 4);
+    } finally {
+      globalThis.setTimeout = original;
+    }
     activePort?.disconnect?.();
   } finally {
     globalThis.chrome = origChrome;
@@ -3658,6 +3710,12 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   };
 
   let refreshCalled = 0;
+  const timer = globalThis.setTimeout;
+  let poll;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 3000) { poll = fn; return null; }
+    return timer(fn, ms, ...args);
+  };
   const ov = mountGeminiBridgeOverlay({
     transport: {
       mode: "extension",
@@ -3698,13 +3756,45 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 40));
     const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
 
+    globalThis.setTimeout = timer;
+    const now = Date.now;
+    try {
+      doc.hidden = true;
+      for (const fn of doc._listeners.get("visibilitychange") ?? []) fn();
+      Date.now = () => now() + 360000;
+      doc.hidden = false;
+      for (const fn of doc._listeners.get("visibilitychange") ?? []) fn();
+      await poll();
+      assert.equal(topShadow.querySelector('[data-tunnel-alert="wake"]'), null);
+    } finally {
+      Date.now = now;
+    }
+
     // 18A. 正常回复绝不误报隧道提醒卡片
     ov.rescanTunnelAlert();
     assert.equal(topShadow?.querySelector('[data-tunnel-alert]'), null, "正常模型回复不应弹出公网隧道提醒");
 
-    // 18B. 最新回复出现 DEADLINE_EXCEEDED -> 立刻弹出提醒卡与「一键重连 Tailscale 隧道」按钮
-    const timeoutReply = new MockElement("model-response");
-    timeoutReply.textContent = "刚刚顺手测试了一下 Gemini Bridge PC 的连接，但请求超时了（DEADLINE_EXCEEDED，20 秒未收到响应）。";
+    for (const log of ["DEADLINE_EXCEEDED", "日志里有 502 Bad Gateway，如何重试？", "普通请求超时，未收到响应"]) {
+      normalReply.textContent = log;
+      assert.equal(ov.rescanTunnelAlert(), false);
+    }
+
+    // 18A-2. 含多行 <pre> 代码块的讨论日志不应误报
+    const preLogReply = new MockElement("model-response").append(
+      new MockElement("p", {}, "Gemini Bridge 连接超时排查示例："),
+      new MockElement("pre", {}, "DEADLINE_EXCEEDED")
+    );
+    doc.body.children[0].append(preLogReply);
+    assert.equal(ov.rescanTunnelAlert(), false, "含 <pre> 多行代码块的日志讨论不应误报隧道断连");
+
+    // 18B. 最新回复含行内 <code>（如 `file_access_scope`、`DEADLINE_EXCEEDED`）-> 必须正常弹出提醒卡与一键重连按钮
+    const timeoutReply = new MockElement("model-response").append(
+      new MockElement("p", {}, "刚刚顺手测试了一下 Gemini Bridge PC 的连接（调用 "),
+      new MockElement("code", {}, "file_access_scope"),
+      new MockElement("p", {}, "），但请求超时了（"),
+      new MockElement("code", {}, "DEADLINE_EXCEEDED"),
+      new MockElement("p", {}, "，20 秒未收到响应）。")
+    );
     doc.body.children[0].append(timeoutReply);
     ov.rescanTunnelAlert();
 
@@ -3723,12 +3813,51 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     ov.rescanTunnelAlert();
     assert.equal(topShadow?.querySelector('[data-tunnel-alert]'), null, "已重连/忽略的同条超时回复不应反复弹窗");
   } finally {
+    globalThis.setTimeout = timer;
     ov.destroy();
     globalThis.localStorage = origLocalStorage;
     globalThis.sessionStorage = origSessionStorage;
     globalThis.location = savedLoc;
     globalThis.document = savedDoc;
     globalThis.window = savedWin;
+  }
+}
+
+// 19. 旧请求在会话写入后返回时，不能覆盖或清空较新的在途请求。
+{
+  const saved = globalThis.browser;
+  let receive;
+  const replies = [];
+  globalThis.browser = { runtime: {
+    id: "test",
+    onMessage: { addListener(fn) { receive = fn; } },
+    sendNativeMessage(_, payload) {
+      if (payload.op !== "dashboard.get") return Promise.resolve({ v: 1, ok: true, data: {} });
+      return new Promise(resolve => replies.push(resolve));
+    },
+  } };
+  try {
+    await import("./src/background.js?cache-test");
+    const send = (op = "dashboard.get") => new Promise(resolve =>
+      receive({ channel: "gemini-bridge-v1", op }, { id: "test", frameId: 0, url: "https://gemini.google.com/" }, resolve));
+    const first = send();
+    await send("session.ticket");
+    const second = send();
+    assert.equal(replies.length, 2);
+    replies[0]({ v: 1, ok: true, data: { seq: 1 } });
+    await first;
+    const joined = send();
+    assert.equal(replies.length, 2);
+    replies[1]({ v: 1, ok: false });
+    assert.equal((await joined).ok, false);
+    assert.equal((await second).ok, false);
+    const fresh = send();
+    assert.equal(replies.length, 3);
+    replies[2]({ v: 1, ok: true, data: { seq: 2 } });
+    assert.equal((await fresh).data.seq, 2);
+    assert.equal((await send()).data.seq, 2);
+  } finally {
+    globalThis.browser = saved;
   }
 }
 

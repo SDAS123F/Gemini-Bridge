@@ -50,24 +50,27 @@ let dashInFlight = null;
 function invalidateDashboardCache() {
   dashCacheData = null;
   dashCacheAt = 0;
+  dashInFlight = null;
 }
 
 async function getDashboardCoalesced() {
   const now = Date.now();
-  if (dashCacheData && now - dashCacheAt < DASHBOARD_CACHE_TTL_MS) {
+  if (dashCacheData && now >= dashCacheAt && now - dashCacheAt < DASHBOARD_CACHE_TTL_MS) {
     return dashCacheData;
   }
   if (dashInFlight) return dashInFlight;
-  dashInFlight = getDashboard()
+  const pending = getDashboard()
     .then((data) => {
+      if (dashInFlight !== pending) return data;
       dashCacheData = data;
       dashCacheAt = Date.now();
       return data;
     })
     .finally(() => {
-      dashInFlight = null;
+      if (dashInFlight === pending) dashInFlight = null;
     });
-  return dashInFlight;
+  dashInFlight = pending;
+  return pending;
 }
 
 async function handleOperation(message, sender) {
@@ -124,6 +127,7 @@ async function handleOperation(message, sender) {
       invalidateDashboardCache();
       return cancelNote(message.id);
     case "session.ticket":
+      if (!message.lookupOnly) invalidateDashboardCache();
       return chatTicket(message.cid, message.path, message.draftToken, message.lookupOnly);
     case "session.mode":
       invalidateDashboardCache();

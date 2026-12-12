@@ -41,6 +41,10 @@ def write_json(path, data):
             temporary.unlink(missing_ok=True)
 
 
+class StateBusy(ValueError):
+    pass
+
+
 @contextmanager
 def state_lock(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -56,7 +60,7 @@ def state_lock(directory):
         except OSError as exc:
             if os.name != "nt" and not isinstance(exc, BlockingIOError):
                 raise
-            raise ValueError("Cannot acquire the instance lock. Stop the running Gemini Bridge service first.") from exc
+            raise StateBusy("Cannot acquire the instance lock. Stop the running Gemini Bridge service first.") from exc
         yield
 
 

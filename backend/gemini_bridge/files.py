@@ -19,6 +19,7 @@ from urllib.parse import quote
 from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 
@@ -461,6 +462,8 @@ def make_upload_handler(consume_upload_ticket, max_upload_bytes: int = MAX_UPLOA
             target = ticket_path(info["path"], get_path)
             exists, _ = prepare_write_target(target, overwrite)
             commit_temp_file(temp_name, target, exists, overwrite)
+        except ClientDisconnect:
+            return PlainTextResponse("Client disconnected.", status_code=499, headers=no_store)
         except _PayloadTooLarge:
             return PlainTextResponse("Upload exceeds maximum allowed size.", status_code=413, headers=no_store)
         except FileExistsError as exc:
@@ -470,9 +473,11 @@ def make_upload_handler(consume_upload_ticket, max_upload_bytes: int = MAX_UPLOA
         except ValueError as exc:
             return PlainTextResponse(str(exc), status_code=400, headers=no_store)
         finally:
-            if form is not None:
-                await form.close()
-            Path(temp_name).unlink(missing_ok=True)
+            try:
+                if form is not None:
+                    await form.close()
+            finally:
+                Path(temp_name).unlink(missing_ok=True)
 
         return JSONResponse({"ok": True, "path": str(target), "bytes": total}, headers=no_store)
 
@@ -506,24 +511,36 @@ def make_download_handler(consume_download_ticket, *, get_path=Path, authorize=N
             if not stat.S_ISREG(st.st_mode):
                 os.close(fd)
                 return PlainTextResponse("Only regular files may be downloaded.", status_code=400, headers=no_store)
+            media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            ascii_name = target.name.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "download.bin"
+            headers = {
+                **no_store,
+                "Content-Length": str(st.st_size),
+                "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(target.name)}',
+            }
             file_obj = os.fdopen(fd, "rb")
         except Exception:
             os.close(fd)
             raise
-
-        media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        ascii_name = target.name.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "download.bin"
-        headers = {
-            **no_store,
-            "Content-Length": str(st.st_size),
-            "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(target.name)}',
-        }
 
         def iter_file():
             with file_obj:
                 while chunk := file_obj.read(256 * 1024):
                     yield chunk
 
-        return StreamingResponse(iter_file(), media_type=media_type, headers=headers)
+        class DownloadResponse(StreamingResponse):
+            async def __call__(self, scope, receive, send):
+                try:
+                    await super().__call__(scope, receive, send)
+                except ClientDisconnect:
+                    return
+                finally:
+                    file_obj.close()
+
+        try:
+            return DownloadResponse(iter_file(), media_type=media_type, headers=headers)
+        except BaseException:
+            file_obj.close()
+            raise
 
     return handle_download

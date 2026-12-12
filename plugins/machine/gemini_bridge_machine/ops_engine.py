@@ -4,6 +4,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
+import tempfile
 import shutil
 import stat
 from pathlib import Path
@@ -105,9 +106,11 @@ def _force_remove_readonly(func, path, _exc_info) -> None:
 
 
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    output = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    tmp = Path(output.name)
     try:
-        tmp.write_bytes(data)
+        with output:
+            output.write(data)
         os.replace(tmp, target)
     except BaseException:
         try:
@@ -331,7 +334,7 @@ def edit_machine_files_batch(
                 if b"\x00" in raw[:8192]:
                     raise ValueError("Binary files cannot be edited with machine_edit_batch.")
                 text, enc = _decode_text_preserving_bom(raw)
-                buffers[resolved] = {"target": target, "orig": text, "cur": text, "enc": enc, "replaced": 0}
+                buffers[resolved] = {"target": target, "raw": raw, "orig": text, "cur": text, "enc": enc, "replaced": 0}
             buf = buffers[resolved]
             after, rep = _apply_edit_in_memory(buf["cur"], old_text, new_text, replace_all=replace_all)
             buf["cur"] = after
@@ -356,7 +359,7 @@ def edit_machine_files_batch(
     for buf in buffers.values():
         target = buf["target"]
         out_bytes = buf["cur"].encode(buf["enc"])
-        _atomic_write_bytes(target, out_bytes)
+        buf["output"] = out_bytes
         diff_text = "".join(
             difflib.unified_diff(
                 buf["orig"].splitlines(keepends=True),
@@ -378,6 +381,26 @@ def edit_machine_files_batch(
                 "diff": diff_text,
             }
         )
+
+    committed = []
+    try:
+        for buf in buffers.values():
+            if buf["target"].read_bytes() != buf["raw"]:
+                raise OSError("File changed during batch edit.")
+            _atomic_write_bytes(buf["target"], buf["output"])
+            committed.append(buf)
+    except BaseException as exc:
+        failed_paths = []
+        for buf in reversed(committed):
+            try:
+                if buf["target"].read_bytes() != buf["output"]:
+                    raise OSError("File changed after commit.")
+                _atomic_write_bytes(buf["target"], buf["raw"])
+            except OSError:
+                failed_paths.append(str(buf["target"]))
+        if failed_paths:
+            raise OSError(f"Batch rollback incomplete: {failed_paths}") from exc
+        raise
 
     return {
         "atomic": True,

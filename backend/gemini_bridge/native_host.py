@@ -13,11 +13,11 @@ from urllib.parse import urlparse
 
 from . import __plus_repo__, __plus_version__, __version__
 from .control_store import Problem, Store
-from .settings import read_json, state_dir
+from .settings import read_json, state_dir, state_lock, StateBusy
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
-from .self_updater import apply_plus_update, check_plus_update
+from .self_updater import RollbackError, apply_plus_update, check_plus_update
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
@@ -66,7 +66,17 @@ def _find_tailscale_bin() -> str | None:
 
 
 def refresh_tailscale_tunnel(directory) -> dict:
+    try:
+        with state_lock(directory / "tunnel-refresh"):
+            return _refresh_tunnel(directory)
+    except StateBusy as exc:
+        raise Problem("tunnel_busy", "隧道正在刷新，请稍后重试。") from exc
+
+
+def _refresh_tunnel(directory):
     runtime = read_json(directory / "runtime.json", {})
+    if not isinstance(runtime, dict):
+        raise ValueError("Invalid runtime metadata.")
     origin = str(runtime.get("origin") or "").strip()
     try:
         port = int(runtime.get("port") or 0)
@@ -84,7 +94,10 @@ def refresh_tailscale_tunnel(directory) -> dict:
         ([ts_bin, "up", "--timeout=15s"], 22, True),
         ([ts_bin, "funnel", "--bg", str(port)], 15, True),
     )
+    disconnected = False
     for argv, timeout_sec, strict in steps:
+        recovery = ("已断开 Tailscale，重连失败。请在系统托盘重新连接后再刷新公网隧道。"
+                    if disconnected else "请在系统托盘检查 Tailscale 连接后重试。")
         try:
             proc = subprocess.run(
                 argv,
@@ -98,14 +111,14 @@ def refresh_tailscale_tunnel(directory) -> dict:
             )
         except subprocess.TimeoutExpired:
             if strict:
-                raise Problem("tunnel_refresh_timeout", f"执行 {' '.join(argv[1:])} 超时，请在系统托盘手动重连 Tailscale。")
+                raise Problem("tunnel_refresh_timeout", f"执行 {' '.join(argv[1:])} 超时。{recovery}")
             continue
-        except OSError as exc:
-            raise Problem("tunnel_refresh_failed", f"无法调用 Tailscale：{exc}")
+        except OSError:
+            raise Problem("tunnel_refresh_failed", f"无法调用 Tailscale。{recovery}")
+        if proc.returncode == 0:
+            disconnected = argv[1] == "down"
         if strict and proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-            msg = detail[-1][:180] if detail else f"exit={proc.returncode}"
-            raise Problem("tunnel_refresh_failed", f"Tailscale 重连失败（{msg}），请在系统托盘手动断开重连。")
+            raise Problem("tunnel_refresh_failed", f"Tailscale {argv[1]} 失败（exit={proc.returncode}）。{recovery}")
 
     return {
         "refreshed": True,
@@ -259,11 +272,14 @@ def dispatch(request, directory=None):
         elif op == "repo.check_update":
             data = check_plus_update(directory, force=bool(request.get("force", False)))
         elif op == "repo.apply_update":
-            data = apply_plus_update(
-                directory,
-                request["downloadUrl"],
-                target_version=str(request.get("targetVersion") or ""),
-            )
+            try:
+                data = apply_plus_update(
+                    directory, request["downloadUrl"], target_version=str(request.get("targetVersion") or ""),
+                )
+            except RollbackError as exc:
+                return error("rollback_failed", str(exc))
+            except Exception as exc:
+                return error("update_failed", f"更新失败（{type(exc).__name__}），请检查网络、更新包和文件占用。")
         elif op == "tunnel.refresh":
             data = refresh_tailscale_tunnel(directory)
         elif op == "projects.add":
@@ -302,19 +318,44 @@ def send(out, reply):
     payload = json.dumps(reply, ensure_ascii=False).encode("utf-8")
     if len(payload) > MAX_REPLY:
         payload = json.dumps(error("too_large", "Dashboard payload exceeded its limit.")).encode()
-    out.write(struct.pack("=I", len(payload)) + payload)
+    frame = memoryview(struct.pack("=I", len(payload)) + payload)
+    while frame:
+        written = out.write(frame)
+        if not written:
+            raise BrokenPipeError()
+        frame = frame[written:]
     out.flush()
 
 
 def serve_frames(source, out):
-    while header := source.read(4):
+    try:
+        _serve_frames(source, out)
+    except OSError:
+        return
+    except ValueError:
+        if not (getattr(source, "closed", False) or getattr(out, "closed", False)):
+            raise
+
+
+def _read_frame_bytes(source, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = source.read(size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data
+
+
+def _serve_frames(source, out):
+    while header := _read_frame_bytes(source, 4):
         if len(header) != 4:
             return
         length = struct.unpack("=I", header)[0]
         if not 0 < length <= MAX_REQUEST:
             send(out, error("bad_length", "Invalid native message size."))
             return
-        message = source.read(length)
+        message = _read_frame_bytes(source, length)
         if len(message) != length:
             return
         try:

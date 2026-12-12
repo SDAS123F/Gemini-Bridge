@@ -106,7 +106,7 @@ function isVisibleButton(node) {
 }
 
 function buttonText(node) {
-  return (node.innerText || node.textContent || node.getAttribute("aria-label") || "").trim();
+  return fastButtonText(node);
 }
 
 // 零重排快速读取按钮标签，避免扫描整页按钮时触发 Firefox innerText / getBoundingClientRect 强制同步布局
@@ -167,9 +167,9 @@ function findSafeHideContainer(cardEl, root, ignoreRoot) {
       (b) => (!ignoreRoot || !ignoreRoot.contains(b)) && isVisibleButton(b)
     );
     if (btns.length > 6 || hasOuterGuardButton(btns)) break;
-    const curText = (cur.innerText || cur.textContent || "").replace(/\s+/g, " ").trim();
+    const curText = (cur.textContent ?? cur.innerText ?? "").replace(/\s+/g, " ").trim();
     if (curText.length > 420 || /正在等待你输入|waiting for your input/i.test(curText)) break;
-    const prevText = (hideEl.innerText || hideEl.textContent || "").replace(/\s+/g, " ").trim();
+    const prevText = (hideEl.textContent ?? hideEl.innerText ?? "").replace(/\s+/g, " ").trim();
     const addedLen = curText.length - prevText.length;
     if (addedLen <= 64) {
       hideEl = cur;
@@ -183,7 +183,7 @@ function findSafeHideContainer(cardEl, root, ignoreRoot) {
 }
 
 function nonButtonTextLength(container, buttons) {
-  let full = (container.innerText || container.textContent || "").replace(/\s+/g, " ").trim();
+  let full = (container.textContent ?? container.innerText ?? "").replace(/\s+/g, " ").trim();
   for (const b of buttons) {
     const label = buttonText(b);
     if (label) full = full.replace(label, " ");
@@ -281,7 +281,7 @@ export function scanGeminiConsentCards(root = document, ignoreRoot = null) {
       else if (PERSIST_WORDS.has(k) && !mapped.persistentEl) mapped.persistentEl = b;
     }
 
-    const rawText = (hideEl.innerText || hideEl.textContent || "")
+    const rawText = (hideEl.textContent ?? hideEl.innerText ?? "")
       .replace(/\s+/g, " ")
       .trim();
 
@@ -289,7 +289,7 @@ export function scanGeminiConsentCards(root = document, ignoreRoot = null) {
     let source = "";
     const headingEl = hideEl.querySelector("h1, h2, h3, h4");
     if (headingEl) {
-      source = (headingEl.innerText || headingEl.textContent || "").replace(/\s+/g, " ").trim();
+      source = (headingEl.textContent ?? headingEl.innerText ?? "").replace(/\s+/g, " ").trim();
     }
 
     // 提取核心提问标题（如折叠按钮 "要允许 Gemini 使用“git exec”吗？"）
@@ -316,7 +316,7 @@ export function scanGeminiConsentCards(root = document, ignoreRoot = null) {
     const codeNodes = [...hideEl.querySelectorAll("pre, code")];
     if (codeNodes.length > 0) {
       commandText = codeNodes
-        .map((n) => (n.innerText || n.textContent || "").replace(/\s+/g, " ").trim())
+        .map((n) => (n.textContent ?? n.innerText ?? "").replace(/\s+/g, " ").trim())
         .filter(Boolean)
         .join("\n")
         .slice(0, 2400);

@@ -3583,7 +3583,7 @@ function isVisibleRect(rect, minW = 24, minH = 16) {
 
 function buttonCleanText(node) {
   if (!node) return "";
-  const raw = (node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+  const raw = (node.textContent ?? node.innerText ?? "").replace(/\s+/g, " ").trim();
   if (raw) return raw;
   return (node.getAttribute?.("aria-label") || "").trim();
 }
@@ -4857,6 +4857,7 @@ export async function activateGeminiConnector({
   timeoutMs = 1500,
   pollMs = 16,
   beforeRestore = null,
+  autoGuard = null,
 } = {}) {
   const editor = findComposerEditor(doc, pillEl);
   if (!editor) {
@@ -4910,13 +4911,15 @@ export async function activateGeminiConnector({
       }
 
       // 先点击并聚焦输入框，等一帧让焦点完全脱离 Shadow DOM 按钮、Quill/Angular 激活编辑态
-      editor.click?.();
+      if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
+      if (!autoGuard) editor.click?.();
       editor.focus?.();
       await new Promise((r) => setTimeout(r, 50));
 
       // Gemini 网页端在已有正文的首部原地插 '@' 易受 Quill 选区异步影响而无法唤起菜单；
       // 若输入框已有正文，先暂存多段正文并清空，在空框里稳定挂载头部工具芯片后再回填正文。
-      const rawDraft = extractEditorDraftText(editor);
+      if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
+      const rawDraft = autoGuard ? "" : extractEditorDraftText(editor);
       const trimmedDraft = rawDraft.trim();
       if (trimmedDraft.length > 0 && !/^@+$/.test(trimmedDraft)) {
         stashedDraft = rawDraft;
@@ -4933,6 +4936,7 @@ export async function activateGeminiConnector({
       const deadline = startedAt + timeoutMs;
       let poked = false;
       while (Date.now() <= deadline) {
+        if (autoGuard && !autoGuard(editor, "@")) return { status: "cancelled" };
         menu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes });
         if (menu.all.length > 0) break;
         if (!poked && Date.now() - startedAt >= 240) {
@@ -4986,6 +4990,7 @@ export async function activateGeminiConnector({
       }
     }
 
+    if (autoGuard && !autoGuard(editor, "@")) return { status: "cancelled" };
     dispatchSafeClick(matched.el);
     // 等待官方菜单彻底卸载再摘除透明遮罩，避免收尾闪出一帧残影
     const closeDeadline = Date.now() + 180;
@@ -5417,7 +5422,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!state.approvalSound) return;
     const ctx = ensureApprovalAudioContext();
     if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
-      ctx.resume().catch(() => {});
+      try { Promise.resolve(ctx.resume()).catch(() => {}); } catch {}
     }
   }
 
@@ -5427,24 +5432,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const now = Date.now();
     if (!force && now - lastSoundPlayedAt < 1200) return false;
     const dedupKey = typeof options?.dedupKey === "string" ? options.dedupKey : "";
-    if (!force && dedupKey) {
-      try {
-        const raw = globalThis.localStorage?.getItem(SOUND_STAMP_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.key === dedupKey && Number.isFinite(parsed.at) && now - parsed.at < 15000) {
-            return false;
-          }
-        }
-        globalThis.localStorage?.setItem(SOUND_STAMP_KEY, JSON.stringify({ key: dedupKey, at: now }));
-      } catch {}
-    }
     const ctx = ensureApprovalAudioContext();
     if (!ctx || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
       return false;
     }
-    lastSoundPlayedAt = now;
     const scheduleNotes = () => {
+      const at = Date.now();
+      if (destroyed || ctx !== approvalAudioCtx || ctx.state !== "running" || at - now > 3000 ||
+          (!force && (!state.approvalSound || at - lastSoundPlayedAt < 1200))) return false;
+      if (!force && dedupKey) {
+        try {
+          const stamp = JSON.parse(globalThis.localStorage?.getItem(SOUND_STAMP_KEY) || "null");
+          if (stamp?.key === dedupKey && at >= stamp.at && at - stamp.at < 15000) return false;
+        } catch {}
+      }
       try {
         const baseTime = (Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0) + 0.015;
         const notes =
@@ -5472,23 +5473,36 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             gainNode.gain.exponentialRampToValueAtTime?.(n.gain, baseTime + n.offset + 0.018);
             gainNode.gain.exponentialRampToValueAtTime?.(0.0001, baseTime + n.offset + n.dur);
           }
+          osc.onended = () => {
+            osc.disconnect?.();
+            gainNode.disconnect?.();
+          };
           osc.connect(gainNode);
           gainNode.connect(ctx.destination);
           osc.start(baseTime + n.offset);
           osc.stop(baseTime + n.offset + n.dur + 0.02);
         }
-      } catch {}
+      } catch { return false; }
+      lastSoundPlayedAt = at;
+      if (!force && dedupKey) {
+        try { globalThis.localStorage?.setItem(SOUND_STAMP_KEY, JSON.stringify({ key: dedupKey, at })); } catch {}
+      }
+      return true;
     };
-    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-      Promise.resolve(ctx.resume())
-        .then(() => {
-          if (!destroyed) scheduleNotes();
-        })
-        .catch(() => {});
-    } else {
-      scheduleNotes();
-    }
-    return true;
+    const play = () => {
+      if (!force && dedupKey && globalThis.navigator?.locks?.request) {
+        navigator.locks.request(SOUND_STAMP_KEY, { ifAvailable: true }, lock => lock && scheduleNotes())
+          .catch(() => scheduleNotes());
+        return true;
+      }
+      return scheduleNotes();
+    };
+    if (ctx.state === "running") return play();
+    if (document.hidden || typeof ctx.resume !== "function") return false;
+    try {
+      Promise.resolve(ctx.resume()).then(play).catch(() => {});
+      return true;
+    } catch { return false; }
   }
 
   const defaultConnectorName = normalizeConnectorName(transport.defaultConnectorName || "Gemini Bridge") || "Gemini Bridge";
@@ -5635,6 +5649,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let islandHoverTimer = null;
   let islandHovered = false;
   let destroyed = false;
+  const overlayTimers = new Set();
+  function setTimeout(callback, delay) {
+    if (destroyed) return null;
+    const id = globalThis.setTimeout(() => {
+      overlayTimers.delete(id);
+      if (!destroyed) return callback();
+    }, delay);
+    overlayTimers.add(id);
+    return id;
+  }
+  function clearTimeout(id) {
+    overlayTimers.delete(id);
+    globalThis.clearTimeout(id);
+  }
 
   function applyIslandCompactInPlace(compact) {
     const curBar = bottomRoot.querySelector(".gb-bar");
@@ -6415,6 +6443,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const last = responses[responses.length - 1];
       const txt = String(last?.textContent ?? "").trim();
       if (!txt || txt.length > 5000) return false;
+      // 仅排除含多行代码块（<pre> / ~~~）的长日志讨论，允许 Gemini 正常行内 <code>（如 `DEADLINE_EXCEEDED`、`file_access_scope`）
+      if (last.querySelector?.("pre") || txt.includes("~~~") ||
+          !/(?:Gemini\s*Bridge|\bBridge\b|Tailscale|\bFunnel\b|公网隧道|本机\s*MCP)/i.test(txt) ||
+          !/(?:超时|连不上|未连上|没连上|连接失败|无法连接|未收到响应|连接被拒绝|断开|离线|timed?\s*out|failed to connect|unreachable)/i.test(txt)) return false;
       const codeMatch = txt.match(TUNNEL_TIMEOUT_CODE_RE);
       const zhMatch = !codeMatch ? txt.match(TUNNEL_TIMEOUT_ZH_RE) : null;
       if (!codeMatch && !zhMatch) return false;
@@ -6695,6 +6727,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         doc: document,
         pillEl: cachedFound?.pill || findComposerPill(document)?.pill || null,
         targetName,
+        autoGuard: quietAuto ? (editor, expected) =>
+          !destroyed && !document.hidden && state.autoRemention &&
+          location.pathname === activationPath && state.selectedConnectionId === activationCid &&
+          isConnectorActiveNow() && editor === options.editor && editor.isConnected !== false &&
+          getEditorPlainText(editor).trim() === expected && !hasAnyMentionChipInEditor(editor, targetName) : null,
         beforeRestore: shouldFillTicket
           ? async ({ stashedDraft }) => {
               if (destroyed || location.pathname !== activationPath || state.selectedConnectionId !== activationCid) return;
@@ -6770,7 +6807,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const dash = state.dashboard;
     if (!dash || dash?.service?.state !== "ready") return false;
     const curPath = location.pathname || "/";
-    if (isHomeUrlPath(curPath)) return false;
+    if (curPath !== lastPathname || isHomeUrlPath(curPath)) return false;
     if (!isConnectorActiveNow() || state.deactivatedChatPaths.has(curPath)) return false;
 
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
@@ -6797,7 +6834,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.autoRementionTurnKey = turnKey;
     autoRementionPending = true;
     Promise.resolve()
-      .then(() => triggerActivateConnector("", { quietAuto: true, reason: amnesia ? "amnesia" : "per_turn" }))
+      .then(() => {
+        if (destroyed || document.hidden || (location.pathname || "/") !== curPath || getEditorPlainText(editor).trim()) return;
+        return triggerActivateConnector("", { quietAuto: true, editor, reason: amnesia ? "amnesia" : "per_turn" });
+      })
       .catch(() => {})
       .finally(() => {
         autoRementionPending = false;
@@ -7461,6 +7501,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (isHomeUrlPath(curPath)) pendingHomeTicket = null;
       const prevPath = lastPathname;
       lastPathname = curPath;
+      const hadTunnelAlert = Boolean(state.tunnelAlert);
+      state.tunnelAlert = null;
+      state.autoRementionTurnKey = null;
       forceRescan = true;
       // 上一个会话的光晕不能在新会话里继续渐隐。
       state.glowActiveSince = 0;
@@ -7484,7 +7527,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       syncConnectorActiveState(false);
       renderBottom(true);
-      if (state.drawerTab) renderTop();
+      if (state.drawerTab || hadTunnelAlert) renderTop();
     }
 
     // 低频同步主题与弹窗层 z-index（至多 1.5 秒查一次，绝不在 rAF 中反复调 getComputedStyle）
@@ -11683,6 +11726,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.loading = true;
     try {
       const dash = await transport.getDashboard();
+      if (destroyed) return;
       state.dashboard = dash;
       state.transportError = null;
 
@@ -11699,6 +11743,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         needApprovals ? transport.listApprovals().catch(() => ({ items: [] })) : Promise.resolve(null),
         needActivity ? transport.listActivity(null).catch(() => ({ items: [], nextCursor: null })) : Promise.resolve(null),
       ]);
+      if (destroyed) return;
       const prevPending = activeApprovals().length;
       if (appRes) {
         state.approvals = appRes.items ?? [];
@@ -11920,7 +11965,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       setIslandExpanded(false);
     }
     // 兼容输入框未失焦时直接再次点击空框进入下一轮的场景（严格要求真实用户点击）
-    if (transport.mode !== "extension" || event?.isTrusted === true) {
+    if (event?.isTrusted === true && globalThis.navigator?.userActivation?.isActive !== false) {
       const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
       const editor = findComposerEditor(document, pillEl);
       if (editor && (target === editor || editor.contains?.(target))) {
@@ -11932,7 +11977,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const onFocusIn = (event) => {
     if (destroyed) return;
     // 严格仅响应真实用户交互聚焦，绝不响应页面脚本伪造事件，也绝不在后台静默触发 DOM 操作
-    if (transport.mode === "extension" && event?.isTrusted !== true) return;
+    if (event?.isTrusted !== true || globalThis.navigator?.userActivation?.isActive === false) return;
     const target = event?.target;
     if (!target || topHost.contains(target) || bottomHost.contains(target)) return;
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
@@ -11954,7 +11999,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let mutateTimer = null;
   let hiddenConsentTimer = null;
 
+  let lastPollWallClock = Date.now();
   const onVisibilityChange = () => {
+    lastPollWallClock = Date.now();
     if (destroyed) return;
     if (document.hidden) {
       if (trackRaf) {
@@ -12095,7 +12142,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }, 1000);
 
   if (transport.mode === "extension") {
-    let lastPollWallClock = Date.now();
     const scheduleLivePoll = () => {
       if (destroyed) return;
       const busy =
@@ -12111,7 +12157,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         lastPollWallClock = nowTs;
         // 检测系统休眠/合盖唤醒（墙钟跳跃超过 5 分钟）：提醒 Tailscale 用户按需一键刷新隧道
         if (
-          wallGap > 5 * 60 * 1000 &&
+          !document.hidden && wallGap > 5 * 60 * 1000 &&
           state.dashboard?.service?.state === "ready" &&
           isTailscaleServiceOrigin(state.dashboard?.service?.origin || "")
         ) {
@@ -12142,6 +12188,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function destroyOverlay() {
     if (destroyed) return;
     destroyed = true;
+    for (const id of overlayTimers) clearTimeout(id);
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
     unsubSkipStorage?.();
     unsubApprovalSoundStorage?.();
@@ -12184,7 +12231,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearTimeout(hiddenConsentTimer);
     clearInterval(countdownTimer);
     try {
-      approvalAudioCtx?.close?.();
+      Promise.resolve(approvalAudioCtx?.close?.()).catch(() => {});
     } catch {}
     approvalAudioCtx = null;
     topHost.remove();

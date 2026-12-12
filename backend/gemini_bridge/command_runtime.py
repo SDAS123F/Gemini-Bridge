@@ -39,6 +39,16 @@ async def signal_tree(pid, sig):
         await command.wait()
 
 
+def _decode_output(data):
+    lines = []
+    for line in data.splitlines(keepends=True):
+        try:
+            lines.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            lines.append(line.decode("gbk" if os.name == "nt" else "utf-8", "replace"))
+    return "".join(lines)
+
+
 class CommandResult(BaseModel):
     job_id: str
     project: str
@@ -69,8 +79,8 @@ class Job:
         state = "running"
         if self.done.is_set():
             state = self.stop_reason or ("succeeded" if self.proc.returncode == 0 else "failed")
-        out = self.stdout[-tail_bytes:].decode("utf-8", "replace")
-        err = self.stderr[-tail_bytes:].decode("utf-8", "replace")
+        out = _decode_output(self.stdout[-tail_bytes:])
+        err = _decode_output(self.stderr[-tail_bytes:])
         return CommandResult(
             job_id=self.id, project=self.project, cwd=str(self.cwd), state=state,
             exit_code=self.proc.returncode if self.done.is_set() else None,
@@ -160,9 +170,12 @@ class CommandJobs:
                 await asyncio.sleep(.05)
             if job.windows_job is not None:
                 job.windows_job.terminate()
+                deadline = time.monotonic() + 3
                 while job.windows_job.active_processes():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Windows job did not terminate.")
                     await asyncio.sleep(.03)
-                await drains
+                await asyncio.wait_for(drains, 1)
                 return
             await signal_tree(job.proc.pid, signal.SIGTERM)
             try:
@@ -186,7 +199,14 @@ class CommandJobs:
             job.stderr.extend(str(exc).encode("utf-8", "replace"))
         finally:
             if job.windows_job is not None:
-                job.windows_job.close()
+                try:
+                    job.windows_job.close()
+                except Exception as exc:
+                    job.stop_reason = "failed"
+                    job.stderr.extend(str(exc).encode("utf-8", "replace"))
+                if not drains.done():
+                    drains.cancel()
+                await asyncio.gather(drains, return_exceptions=True)
             job.finished = time.monotonic()
             job.done.set()
             finished = [key for key, value in self.jobs.items() if value.done.is_set()]
@@ -199,7 +219,10 @@ class CommandJobs:
                 job.stop_reason = reason
             if job.windows_job is not None:
                 if job.proc.returncode is None:
-                    job.windows_job.terminate()
+                    try:
+                        job.windows_job.terminate()
+                    except Exception as exc:
+                        job.stderr.extend(str(exc).encode("utf-8", "replace"))
                     # The launched process may still be starting the shell.
                     if job.proc.returncode is None:
                         try:

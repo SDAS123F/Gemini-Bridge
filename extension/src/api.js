@@ -121,11 +121,10 @@ function scheduleNativeIdleClose() {
 }
 
 function detachNativePort(port, reasonMessage = "") {
-  if (nativePool.port === port) {
-    nativePool.port = null;
-    nativePool.host = null;
-    nativePool.usedCount = 0;
-  }
+  if (nativePool.port !== port) return;
+  nativePool.port = null;
+  nativePool.host = null;
+  nativePool.usedCount = 0;
   clearNativeIdleTimer();
   try {
     port?.disconnect?.();
@@ -134,7 +133,8 @@ function detachNativePort(port, reasonMessage = "") {
   if (active && active.port === port) {
     nativePool.active = null;
     clearTimeout(active.timer);
-    if (active.wasReused && !active.retried) {
+    if (active.wasReused && !active.retried &&
+        ["dashboard.get", "activity.list", "approvals.list", "path.read_attachment"].includes(active.payload.op)) {
       // 长连接被系统/空闲回收时静默重连重试 1 次
       active.retried = true;
       nativePool.queue.unshift(active);
@@ -205,7 +205,7 @@ function pumpNativeQueue() {
   } catch (err) {
     const info = classifyNativeError(err?.message ?? err);
     next.reject(Object.assign(new Error(info.message), { code: info.code }));
-    pumpNativeQueue();
+    queueMicrotask(pumpNativeQueue);
     return;
   }
   if (!conn?.port) {
@@ -214,7 +214,7 @@ function pumpNativeQueue() {
         code: "unavailable",
       })
     );
-    pumpNativeQueue();
+    queueMicrotask(pumpNativeQueue);
     return;
   }
   next.port = conn.port;
