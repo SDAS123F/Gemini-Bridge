@@ -5256,6 +5256,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 风险勾选确认框状态：{ kind: "auto_all" | "skip_web", checked: boolean } | null
     riskConfirm: null,
+    sessionTicketsSaving: false,
     // 公网隧道断连/休眠唤醒提醒状态
     tunnelAlert: null,
     dismissedTunnelAlertKeys: new Set(),
@@ -5776,11 +5777,43 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Math.round(cjk * 0.72 + other * 0.28);
   }
 
+  const CHAT_STARTED_KEY = "gemini_bridge_chat_started_v1";
+  const chatStartedAtByPath = new Map();
+  try {
+    const rawStarted = globalThis.localStorage?.getItem(CHAT_STARTED_KEY);
+    if (rawStarted) {
+      const parsed = JSON.parse(rawStarted);
+      if (parsed && typeof parsed === "object") {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof k === "string" && k.startsWith("/") && Number.isFinite(v) && v > 0) {
+            chatStartedAtByPath.set(k, Number(v));
+          }
+        }
+      }
+    }
+  } catch {}
+
+  function ensureChatStartedAt(pathname, turns, nowMs) {
+    if (!pathname || isHomeUrlPath(pathname)) return 0;
+    const existing = chatStartedAtByPath.get(pathname);
+    if (existing) return existing;
+    // 新对话首次进入时预留 5 秒宽限，兼容首条消息跳转路径瞬间已触发的工具调用，同时隔离更早其他对话的历史载荷
+    const started = turns <= 1 ? nowMs - 5000 : nowMs;
+    chatStartedAtByPath.set(pathname, started);
+    try {
+      const entries = [...chatStartedAtByPath.entries()].slice(-100);
+      globalThis.localStorage?.setItem(CHAT_STARTED_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {}
+    return started;
+  }
+
   let ctxMetricsCache = null;
   function estimateGeminiContextMetrics(force = false) {
     const limit = ctxLimitTokens;
-    const recentToolCalls = Array.isArray(state.activities) ? Math.min(state.activities.length, 40) : 0;
-    const cacheKey = `${location.pathname || "/"}|${limit}|${recentToolCalls}`;
+    const curPath = location.pathname || "/";
+    const acts = Array.isArray(state.activities) ? state.activities : [];
+    const latestActId = acts[0]?.id || "";
+    const cacheKey = `${curPath}|${limit}|${acts.length}|${latestActId}`;
     const now = Date.now();
     if (!force && ctxMetricsCache && ctxMetricsCache.key === cacheKey && now - ctxMetricsCache.at < 2500) {
       return ctxMetricsCache.value;
@@ -5822,8 +5855,30 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         collect(modelNodes, false);
       }
     } catch {}
-    // 近期工具调用载荷估算（每轮活跃工具调用约贡献 ~850 tokens）
-    const toolTokens = turns > 0 ? Math.min(recentToolCalls, turns * 5) * 850 : 0;
+    // 工具载荷按当前对话隔离 + 优先累加后端真实返回值估算的 estTokens（不存正文，老记录回退 850）
+    let toolTokens = 0;
+    let toolCallsCount = 0;
+    let usedExactTokens = false;
+    if (turns > 0 && !isHomeUrlPath(curPath)) {
+      const chatStartedAt = ensureChatStartedAt(curPath, turns, now);
+      for (const a of acts) {
+        if (!a || a.action === "policy.save" || a.action === "policy_save") continue;
+        const aPath = typeof a.sessionPath === "string" ? a.sessionPath.trim() : "";
+        if (aPath) {
+          if (aPath !== curPath) continue;
+        } else {
+          const createdMs = a.createdAt ? Date.parse(a.createdAt) : NaN;
+          if (!Number.isFinite(createdMs) || createdMs < chatStartedAt) continue;
+        }
+        toolCallsCount += 1;
+        if (typeof a.estTokens === "number" && Number.isFinite(a.estTokens) && a.estTokens >= 0) {
+          toolTokens += a.estTokens;
+          usedExactTokens = true;
+        } else {
+          toolTokens += 850;
+        }
+      }
+    }
     const imageTokens = Math.min(imageCount, 30) * 260;
     const totalTokens = baseTokens + textTokens + toolTokens + imageTokens;
     const pct = Math.min(100, (totalTokens / limit) * 100);
@@ -5833,6 +5888,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       baseTokens,
       textTokens,
       toolTokens,
+      toolCallsCount,
+      usedExactTokens,
       imageTokens,
       totalTokens,
       limitTokens: limit,
@@ -6194,7 +6251,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.workspaceAddForm = null;
     state.removingProjectConfirmId = null;
     state.connectorPicker = null;
-    if (tab === "records" || tab === "notes") {
+    if (tab === "records" || tab === "notes" || tab === "context") {
       refreshAll(false, true);
     }
     renderAll();
@@ -9565,6 +9622,63 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]);
           adv.append(connectorBox);
 
+          if (dash?.capabilities?.sessionTicketsToggle && typeof transport.setSessionTicketsDisabled === "function") {
+            const ticketsDisabled =
+              typeof dash?.preferences?.disableSessionTickets === "boolean"
+                ? dash.preferences.disableSessionTickets
+                : !dash?.capabilities?.sessionTickets;
+            const ticketsToggle = el("button", {
+              type: "button",
+              class: "gb-toggle-pill",
+              role: "switch",
+              "data-action": "toggle-disable-session-tickets",
+              "aria-checked": String(ticketsDisabled),
+              "aria-label": "免会话编号（关闭 GB-... 凭证填入）",
+              disabled: state.sessionTicketsSaving,
+            });
+            ticketsToggle.addEventListener("click", async () => {
+              if (state.sessionTicketsSaving) return;
+              const nextDisabled = !ticketsDisabled;
+              state.sessionTicketsSaving = true;
+              renderTop();
+              try {
+                await transport.setSessionTicketsDisabled(nextDisabled);
+                if (destroyed) return;
+                showToast(
+                  nextDisabled
+                    ? "已关闭会话编号（GB-...），无需再填入凭证（已持久保存）"
+                    : "已开启会话编号（GB-...）按对话隔离权限",
+                  "ok"
+                );
+                await refreshAll(false, true);
+              } catch (err) {
+                if (!destroyed) showToast(err?.message || "保存会话编号设置失败", "error");
+              } finally {
+                if (!destroyed) {
+                  state.sessionTicketsSaving = false;
+                  renderAll();
+                }
+              }
+            });
+            adv.append(
+              el("div", { class: "gb-switch-row", "data-on": String(ticketsDisabled), style: "margin-top:8px;" }, [
+                el("div", { class: "gb-switch-left" }, [
+                  el("span", { class: "gb-icon-badge", "data-tone": ticketsDisabled ? "cobalt" : "neutral" }, [
+                    svgIcon("key", 13),
+                  ]),
+                  el("div", { class: "gb-switch-info" }, [
+                    el("div", { class: "gb-switch-title", text: "免会话编号（关闭 GB-... 凭证）" }),
+                    el("div", {
+                      style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
+                      text: "开启后不再要求在对话首句填入「会话编号：GB-...」，通过桌面快捷方式启动也持久生效",
+                    }),
+                  ]),
+                ]),
+                ticketsToggle,
+              ])
+            );
+          }
+
           body.append(adv);
         }
       }
@@ -9623,7 +9737,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             el("span", { class: "gb-ctx-stat-v", text: formatTokensShort(m.textTokens + m.imageTokens) }),
           ]),
           el("div", { class: "gb-ctx-stat" }, [
-            el("span", { class: "gb-ctx-stat-k", text: "工具与底噪" }),
+            el("span", { class: "gb-ctx-stat-k", text: m.toolCallsCount > 0 ? `工具(${m.toolCallsCount}次)+底噪` : "工具与底噪" }),
             el("span", { class: "gb-ctx-stat-v", text: formatTokensShort(m.baseTokens + m.toolTokens) }),
           ]),
         ]),
@@ -11737,7 +11851,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         !silent ||
         (dash?.pendingCount ?? 0) > 0 ||
         state.approvals.some((a) => a.status === "pending" || a.status === "running");
-      const needActivity = !silent || state.drawerTab === "records" || !hasDashSummary;
+      const latestCallId = dash?.lastToolCall?.id || "";
+      const hasNewToolCall = Boolean(state.lastToolCallSeeded && latestCallId && !state.seenToolCallIds.has(latestCallId));
+      const needActivity = !silent || state.drawerTab === "records" || state.drawerTab === "context" || !hasDashSummary || hasNewToolCall;
 
       const [appRes, actRes] = await Promise.all([
         needApprovals ? transport.listApprovals().catch(() => ({ items: [] })) : Promise.resolve(null),

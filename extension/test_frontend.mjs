@@ -3861,4 +3861,141 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh)");
+// ============================================================
+// 20. 社区反馈三项增强：后端 estTokens 精准累加 + 按当前对话隔离载荷 + 高级设置「免会话编号」开关
+// ============================================================
+{
+  const savedLoc = globalThis.location;
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const origLocalStorage = globalThis.localStorage;
+  const origSessionStorage = globalThis.sessionStorage;
+
+  const storeMap = new Map();
+  const makeStorageObj = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+  globalThis.localStorage = makeStorageObj(storeMap);
+  globalThis.sessionStorage = makeStorageObj(new Map());
+
+  const scene = makeGeminiMentionScene(["Gemini Bridge"], "");
+  const doc = scene.doc;
+  const u1 = new MockElement("user-query");
+  u1.textContent = "帮我读一下这本长篇小说大纲";
+  doc.body.children[0].append(u1);
+  const m1 = new MockElement("model-response");
+  m1.textContent = "好的，已经读取完毕。";
+  doc.body.children[0].append(m1);
+
+  globalThis.document = doc;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/novel-chat-new" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let disableTicketsState = false;
+  let setTicketsCalls = [];
+  const nowIso = new Date().toISOString();
+  const oldIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const mockActivities = [
+    // 当前对话的大文件读取（后端真实估算 24,000 tokens）
+    { id: "a1", action: "machine_read", status: "succeeded", createdAt: nowIso, summary: "read novel", estTokens: 24000, sessionPath: "/app/novel-chat-new" },
+    // 当前对话无 sessionPath 的老模式刚发生调用（回退 850）
+    { id: "a2", action: "machine_inspect", status: "succeeded", createdAt: nowIso, summary: "inspect", estTokens: null, sessionPath: null },
+    // 别的对话留下的大文件调用（必须隔离排除）
+    { id: "a3", action: "machine_read", status: "succeeded", createdAt: nowIso, summary: "other chat", estTokens: 50000, sessionPath: "/app/other-chat" },
+    // 10 分钟前旧对话留下的无 sessionPath 调用（必须按对话开启时间隔离排除）
+    { id: "a4", action: "machine_read", status: "succeeded", createdAt: oldIso, summary: "stale chat", estTokens: 40000, sessionPath: null },
+  ];
+
+  const ov = mountGeminiBridgeOverlay({
+    transport: {
+      mode: "extension",
+      browserKind: "chromium",
+      defaultConnectorName: "Gemini Bridge",
+      setSessionTicketsDisabled: async (v) => {
+        setTicketsCalls.push(Boolean(v));
+        disableTicketsState = Boolean(v);
+        return { disableSessionTickets: disableTicketsState, sessionTickets: !disableTicketsState };
+      },
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645 },
+        enforcement: "active",
+        capabilities: {
+          command: true,
+          workspaceAdd: true,
+          pathReveal: true,
+          sessionTickets: !disableTicketsState,
+          sessionModes: !disableTicketsState,
+          sessionTicketsToggle: true,
+        },
+        preferences: { disableSessionTickets: disableTicketsState },
+        connections: [{ id: "conn_1", label: "Gemini Web" }],
+        projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+        plugins: [],
+        policies: [
+          {
+            projectId: "demo",
+            connectionId: "conn_1",
+            revision: 1,
+            policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+          },
+        ],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+        ownerNotes: [],
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: mockActivities, nextCursor: null }),
+    },
+    theme: "light",
+    shadowMode: "open",
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
+
+    // 20A. 打开上下文抽屉：仅计入当前对话 2 次调用（24000 + 850 = 24850），加上 12000 底噪约 37K，绝不包含其他对话的 90K
+    ov.openDrawer("context");
+    await new Promise((r) => setTimeout(r, 30));
+    const ctxText = topShadow?.textContent || "";
+    assert.ok(ctxText.includes("工具(2次)+底噪"), `应准确显示当前对话 2 次工具调用，实际: ${ctxText}`);
+    assert.ok(ctxText.includes("37K"), `工具与底噪应精确累加 estTokens（约 37K），实际: ${ctxText}`);
+    assert.ok(!ctxText.includes("127K") && !ctxText.includes("87K"), "绝不能把别的对话或历史旧对话的工具载荷混入当前新对话");
+
+    // 20B. 打开设置 -> 展开「更多设置」-> 切换「免会话编号（关闭 GB-... 凭证）」开关
+    ov.openDrawer("settings");
+    await new Promise((r) => setTimeout(r, 25));
+    const moreBtn = topShadow?.querySelector(".gb-more-toggle");
+    assert.ok(moreBtn, "设置抽屉应存在「更多设置」展开按钮");
+    moreBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const ticketsBtn = topShadow?.querySelector('[data-action="toggle-disable-session-tickets"]');
+    assert.ok(ticketsBtn, "高级设置中应渲染「免会话编号（关闭 GB-... 凭证）」开关");
+    assert.equal(ticketsBtn.getAttribute("aria-checked"), "false");
+
+    ticketsBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(setTicketsCalls, [true], "点击开关应调用 transport.setSessionTicketsDisabled(true)");
+    const ticketsBtnAfter = topShadow?.querySelector('[data-action="toggle-disable-session-tickets"]');
+    assert.equal(ticketsBtnAfter?.getAttribute("aria-checked"), "true", "保存后开关状态应刷新为 true");
+  } finally {
+    ov.destroy();
+    globalThis.localStorage = origLocalStorage;
+    globalThis.sessionStorage = origSessionStorage;
+    globalThis.location = savedLoc;
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets)");

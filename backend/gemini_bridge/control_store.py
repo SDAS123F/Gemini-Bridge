@@ -46,7 +46,8 @@ class Store(NoteRouting):
                 CREATE INDEX IF NOT EXISTS owner_notes_queue ON owner_notes(status,created_at);
                 CREATE TABLE IF NOT EXISTS activity(
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, aid TEXT, cid TEXT, project TEXT,
-                    action TEXT, status TEXT, created REAL, summary TEXT, log TEXT);
+                    action TEXT, status TEXT, created REAL, summary TEXT, log TEXT,
+                    est_tokens INTEGER, chat_path TEXT);
                 CREATE TABLE IF NOT EXISTS active_tool_calls(
                     instance TEXT NOT NULL, id TEXT NOT NULL, project TEXT NOT NULL,
                     action TEXT NOT NULL, started REAL NOT NULL, summary TEXT, chat_path TEXT,
@@ -75,6 +76,11 @@ class Store(NoteRouting):
                     db.execute(f"ALTER TABLE {tbl} ADD COLUMN summary TEXT")
                 if "chat_path" not in tcols:
                     db.execute(f"ALTER TABLE {tbl} ADD COLUMN chat_path TEXT")
+            act_cols = {row["name"] for row in db.execute("PRAGMA table_info(activity)").fetchall()}
+            if "est_tokens" not in act_cols:
+                db.execute("ALTER TABLE activity ADD COLUMN est_tokens INTEGER")
+            if "chat_path" not in act_cols:
+                db.execute("ALTER TABLE activity ADD COLUMN chat_path TEXT")
 
     @contextmanager
     def tx(self):
@@ -308,18 +314,23 @@ class Store(NoteRouting):
             self.finish(db, row, "stale", "项目权限已更新，请重新发起请求。")
 
     @staticmethod
-    def event(db, aid, cid, project, action, status, summary, log=None):
+    def event(db, aid, cid, project, action, status, summary, log=None, *, est_tokens=None, chat_path=None):
+        tokens_val = int(est_tokens) if isinstance(est_tokens, (int, float)) and est_tokens >= 0 else None
+        path_val = str(chat_path).strip() if isinstance(chat_path, str) and chat_path.strip() else None
         db.execute(
-            "INSERT INTO activity(aid,cid,project,action,status,created,summary,log) VALUES (?,?,?,?,?,?,?,?)",
-            (aid, cid, project, action, status, time.time(), summary, log),
+            "INSERT INTO activity(aid,cid,project,action,status,created,summary,log,est_tokens,chat_path) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (aid, cid, project, action, status, time.time(), summary, log, tokens_val, path_val),
         )
 
-    def finish(self, db, row, status, summary, result=None, log=None):
+    def finish(self, db, row, status, summary, result=None, log=None, *, est_tokens=None, chat_path=None):
         db.execute(
             "UPDATE approvals SET status=?,result=?,args=NULL,snapshot=NULL WHERE id=?",
             (status, result, row["id"]),
         )
-        self.event(db, row["id"], row["cid"], row["project"], row["action"], status, summary, log)
+        self.event(
+            db, row["id"], row["cid"], row["project"], row["action"], status, summary, log,
+            est_tokens=est_tokens, chat_path=chat_path,
+        )
 
     def expire(self, db):
         for row in db.execute(
@@ -689,6 +700,8 @@ class Store(NoteRouting):
                     "createdAt": stamp(r["created"]),
                     "summary": r["summary"],
                     "log": r["log"],
+                    "estTokens": r["est_tokens"],
+                    "sessionPath": r["chat_path"],
                 }
                 for r in rows[:30]
             ],

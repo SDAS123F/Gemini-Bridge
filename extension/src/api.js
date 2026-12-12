@@ -328,6 +328,8 @@ export const applyRepoUpdate = (downloadUrl, targetVersion = "") =>
 
 export const refreshTunnel = () => request("tunnel.refresh");
 
+export const setBridgePreferences = (prefs) => request("settings.set", prefs);
+
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 

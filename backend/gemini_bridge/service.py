@@ -17,7 +17,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import PlainTextResponse
 
 from .workspace_admin import WorkspaceAdmin
-from .settings import write_json
+from .settings import session_tickets_disabled, write_json
 from .command_runtime import register_commands
 from .files import add_file_tools, make_download_handler, make_upload_handler
 from .git_tools import add_git_tools
@@ -39,11 +39,11 @@ _WINDOWS_SCREENSHOT_INSTRUCTIONS = (
 )
 
 
-def _session_tickets_disabled() -> bool:
-    return os.environ.get("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS", "").strip().lower() in ("1", "true", "yes", "on")
+def _session_tickets_disabled(directory=None) -> bool:
+    return session_tickets_disabled(directory)
 
 
-def server_instructions(platform: str | None = None) -> str:
+def server_instructions(platform: str | None = None, state_path=None) -> str:
     """按运行平台拼接全局 MCP 指令，仅在 Windows 下附带窗口截图说明。"""
     target_platform = sys.platform if platform is None else platform
     windows_hint = _WINDOWS_SCREENSHOT_INSTRUCTIONS if target_platform == "win32" else ""
@@ -60,7 +60,7 @@ def server_instructions(platform: str | None = None) -> str:
     )
     session_ticket_clause = (
         ""
-        if _session_tickets_disabled()
+        if _session_tickets_disabled(state_path)
         else (
             "用户在本聊天提供「会话编号」（例如 GB-XXXX-XXXX-XXXX）后，每次工具调用均须原样填入 session_id 参数，包括审批查询。"
             "若提示缺少会话编号或凭证，请用户点「填入凭证」并发送后再重试。"
@@ -236,7 +236,7 @@ def build_app(
     projects = Projects(state / "projects.json", root, state)
     secret_cid = None
     active_secret = None
-    instructions = server_instructions()
+    instructions = server_instructions(state_path=state)
     if auth_mode == "secret-url":
         active_secret = secret_token or ensure_secret_url_token(state)
         secret_cid = secret_connection_id(active_secret)
@@ -294,7 +294,7 @@ def build_app(
 
         register_window_screenshot(extensions)
     extensions.capabilities["command"] = True
-    tickets_enabled = not _session_tickets_disabled()
+    tickets_enabled = not _session_tickets_disabled(state)
     extensions.capabilities["sessionTickets"] = tickets_enabled
     extensions.capabilities["sessionModes"] = tickets_enabled
     extensions.load(plugins)

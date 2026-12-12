@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from . import __plus_repo__, __plus_version__, __version__
 from .control_store import Problem, Store
-from .settings import read_json, state_dir, state_lock, StateBusy
+from .settings import read_json, session_tickets_disabled, state_dir, state_lock, StateBusy, write_preferences
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
@@ -136,11 +136,17 @@ def dashboard(directory, store, instance, service):
         data = (
             store.catalog(instance) if store else read_json(directory / "projects.json", {"projects": {}, "default": None})
         )
-        capabilities = dict(data.get("capabilities", {}), workspaceAdd=bool(data.get("workspaceEndpoint")),
+        raw_caps = dict(data.get("capabilities", {})) if store else {}
+        tickets_disabled = session_tickets_disabled(directory)
+        if store and "sessionTickets" in raw_caps:
+            raw_caps["sessionTickets"] = not tickets_disabled
+            raw_caps["sessionModes"] = not tickets_disabled
+        capabilities = dict(raw_caps, workspaceAdd=bool(data.get("workspaceEndpoint")),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             pathAttach=bool(data.get("revealSupported")),
                             repoUpdate=True,
+                            sessionTicketsToggle=True,
                             tunnelRefresh=is_tailscale_origin(service.get("origin", "")),
                             plusVersion=__plus_version__,
                             plusRepo=__plus_repo__) if store else {}
@@ -173,6 +179,9 @@ def dashboard(directory, store, instance, service):
         "mode": "local",
         "plugins": plugins,
         "capabilities": capabilities,
+        "preferences": {
+            "disableSessionTickets": session_tickets_disabled(directory),
+        },
         "ownerNotes": store.list_notes(10) if store else [],
         "chatSessions": store.list_chat_sessions(instance) if store else [],
         **summary,
@@ -191,6 +200,7 @@ def dispatch(request, directory=None):
         "repo.check_update": set(),
         "repo.apply_update": {"downloadUrl"},
         "tunnel.refresh": set(),
+        "settings.set": {"disableSessionTickets"},
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -232,17 +242,26 @@ def dispatch(request, directory=None):
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":
-            if not store.catalog(instance).get("capabilities", {}).get("sessionTickets"):
-                return error("unavailable", "请先更新正在运行的本机助手。")
+            if session_tickets_disabled(directory) or "sessionTickets" not in store.catalog(instance).get("capabilities", {}):
+                return error("unavailable", "当前已关闭会话编号或本机助手不支持。")
             lookup = request.get("lookupOnly", False)
             if type(lookup) is not bool:
                 return error("invalid_request", "无效的查询参数。")
             data = store.chat_ticket(instance, request["cid"], request["path"], request.get("draftToken"),
                                      lookup_only=lookup)
         elif op == "session.mode":
-            if not store.catalog(instance).get("capabilities", {}).get("sessionModes"):
-                return error("unavailable", "请先更新正在运行的本机助手。")
+            if session_tickets_disabled(directory) or "sessionModes" not in store.catalog(instance).get("capabilities", {}):
+                return error("unavailable", "当前已关闭会话编号或本机助手不支持。")
             data = store.set_chat_mode(instance, request["cid"], request["path"], request["mode"])
+        elif op == "settings.set":
+            disable_val = request.get("disableSessionTickets")
+            if type(disable_val) is not bool:
+                return error("invalid_request", "无效的设置值。")
+            write_preferences({"disableSessionTickets": disable_val}, directory)
+            data = {
+                "disableSessionTickets": disable_val,
+                "sessionTickets": not disable_val,
+            }
         elif op == "notes.enqueue":
             data = {"note": store.enqueue_note(request["text"], cid=request.get("cid", "*"),
                                                mode=request.get("mode", "note"), sender=request.get("from", "owner"),

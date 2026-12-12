@@ -174,6 +174,12 @@
       }
       return sendOp("tunnel.refresh");
     },
+    setSessionTicketsDisabled: async (disabled) => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动切换「免会话编号」开关。"), { code: "invalid_request" });
+      }
+      return sendOp("settings.set", { disableSessionTickets: Boolean(disabled) });
+    },
     reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),

@@ -17,6 +17,7 @@ import {
   listActivity,
   listApprovals,
   saveProjectPolicy,
+  setBridgePreferences,
   setSessionMode,
   stopCall,
 } from "./api.js";
@@ -90,6 +91,9 @@ async function handleOperation(message, sender) {
     case "tunnel.refresh":
       invalidateDashboardCache();
       return refreshTunnel();
+    case "settings.set":
+      invalidateDashboardCache();
+      return setBridgePreferences({ disableSessionTickets: Boolean(message.disableSessionTickets) });
     case "repo.reload_extension":
       setTimeout(() => {
         try {

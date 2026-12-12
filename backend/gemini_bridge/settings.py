@@ -8,6 +8,33 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 DEFAULT_PORT = 47645
+PREFERENCES_FILENAME = "preferences.json"
+
+
+def read_preferences(directory=None) -> dict:
+    base = Path(directory) if directory is not None else state_dir()
+    try:
+        raw = read_json(base / PREFERENCES_FILENAME, {})
+    except (OSError, ValueError):
+        return {}
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def write_preferences(updates: dict, directory=None) -> dict:
+    base = Path(directory) if directory is not None else state_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    prefs = read_preferences(base)
+    prefs.update(updates)
+    write_json(base / PREFERENCES_FILENAME, prefs)
+    return prefs
+
+
+def session_tickets_disabled(directory=None) -> bool:
+    if directory is not None:
+        prefs = read_preferences(directory)
+        if isinstance(prefs.get("disableSessionTickets"), bool):
+            return prefs["disableSessionTickets"]
+    return os.environ.get("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def state_dir():

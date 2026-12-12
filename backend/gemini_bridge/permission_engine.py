@@ -17,6 +17,7 @@ from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
 from .files import before_publish, path_bindings
 from .permission_scope import Resolver, Scope, file_stamp, preview
+from .settings import session_tickets_disabled
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
 logger = logging.getLogger(__name__)
@@ -26,8 +27,48 @@ _ACTIVE_APPROVAL_STATES = ("pending", "approved", "running")
 _MAX_APPROVAL_WAIT_SECONDS = 45.0
 
 
-def _session_tickets_disabled() -> bool:
-    return os.environ.get("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS", "").strip().lower() in ("1", "true", "yes", "on")
+def _session_tickets_disabled(directory=None) -> bool:
+    return session_tickets_disabled(directory)
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    cjk = 0
+    other = 0
+    for ch in text:
+        code = ord(ch)
+        if (0x4E00 <= code <= 0x9FFF) or (0x3400 <= code <= 0x4DBF) or (0x3000 <= code <= 0x30FF) or (0xFF00 <= code <= 0xFFEF):
+            cjk += 1
+        else:
+            other += 1
+    return round(cjk * 0.72 + other * 0.28)
+
+
+def estimate_result_tokens(result) -> int:
+    """估算单次 MCP 工具返回值占用的上下文 Token 数（仅返回整数，不落盘正文）。"""
+    if result is None:
+        return 0
+    total = 0
+    try:
+        content = getattr(result, "content", None)
+        if isinstance(content, (list, tuple)) and content:
+            for item in content:
+                txt = getattr(item, "text", None)
+                if isinstance(txt, str) and txt:
+                    total += _estimate_text_tokens(txt)
+                elif getattr(item, "type", None) == "image" or getattr(item, "mimeType", None):
+                    total += 260
+        structured = getattr(result, "structuredContent", None)
+        if total == 0 and structured is not None:
+            total += _estimate_text_tokens(json.dumps(structured, ensure_ascii=False))
+        if total == 0 and isinstance(result, str):
+            total += _estimate_text_tokens(result)
+    except Exception:
+        return 0
+    if total <= 0:
+        return 0
+    return min(500000, total + 60)
 
 
 def resolve_approval_wait_seconds(explicit: float | None = None) -> float:
@@ -61,7 +102,9 @@ class ProtectedMCP(FastMCP):
             "type": "object", "required": ["interrupted_by_owner", "_owner_messages"],
             "properties": {"interrupted_by_owner": {"const": True}, "_owner_messages": messages},
         }
-        tickets_disabled = _session_tickets_disabled()
+        perms = getattr(self, "permissions", None)
+        state_path = Path(perms.store.path).resolve().parent if perms and getattr(perms, "store", None) else None
+        tickets_disabled = _session_tickets_disabled(state_path)
         for tool in tools:
             if not tickets_disabled:
                 tool.inputSchema = {**tool.inputSchema, "properties": {
@@ -208,9 +251,10 @@ class Permissions:
         arguments = dict(arguments or {})
         session_id = arguments.pop("session_id", None)
         legacy_token = arguments.pop("session_token", None)
+        state_path = Path(self.store.path).resolve().parent
         session = (
             None
-            if _session_tickets_disabled()
+            if _session_tickets_disabled(state_path)
             else self.store.check_chat_ticket(cid, session_id if session_id is not None else legacy_token)
         )
         with self.projects.snapshot():
@@ -378,7 +422,11 @@ class Permissions:
             summary = self._activity_summary(name, a, scope)
             if state in ("running", "pending"):
                 summary = f"{summary} · {state}"
-            self.store.event(db, None, cid, scope.project, name, status, summary, log)
+            self.store.event(
+                db, None, cid, scope.project, name, status, summary, log,
+                est_tokens=estimate_result_tokens(result),
+                chat_path=session["path"] if session else None,
+            )
         return result
 
     @staticmethod
@@ -687,7 +735,10 @@ class Permissions:
         with self.store.tx() as db:
             status = state if state in ("failed", "interrupted") else "succeeded"
             self.store.finish(
-                db, row, status, self._activity_summary(name, args, scope) + " · " + state, result.model_dump_json(), log
+                db, row, status, self._activity_summary(name, args, scope) + " · " + state,
+                result.model_dump_json(), log,
+                est_tokens=estimate_result_tokens(result),
+                chat_path=cur_sess["path"] if cur_sess else None,
             )
 
     async def worker(self):
