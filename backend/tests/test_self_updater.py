@@ -42,13 +42,13 @@ class SelfUpdaterTests(unittest.TestCase):
                 nonlocal calls
                 calls += 1
                 return {
-                    "tag_name": "v0.1.6-plus.2",
-                    "name": "Plus 2",
-                    "html_url": "https://github.com/SDAS123F/Gemini-Bridge/releases/tag/v0.1.6-plus.2",
+                    "tag_name": "v0.1.6-plus.99",
+                    "name": "Plus 99",
+                    "html_url": "https://github.com/SDAS123F/Gemini-Bridge/releases/tag/v0.1.6-plus.99",
                     "assets": [
                         {
-                            "name": "Gemini-Bridge-Antigravity版-v0.1.6-plus.2.zip",
-                            "browser_download_url": "https://github.com/SDAS123F/Gemini-Bridge/releases/download/v0.1.6-plus.2/pkg.zip",
+                            "name": "Gemini-Bridge-Antigravity-v0.1.6-plus.99.zip",
+                            "browser_download_url": "https://github.com/SDAS123F/Gemini-Bridge/releases/download/v0.1.6-plus.99/pkg.zip",
                         }
                     ],
                 }
@@ -89,14 +89,14 @@ class SelfUpdaterTests(unittest.TestCase):
             def fake_download(_url: str, dest: Path) -> None:
                 buf = io.BytesIO()
                 with zipfile.ZipFile(buf, "w") as zf:
-                    zf.writestr("Gemini-Bridge-Antigravity-v0.1.6-plus.2/source/backend/gemini_bridge/service.py", "NEW_SRV")
-                    zf.writestr("Gemini-Bridge-Antigravity-v0.1.6-plus.2/extension-chromium/bridge_overlay.js", "NEW_EXT")
+                    zf.writestr("Gemini-Bridge-Antigravity-v0.1.6-plus.99/source/backend/gemini_bridge/service.py", "NEW_SRV")
+                    zf.writestr("Gemini-Bridge-Antigravity-v0.1.6-plus.99/extension-chromium/bridge_overlay.js", "NEW_EXT")
                 dest.write_bytes(buf.getvalue())
 
             applied = self_updater.apply_plus_update(
                 state_dir,
-                "https://github.com/SDAS123F/Gemini-Bridge/releases/download/v0.1.6-plus.2/pkg.zip",
-                target_version="0.1.6-plus.2",
+                "https://github.com/SDAS123F/Gemini-Bridge/releases/download/v0.1.6-plus.99/pkg.zip",
+                target_version="0.1.6-plus.99",
                 source_root=source_root,
                 ext_dest=ext_dest,
                 downloader=fake_download,
@@ -107,9 +107,9 @@ class SelfUpdaterTests(unittest.TestCase):
             self.assertEqual((ext_dest / "bridge_overlay.js").read_text(encoding="utf-8"), "NEW_EXT")
             self.assertEqual(user_ps1.read_text(encoding="utf-8"), "# USER_KEEP")
 
-            # 更新后再次缓存检查，版本号已升至 0.1.6-plus.2，不应再误报有更新
+            # 更新后再次缓存检查，版本号已升至 0.1.6-plus.99，不应再误报有更新
             after = self_updater.check_plus_update(state_dir, force=False)
-            self.assertEqual(after["currentVersion"], "0.1.6-plus.2")
+            self.assertEqual(after["currentVersion"], "0.1.6-plus.99")
             self.assertFalse(after["hasUpdate"])
 
     def test_native_dispatch_wires_check_and_apply_update(self):
