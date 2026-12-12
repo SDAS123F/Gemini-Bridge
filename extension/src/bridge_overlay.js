@@ -6552,12 +6552,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           triggerActivateMorph();
         }
         if (quietAuto) {
-          if (res.status === "activated") {
-            const note =
-              reason === "amnesia"
-                ? `检测到模型忘记工作区，已自动续挂「${res.name}」`
-                : `长对话护航：已自动续挂「${res.name}」以保持全机工作区模式`;
-            showToast(note, "ok");
+          if (res.status === "activated" && reason === "amnesia") {
+            showToast(`检测到模型忘记工作区，已自动续挂「${res.name}」`, "ok");
           }
         } else if (shouldFillTicket && !ticketFilledInHook) {
           await fillCurrentChatTicket(activationPath, activationCid);
@@ -6624,19 +6620,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return false;
     }
 
-    const { userTurns, lastMentionTurn } = inspectChatTurns(document, targetName);
-    const effectiveLastMention = Math.max(lastMentionTurn, getMentionTurn(curPath));
-    const turnsSinceMention = userTurns - effectiveLastMention;
+    const { userTurns } = inspectChatTurns(document, targetName);
     const amnesia = !state.domMcpCalling && (dash?.activeCalls?.length ?? 0) === 0 && detectModelWorkspaceAmnesia(document);
-    const periodicDue = userTurns >= 3 && turnsSinceMention >= 2;
-    if (!amnesia && !periodicDue) return false;
+    // 已激活会话只要进入第 1 轮之后的后续轮次（或检测到失忆），真人点击空框即顺手补挂一次 @
+    if (userTurns < 1 && !amnesia) return false;
 
     const turnKey = `${curPath}#${userTurns}`;
     if (state.autoRementionTurnKey === turnKey) return false;
     state.autoRementionTurnKey = turnKey;
     autoRementionPending = true;
     Promise.resolve()
-      .then(() => triggerActivateConnector("", { quietAuto: true, reason: amnesia ? "amnesia" : "periodic" }))
+      .then(() => triggerActivateConnector("", { quietAuto: true, reason: amnesia ? "amnesia" : "per_turn" }))
       .catch(() => {})
       .finally(() => {
         autoRementionPending = false;
@@ -9032,12 +9026,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           role: "switch",
           "data-action": "toggle-auto-remention",
           "aria-checked": String(state.autoRemention),
-          "aria-label": "长对话防忘词自动续 @",
+          "aria-label": "已激活会话每轮自动续挂 @",
         });
         rementionToggle.addEventListener("click", () => {
           setAutoRemention(!state.autoRemention);
           showToast(
-            state.autoRemention ? "已开启长对话自动续挂 @ 工作区护航" : "已关闭长对话自动续挂 @",
+            state.autoRemention ? "已开启已激活会话每轮自动续挂 @" : "已关闭每轮自动续挂 @",
             "info"
           );
           renderTop();
@@ -9049,10 +9043,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 svgIcon("plug", 13),
               ]),
               el("div", { class: "gb-switch-info" }, [
-                el("div", { class: "gb-switch-title", text: "点击空框自动续挂 @（防长对话忘词）" }),
+                el("div", { class: "gb-switch-title", text: "已激活会话每轮自动续挂 @" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "仅在你本人点击空输入框且多轮未带 @ 或疑似失忆时，才顺手补挂连接器（绝不后台静默点按）",
+                  text: "仅在你本人点击已激活会话的空输入框时顺手补挂连接器（绝不后台静默点按、绝不自动发送，本轮手动删掉不重复塞回）",
                 }),
               ]),
             ]),
@@ -11666,6 +11660,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (state.islandExpanded && !state.drawerTab) {
       clearTimeout(islandHoverTimer);
       setIslandExpanded(false);
+    }
+    // 兼容输入框未失焦时直接再次点击空框进入下一轮的场景（严格要求真实用户点击）
+    if (transport.mode !== "extension" || event?.isTrusted === true) {
+      const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+      const editor = findComposerEditor(document, pillEl);
+      if (editor && (target === editor || editor.contains?.(target))) {
+        maybeAutoRementionInLongChat({ trigger: "focusin" });
+      }
     }
     scheduleTrack(620, true);
   };

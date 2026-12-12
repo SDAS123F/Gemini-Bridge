@@ -3310,6 +3310,31 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     const attachBtns = doc.querySelectorAll('[data-gb-path-attach="1"]');
     assert.equal(attachBtns.length, 1, "图片路径旁应渲染出 [📎] 直接附带进输入框按钮");
     assert.equal(attachBtns[0].getAttribute("data-gb-path"), "D:\\桌宠\\assets\\idle.png");
+
+    // 15G. 关闭抽屉后进入下一轮（userTurns + 1）且输入框已处于聚焦态、用户直接 click 空框 -> 每轮自动续挂一次 @
+    ov.openDrawer(null);
+    addUserTurn("下一轮问题");
+    addModelTurn("好的，已完成。");
+    editor.value = "";
+    for (const fn of [...(doc._listeners.get("click") ?? [])]) {
+      fn({ target: editor, isTrusted: false });
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(scene.picked, ["Gemini Bridge"], "伪造 click 事件绝不能触发每轮自动续挂");
+
+    for (const fn of [...(doc._listeners.get("click") ?? [])]) {
+      fn({ target: editor, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 320));
+    assert.deepEqual(scene.picked, ["Gemini Bridge", "Gemini Bridge"], "已激活会话进入下一轮后真人点击空框应自动续挂 @");
+
+    // 15H. 本轮用户手动清空删掉芯片后，同轮再点空框绝不强行塞回
+    editor.value = "";
+    for (const fn of [...(doc._listeners.get("click") ?? [])]) {
+      fn({ target: editor, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(scene.picked, ["Gemini Bridge", "Gemini Bridge"], "同轮删掉芯片后再次点击空框不应重复塞回");
   } finally {
     ov.destroy();
     globalThis.localStorage = origLocalStorage;
