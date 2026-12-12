@@ -1355,6 +1355,47 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   text-decoration: underline;
 }
 
+.gb-tunnel-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg-grad);
+  border: 1px solid color-mix(in srgb, var(--warn, #e5a00d) 45%, var(--border-strong));
+  box-shadow: var(--shadow, 0 8px 26px rgba(0, 0, 0, 0.24));
+  animation: gb-enter 0.18s ease-out;
+}
+.gb-tunnel-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gb-tunnel-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.gb-tunnel-alert-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-sec, var(--ink-muted));
+}
+.gb-tunnel-alert-err {
+  font-size: 11.5px;
+  color: var(--danger);
+}
+.gb-tunnel-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .gb-toggle-pill {
   position: relative;
   width: 40px;
@@ -5210,6 +5251,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 风险勾选确认框状态：{ kind: "auto_all" | "skip_web", checked: boolean } | null
     riskConfirm: null,
+    // 公网隧道断连/休眠唤醒提醒状态
+    tunnelAlert: null,
+    dismissedTunnelAlertKeys: new Set(),
+    tunnelRefreshing: false,
 
     // 添加工作区表单状态：{ path: string, name: string, makeDefault: boolean, submitting: boolean, error: string } | null
     workspaceAddForm: null,
@@ -6302,11 +6347,122 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const responses = doc.querySelectorAll("model-response, [data-message-author-role='model']");
       if (!responses || responses.length === 0) return false;
       const last = responses[responses.length - 1];
-      const txt = String(last?.innerText ?? last?.textContent ?? "").trim();
+      const txt = String(last?.textContent ?? "").trim();
       if (!txt || txt.length > 6000) return false;
       return AMNESIA_REPLY_RE.test(txt);
     } catch {
       return false;
+    }
+  }
+
+  const TUNNEL_TIMEOUT_CODE_RE = /\b(DEADLINE_EXCEEDED|URL_UNREACHABLE|ETIMEDOUT|ECONNREFUSED|502\s*Bad\s*Gateway|504\s*Gateway\s*Timeout)\b/i;
+  const TUNNEL_TIMEOUT_ZH_RE =
+    /(?:(?:连接|请求)超时.{0,24}(?:未收到响应|Bridge|MCP|Tailscale|隧道|本机)|(?:Bridge|Tailscale|Funnel|MCP|隧道).{0,18}(?:没连上|未连上|断开|超时|离线|连接被拒绝)|连不上.{0,12}(?:你的)?(?:本机|电脑|Bridge|Tailscale))/i;
+
+  function isTailscaleServiceOrigin(origin = "") {
+    try {
+      const host = new URL(String(origin || "").trim()).hostname.toLowerCase();
+      return host.endsWith(".ts.net") && host.length > 7;
+    } catch {
+      return false;
+    }
+  }
+
+  function canRefreshTunnel() {
+    const origin = state.dashboard?.service?.origin || "";
+    const supported = Boolean(state.dashboard?.capabilities?.tunnelRefresh) || isTailscaleServiceOrigin(origin);
+    return supported && typeof transport.refreshTunnel === "function";
+  }
+
+  function buildTunnelFixCommand() {
+    const port = Number(state.dashboard?.service?.port || 47645) || 47645;
+    return `tailscale down; tailscale up; tailscale funnel --bg ${port}`;
+  }
+
+  function raiseTunnelAlert({ key, kind, title, detail }) {
+    if (!key || state.dismissedTunnelAlertKeys.has(key)) return false;
+    if (state.tunnelAlert?.key === key) return false;
+    const origin = String(state.dashboard?.service?.origin || "");
+    const port = Number(state.dashboard?.service?.port || 47645) || 47645;
+    state.tunnelAlert = {
+      key,
+      kind,
+      title,
+      detail,
+      isTailscale: isTailscaleServiceOrigin(origin),
+      origin,
+      port,
+      error: "",
+    };
+    if (kind === "timeout") {
+      playApprovalChime("normal", { dedupKey: `tunnel:${key}` });
+    }
+    renderTop();
+    return true;
+  }
+
+  function scanTunnelTimeoutInReply() {
+    if (destroyed) return false;
+    const dash = state.dashboard;
+    // 仅在本机 Bridge 服务本身在线、且当前会话已激活时才判定为「公网隧道断连/僵死」
+    if (!dash || dash?.service?.state !== "ready") return false;
+    const curPath = location.pathname || "/";
+    if (isHomeUrlPath(curPath) || !isConnectorActiveNow()) return false;
+    if (!document?.querySelectorAll) return false;
+    try {
+      const responses = document.querySelectorAll("model-response, [data-message-author-role='model']");
+      if (!responses || responses.length === 0) return false;
+      const last = responses[responses.length - 1];
+      const txt = String(last?.textContent ?? "").trim();
+      if (!txt || txt.length > 5000) return false;
+      const codeMatch = txt.match(TUNNEL_TIMEOUT_CODE_RE);
+      const zhMatch = !codeMatch ? txt.match(TUNNEL_TIMEOUT_ZH_RE) : null;
+      if (!codeMatch && !zhMatch) return false;
+
+      const reasonTag = codeMatch ? codeMatch[1].toUpperCase() : "TIMEOUT";
+      const key = `reply:${curPath}#${responses.length}:${reasonTag}`;
+      const origin = String(dash?.service?.origin || "");
+      const isTs = isTailscaleServiceOrigin(origin);
+      const detail = isTs
+        ? `本机 Gemini Bridge 服务正常在线，但云端访问你的 Tailscale 固定域名触发了 ${reasonTag}（常见于电脑休眠醒来或路由 IP 变化后 Funnel 隧道僵死）。点击下方按钮一键重连后让 Gemini 重试即可。`
+        : `本机 Gemini Bridge 服务正常在线，但云端访问公网入口触发了 ${reasonTag}。请检查当前公网隧道/代理，或重新打开「启动 Gemini Bridge.bat」后再让 Gemini 重试。`;
+      return raiseTunnelAlert({
+        key,
+        kind: "timeout",
+        title: "公网隧道疑似超时（本机服务正常，但云端连不上）",
+        detail,
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async function runRefreshTunnel() {
+    if (state.tunnelRefreshing || typeof transport.refreshTunnel !== "function") return;
+    state.tunnelRefreshing = true;
+    if (state.tunnelAlert) state.tunnelAlert.error = "";
+    renderTop();
+    try {
+      const res = await transport.refreshTunnel();
+      if (destroyed) return;
+      if (state.tunnelAlert?.key) {
+        state.dismissedTunnelAlertKeys.add(state.tunnelAlert.key);
+      }
+      state.tunnelAlert = null;
+      showToast(res?.message || "Tailscale 公网隧道已重连刷新，请让 Gemini 重试连接", "ok");
+      await refreshAll(false, true);
+    } catch (err) {
+      if (destroyed) return;
+      const msg = err?.message || "刷新 Tailscale 隧道失败，请在系统托盘手动断开重连 Tailscale。";
+      if (state.tunnelAlert) {
+        state.tunnelAlert.error = msg;
+      }
+      showToast(msg, "error");
+    } finally {
+      if (!destroyed) {
+        state.tunnelRefreshing = false;
+        renderTop();
+      }
     }
   }
 
@@ -9109,6 +9265,32 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ])
         );
 
+        if (canRefreshTunnel()) {
+          const refreshTsBtn = el("button", {
+            type: "button",
+            class: "gb-btn-ghost",
+            "data-action": "settings-tunnel-refresh",
+            disabled: state.tunnelRefreshing,
+            text: state.tunnelRefreshing ? "重连中…" : "一键重连",
+          });
+          refreshTsBtn.addEventListener("click", () => runRefreshTunnel());
+          body.append(
+            el("div", { class: "gb-switch-row", "data-on": "false" }, [
+              el("div", { class: "gb-switch-left" }, [
+                el("span", { class: "gb-icon-badge", "data-tone": "neutral" }, [svgIcon("cloud", 13)]),
+                el("div", { class: "gb-switch-info" }, [
+                  el("div", { class: "gb-switch-title", text: "刷新 Tailscale 公网隧道" }),
+                  el("div", {
+                    style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
+                    text: "电脑休眠醒来或报 DEADLINE_EXCEEDED / URL_UNREACHABLE 时点此秒刷 Funnel 路由",
+                  }),
+                ]),
+              ]),
+              refreshTsBtn,
+            ])
+          );
+        }
+
         if (state.policySaveState === "error") {
           const errRow = el(
             "div",
@@ -10140,6 +10322,63 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return activeEl?.getAttribute?.("data-gb-note-input") === "1";
   }
 
+  function renderTunnelAlertCard() {
+    const alert = state.tunnelAlert;
+    if (!alert) return null;
+    const actions = [];
+    if (alert.isTailscale && canRefreshTunnel()) {
+      const btn = el("button", {
+        type: "button",
+        class: "gb-btn-primary",
+        "data-action": "tunnel-refresh",
+        disabled: state.tunnelRefreshing,
+        text: state.tunnelRefreshing ? "正在重连 Tailscale 隧道…" : "一键重连 Tailscale 隧道",
+      });
+      btn.addEventListener("click", () => runRefreshTunnel());
+      actions.push(btn);
+    }
+    if (alert.isTailscale) {
+      const copyBtn = el("button", {
+        type: "button",
+        class: "gb-btn-ghost",
+        "data-action": "tunnel-copy-cmd",
+        text: "复制修复命令",
+      });
+      copyBtn.addEventListener("click", () => {
+        const cmd = buildTunnelFixCommand();
+        navigator.clipboard?.writeText?.(cmd).catch(() => {});
+        showToast("已复制 Tailscale 重连命令", "info");
+      });
+      actions.push(copyBtn);
+    }
+    const dismissBtn = el("button", {
+      type: "button",
+      class: "gb-btn-ghost",
+      "data-action": "tunnel-dismiss",
+      disabled: state.tunnelRefreshing,
+      text: "知道了",
+    });
+    dismissBtn.addEventListener("click", () => {
+      state.dismissedTunnelAlertKeys.add(alert.key);
+      state.tunnelAlert = null;
+      renderTop();
+    });
+    actions.push(dismissBtn);
+
+    const card = el("div", { class: "gb-tunnel-alert", role: "status", "data-tunnel-alert": alert.kind }, [
+      el("div", { class: "gb-tunnel-alert-head" }, [
+        el("div", { class: "gb-tunnel-alert-title" }, [
+          el("span", { class: "gb-icon-badge", "data-tone": "warn" }, [svgIcon("alert", 13)]),
+          el("span", { text: alert.title }),
+        ]),
+      ]),
+      el("div", { class: "gb-tunnel-alert-desc", text: alert.detail }),
+      ...(alert.error ? [el("div", { class: "gb-tunnel-alert-err", text: alert.error })] : []),
+      el("div", { class: "gb-tunnel-alert-actions" }, actions),
+    ]);
+    return card;
+  }
+
   function renderTop() {
     const activeEl = topRoot.getRootNode?.()?.activeElement;
     const keepNoteFocus = activeEl?.getAttribute?.("data-gb-note-input") === "1";
@@ -10165,7 +10404,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       stack.append(approvalNode);
     } else {
       const webNode = renderWebConsentCard();
-      if (webNode) stack.append(webNode);
+      if (webNode) {
+        stack.append(webNode);
+      } else {
+        const tunnelNode = renderTunnelAlertCard();
+        if (tunnelNode) stack.append(tunnelNode);
+      }
     }
 
     // 用户正在插话输入框打字或使用输入法组词时，若无审批/提示/弹窗抢占，原地仅刷新插话列表而不销毁 textarea
@@ -11729,6 +11973,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     scanWebConsent();
     scanRevealablePaths();
+    scanTunnelTimeoutInReply();
     scanDomMcpActivity();
     syncConnectorActiveState(true);
     if (transport.mode === "extension" && !state.loading) {
@@ -11834,6 +12079,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       syncAnchors(true);
       scanWebConsent();
       scanRevealablePaths();
+      scanTunnelTimeoutInReply();
       scanDomMcpActivity();
       syncConnectorActiveState(true);
     }, 260);
@@ -11849,6 +12095,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }, 1000);
 
   if (transport.mode === "extension") {
+    let lastPollWallClock = Date.now();
     const scheduleLivePoll = () => {
       if (destroyed) return;
       const busy =
@@ -11859,6 +12106,23 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const delay = document.hidden ? 6000 : busy ? 850 : 3000;
       liveTimer = setTimeout(async () => {
         if (destroyed) return;
+        const nowTs = Date.now();
+        const wallGap = nowTs - lastPollWallClock;
+        lastPollWallClock = nowTs;
+        // 检测系统休眠/合盖唤醒（墙钟跳跃超过 5 分钟）：提醒 Tailscale 用户按需一键刷新隧道
+        if (
+          wallGap > 5 * 60 * 1000 &&
+          state.dashboard?.service?.state === "ready" &&
+          isTailscaleServiceOrigin(state.dashboard?.service?.origin || "")
+        ) {
+          raiseTunnelAlert({
+            key: `wake:${Math.floor(nowTs / 60000)}`,
+            kind: "wake",
+            title: "检测到电脑刚从休眠恢复",
+            detail:
+              "电脑休眠或网络切换后，Tailscale Funnel 公网隧道偶尔会半僵死导致 Gemini 连接超时。若待会儿提示连不上，可点下方一键重连。",
+          });
+        }
         const allowPoll = !document.hidden || state.approvalSound;
         if (allowPoll && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
@@ -11944,6 +12208,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     rescanConsent: () => scanWebConsent(),
     rescanPaths: () => scanRevealablePaths(),
+    rescanTunnelAlert: () => scanTunnelTimeoutInReply(),
     activateConnector: (overrideName = "") => triggerActivateConnector(overrideName),
     deactivateConnector: () => triggerDeactivateConnector(),
     destroy: destroyOverlay,

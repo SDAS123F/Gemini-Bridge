@@ -8,6 +8,7 @@ import {
   chatTicket,
   checkRepoUpdate,
   readAttachmentChunk,
+  refreshTunnel,
   removeWorkspace,
   revealPath,
   decideApproval,
@@ -83,6 +84,9 @@ async function handleOperation(message, sender) {
     case "repo.apply_update":
       invalidateDashboardCache();
       return applyRepoUpdate(message.downloadUrl, message.targetVersion ?? "");
+    case "tunnel.refresh":
+      invalidateDashboardCache();
+      return refreshTunnel();
     case "repo.reload_extension":
       setTimeout(() => {
         try {

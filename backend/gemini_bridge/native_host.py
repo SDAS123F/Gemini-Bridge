@@ -2,9 +2,14 @@
 
 import http.client
 import json
+import os
+import shutil
 import sqlite3
 import struct
+import subprocess
 import sys
+from pathlib import Path
+from urllib.parse import urlparse
 
 from . import __plus_repo__, __plus_version__, __version__
 from .control_store import Problem, Store
@@ -38,6 +43,79 @@ def health(directory):
     return None, {}
 
 
+def is_tailscale_origin(origin: str) -> bool:
+    try:
+        host = (urlparse(str(origin or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host.endswith(".ts.net") and len(host) > len(".ts.net")
+
+
+def _find_tailscale_bin() -> str | None:
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    if sys.platform == "win32":
+        for cand in (
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ):
+            if Path(cand).is_file():
+                return cand
+    return None
+
+
+def refresh_tailscale_tunnel(directory) -> dict:
+    runtime = read_json(directory / "runtime.json", {})
+    origin = str(runtime.get("origin") or "").strip()
+    try:
+        port = int(runtime.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if not is_tailscale_origin(origin) or not (1 <= port <= 65535):
+        raise Problem("not_tailscale", "当前未使用 Tailscale 固定域名，请手动重启本机启动脚本或检查隧道。")
+    ts_bin = _find_tailscale_bin()
+    if not ts_bin:
+        raise Problem("tailscale_missing", "未检测到 tailscale 命令行程序，请在系统托盘中断开并重连 Tailscale。")
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    steps = (
+        ([ts_bin, "down"], 12, False),
+        ([ts_bin, "up", "--timeout=15s"], 22, True),
+        ([ts_bin, "funnel", "--bg", str(port)], 15, True),
+    )
+    for argv, timeout_sec, strict in steps:
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                creationflags=creationflags,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            if strict:
+                raise Problem("tunnel_refresh_timeout", f"执行 {' '.join(argv[1:])} 超时，请在系统托盘手动重连 Tailscale。")
+            continue
+        except OSError as exc:
+            raise Problem("tunnel_refresh_failed", f"无法调用 Tailscale：{exc}")
+        if strict and proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            msg = detail[-1][:180] if detail else f"exit={proc.returncode}"
+            raise Problem("tunnel_refresh_failed", f"Tailscale 重连失败（{msg}），请在系统托盘手动断开重连。")
+
+    return {
+        "refreshed": True,
+        "provider": "tailscale",
+        "origin": origin,
+        "port": port,
+        "message": "Tailscale Funnel 公网隧道已重连刷新",
+    }
+
+
 def dashboard(directory, store, instance, service):
     projects, registry, plugins = [], "ready", []
     capabilities = {}
@@ -50,6 +128,7 @@ def dashboard(directory, store, instance, service):
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             pathAttach=bool(data.get("revealSupported")),
                             repoUpdate=True,
+                            tunnelRefresh=is_tailscale_origin(service.get("origin", "")),
                             plusVersion=__plus_version__,
                             plusRepo=__plus_repo__) if store else {}
         plugins = data.get("plugins", []) if store else []
@@ -98,6 +177,7 @@ def dispatch(request, directory=None):
         "path.read_attachment": {"path"},
         "repo.check_update": set(),
         "repo.apply_update": {"downloadUrl"},
+        "tunnel.refresh": set(),
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -184,6 +264,8 @@ def dispatch(request, directory=None):
                 request["downloadUrl"],
                 target_version=str(request.get("targetVersion") or ""),
             )
+        elif op == "tunnel.refresh":
+            data = refresh_tailscale_tunnel(directory)
         elif op == "projects.add":
             data = native_add(store.catalog(instance), request)
         elif op == "projects.remove":

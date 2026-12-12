@@ -74,7 +74,7 @@ function classifyNativeError(rawMessage) {
 // 持久化 Native Messaging 长连接管道（单次启动 native_host，避免每次轮询冷启 cmd.exe + python.exe 造成 400ms+ 延迟与杀软扫描抖动）
 const NATIVE_IDLE_DISCONNECT_MS = 60000;
 const NATIVE_DEFAULT_TIMEOUT_MS = 18000;
-const NATIVE_LONG_OPS = new Set(["repo.apply_update", "repo.check_update", "approvals.decide"]);
+const NATIVE_LONG_OPS = new Set(["repo.apply_update", "repo.check_update", "approvals.decide", "tunnel.refresh"]);
 
 const nativePool = {
   host: null,
@@ -325,6 +325,8 @@ export const checkRepoUpdate = (force = false) => request("repo.check_update", {
 
 export const applyRepoUpdate = (downloadUrl, targetVersion = "") =>
   request("repo.apply_update", { downloadUrl, ...(targetVersion ? { targetVersion } : {}) });
+
+export const refreshTunnel = () => request("tunnel.refresh");
 
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });

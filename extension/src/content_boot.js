@@ -168,6 +168,12 @@
       }
       return sendOp("repo.apply_update", { downloadUrl, ...(targetVersion ? { targetVersion } : {}) });
     },
+    refreshTunnel: async () => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动点击「一键重连 Tailscale 隧道」按钮触发刷新。"), { code: "invalid_request" });
+      }
+      return sendOp("tunnel.refresh");
+    },
     reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),

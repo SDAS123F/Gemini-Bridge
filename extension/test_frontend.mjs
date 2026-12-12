@@ -3621,4 +3621,115 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port)");
+// ============================================================
+// 18. 公网隧道超时提醒与一键重连 Tailscale：精准触发、不误报、点击重连并清除
+// ============================================================
+{
+  const savedLoc = globalThis.location;
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const origLocalStorage = globalThis.localStorage;
+  const origSessionStorage = globalThis.sessionStorage;
+
+  const storeMap = new Map();
+  const makeStorageObj = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+  globalThis.localStorage = makeStorageObj(storeMap);
+  globalThis.sessionStorage = makeStorageObj(new Map());
+  globalThis.localStorage.setItem("gemini_bridge_activated_paths_v1", JSON.stringify(["/app/tunnel-alert-1"]));
+
+  const scene = makeGeminiMentionScene(["Gemini Bridge"], "");
+  const doc = scene.doc;
+  const normalReply = new MockElement("model-response");
+  normalReply.textContent = "已经帮你修改完按钮颜色并保存成功。";
+  doc.body.children[0].append(normalReply);
+
+  globalThis.document = doc;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/tunnel-alert-1" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let refreshCalled = 0;
+  const ov = mountGeminiBridgeOverlay({
+    transport: {
+      mode: "extension",
+      browserKind: "chromium",
+      defaultConnectorName: "Gemini Bridge",
+      refreshTunnel: async () => {
+        refreshCalled += 1;
+        return { refreshed: true, provider: "tailscale", message: "Tailscale Funnel 公网隧道已重连刷新" };
+      },
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645, origin: "https://demo-pc.tailabcde.ts.net" },
+        enforcement: "active",
+        capabilities: { command: true, workspaceAdd: true, pathReveal: true, tunnelRefresh: true },
+        connections: [{ id: "conn_1", label: "Gemini Web" }],
+        projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+        plugins: [],
+        policies: [
+          {
+            projectId: "demo",
+            connectionId: "conn_1",
+            revision: 1,
+            policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+          },
+        ],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+        ownerNotes: [],
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+    },
+    theme: "light",
+    shadowMode: "open",
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
+
+    // 18A. 正常回复绝不误报隧道提醒卡片
+    ov.rescanTunnelAlert();
+    assert.equal(topShadow?.querySelector('[data-tunnel-alert]'), null, "正常模型回复不应弹出公网隧道提醒");
+
+    // 18B. 最新回复出现 DEADLINE_EXCEEDED -> 立刻弹出提醒卡与「一键重连 Tailscale 隧道」按钮
+    const timeoutReply = new MockElement("model-response");
+    timeoutReply.textContent = "刚刚顺手测试了一下 Gemini Bridge PC 的连接，但请求超时了（DEADLINE_EXCEEDED，20 秒未收到响应）。";
+    doc.body.children[0].append(timeoutReply);
+    ov.rescanTunnelAlert();
+
+    const alertEl = topShadow?.querySelector('[data-tunnel-alert="timeout"]');
+    assert.ok(alertEl, "出现 DEADLINE_EXCEEDED 时应弹出公网隧道超时提醒卡片");
+    const refreshBtn = topShadow?.querySelector('[data-action="tunnel-refresh"]');
+    assert.ok(refreshBtn, "Tailscale 固定域名下应显示「一键重连 Tailscale 隧道」按钮");
+
+    // 18C. 点击一键重连 -> 调用 transport.refreshTunnel 并自动收起提醒卡片
+    refreshBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(refreshCalled, 1, "点击一键重连应调用 transport.refreshTunnel");
+    assert.equal(topShadow?.querySelector('[data-tunnel-alert]'), null, "重连成功后应自动收起提醒卡片");
+
+    // 18D. 同条已处理的超时回复再次扫描不再重复弹出
+    ov.rescanTunnelAlert();
+    assert.equal(topShadow?.querySelector('[data-tunnel-alert]'), null, "已重连/忽略的同条超时回复不应反复弹窗");
+  } finally {
+    ov.destroy();
+    globalThis.localStorage = origLocalStorage;
+    globalThis.sessionStorage = origSessionStorage;
+    globalThis.location = savedLoc;
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh)");
