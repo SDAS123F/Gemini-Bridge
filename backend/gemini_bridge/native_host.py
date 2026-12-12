@@ -129,7 +129,18 @@ def _refresh_tunnel(directory):
     }
 
 
+def _ticket_capabilities(directory, caps):
+    caps = dict(caps)
+    dynamic = caps.get("sessionTicketsToggle") is True
+    disabled = session_tickets_disabled(directory, default=caps.get("sessionTicketsDefaultDisabled"))
+    for key in ("sessionTickets", "sessionModes"):
+        caps[key] = not disabled and (dynamic or caps.get(key) is True)
+    caps["sessionTicketsToggle"] = dynamic
+    return caps, disabled
+
+
 def dashboard(directory, store, instance, service):
+    tickets_disabled = False
     projects, registry, plugins = [], "ready", []
     capabilities = {}
     try:
@@ -137,16 +148,12 @@ def dashboard(directory, store, instance, service):
             store.catalog(instance) if store else read_json(directory / "projects.json", {"projects": {}, "default": None})
         )
         raw_caps = dict(data.get("capabilities", {})) if store else {}
-        tickets_disabled = session_tickets_disabled(directory)
-        if store and "sessionTickets" in raw_caps:
-            raw_caps["sessionTickets"] = not tickets_disabled
-            raw_caps["sessionModes"] = not tickets_disabled
+        raw_caps, tickets_disabled = _ticket_capabilities(directory, raw_caps)
         capabilities = dict(raw_caps, workspaceAdd=bool(data.get("workspaceEndpoint")),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             pathAttach=bool(data.get("revealSupported")),
                             repoUpdate=True,
-                            sessionTicketsToggle=True,
                             tunnelRefresh=is_tailscale_origin(service.get("origin", "")),
                             plusVersion=__plus_version__,
                             plusRepo=__plus_repo__) if store else {}
@@ -180,10 +187,10 @@ def dashboard(directory, store, instance, service):
         "plugins": plugins,
         "capabilities": capabilities,
         "preferences": {
-            "disableSessionTickets": session_tickets_disabled(directory),
+            "disableSessionTickets": tickets_disabled,
         },
         "ownerNotes": store.list_notes(10) if store else [],
-        "chatSessions": store.list_chat_sessions(instance) if store else [],
+        "chatSessions": store.list_chat_sessions(instance) if store and capabilities.get("sessionTickets") else [],
         **summary,
     }
 
@@ -214,6 +221,8 @@ def dispatch(request, directory=None):
     op = request.get("op")
     if not isinstance(op, str) or op not in fields:
         return error("unsupported", "Unknown native operation.")
+    if op == "activity.list" and ("chatPath" in request or "since" in request):
+        fields[op] |= {"chatPath", "since"}
     if op == "path.reveal" and "projectId" in request:
         fields[op].add("projectId")
     if op == "path.read_attachment":
@@ -242,7 +251,7 @@ def dispatch(request, directory=None):
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":
-            if session_tickets_disabled(directory) or "sessionTickets" not in store.catalog(instance).get("capabilities", {}):
+            if not _ticket_capabilities(directory, store.catalog(instance).get("capabilities", {}))[0]["sessionTickets"]:
                 return error("unavailable", "当前已关闭会话编号或本机助手不支持。")
             lookup = request.get("lookupOnly", False)
             if type(lookup) is not bool:
@@ -250,14 +259,19 @@ def dispatch(request, directory=None):
             data = store.chat_ticket(instance, request["cid"], request["path"], request.get("draftToken"),
                                      lookup_only=lookup)
         elif op == "session.mode":
-            if session_tickets_disabled(directory) or "sessionModes" not in store.catalog(instance).get("capabilities", {}):
+            if not _ticket_capabilities(directory, store.catalog(instance).get("capabilities", {}))[0]["sessionModes"]:
                 return error("unavailable", "当前已关闭会话编号或本机助手不支持。")
             data = store.set_chat_mode(instance, request["cid"], request["path"], request["mode"])
         elif op == "settings.set":
             disable_val = request.get("disableSessionTickets")
             if type(disable_val) is not bool:
                 return error("invalid_request", "无效的设置值。")
-            write_preferences({"disableSessionTickets": disable_val}, directory)
+            if store.catalog(instance).get("capabilities", {}).get("sessionTicketsToggle") is not True:
+                return error("unavailable", "请先重启已更新的本机服务。")
+            try:
+                write_preferences({"disableSessionTickets": disable_val}, directory)
+            except StateBusy:
+                return error("busy", "设置正在保存，请稍后重试。")
             data = {
                 "disableSessionTickets": disable_val,
                 "sessionTickets": not disable_val,
@@ -319,7 +333,7 @@ def dispatch(request, directory=None):
         elif op == "approvals.decide":
             data = store.decide(request["id"], request["decision"], instance=instance)
         else:
-            data = store.activity(request["cursor"])
+            data = store.activity(request["cursor"], request.get("chatPath"), request.get("since"))
         return {"v": 1, "ok": True, "data": data}
     except (Problem, WorkspaceError, RevealError) as exc:
         return error(exc.code, str(exc))

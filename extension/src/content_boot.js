@@ -146,7 +146,7 @@
       sendOp("policy.save", { projectId, policy, revision }),
     listApprovals: () => sendOp("approvals.list"),
     decideApproval: (id, decision) => sendOp("approvals.decide", { id, decision }),
-    listActivity: (cursor = null) => sendOp("activity.list", { cursor }),
+    listActivity: (cursor = null, context = null) => sendOp("activity.list", { cursor, context }),
     stopCall: (id) => sendOp("calls.stop", { id }),
     enqueueNote: (text, mode = "note", cid = "*", options = {}) =>
       sendOp("notes.enqueue", {
@@ -178,7 +178,7 @@
       if (!navigator.userActivation?.isActive) {
         throw Object.assign(new Error("请手动切换「免会话编号」开关。"), { code: "invalid_request" });
       }
-      return sendOp("settings.set", { disableSessionTickets: Boolean(disabled) });
+      return sendOp("settings.set", { disableSessionTickets: disabled });
     },
     reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),

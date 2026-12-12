@@ -90,6 +90,22 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary.get("sessionPath"), call.get("sessionPath"))
         self.assertGreaterEqual(summary["createdAt"], call["startedAt"])
 
+    async def test_pending_unscoped_write_cannot_bypass_reenabled_ticket(self):
+        from gemini_bridge.settings import write_preferences
+        store = self.engine.store
+        store.chat_ticket(self.auth.issuer, self.cid, "/app/A")
+        write_preferences({"disableSessionTickets": True}, self.bridge)
+        queued = await self.engine.call(self.cid, "write_file", {"path": str(self.file), "content": "changed"})
+        aid = queued.structuredContent["id"]
+        store.decide(aid, "allow_once", instance=self.auth.issuer)
+        with store.tx() as db:
+            row = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
+        write_preferences({"disableSessionTickets": False}, self.bridge)
+        self.release.set()
+        await self.engine.run_approved(row)
+        self.assertFalse(self.started.is_set())
+        self.assertEqual(self.file.read_text(), "original")
+
     async def test_pending_and_store_actions_do_not_replace_summary(self):
         self.assertIsNone(self.dashboard()["lastToolCall"])
         queued = await self.engine.call(self.cid, "write_file", {
@@ -118,7 +134,15 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.file.read_text(), "updated")
 
         last = self.dashboard()["lastToolCall"]
-        await self.engine.call(self.cid, "approval_status", {"id": aid})
+        for _ in range(2):
+            response = await self.engine.call(self.cid, "approval_status", {"id": aid})
+            original = response.structuredContent["result"] or json.loads(response.content[-1].text)
+            self.assertEqual(original["written"], 7)
+        with self.engine.store.tx() as db:
+            self.assertEqual(db.execute("SELECT result FROM approvals WHERE id=?", (aid,)).fetchone()[0], "memory")
+            self.assertEqual(db.execute("SELECT count(est_tokens) FROM activity WHERE aid=?", (aid,)).fetchone()[0], 1)
+        self.engine._results.clear()
+        self.assertTrue(self.engine.status(self.cid, aid)["resultUnavailable"])
         self.engine.store.save("demo", self.policy, 1, self.projects.config["projects"], set())
         self.policy["read"] = "deny"
         self.engine.store.save("demo", self.policy, 2, self.projects.config["projects"], set())
@@ -178,6 +202,7 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
 
         finished = self.dashboard()["lastToolCall"]
         self.assertEqual((finished["id"], finished["sessionPath"]), (active["id"], chat))
+        self.assertEqual([a["sessionPath"] for a in store.activity(None)["items"] if a["estTokens"]], [chat, chat])
 
     def test_legacy_call_tables_upgrade_and_keep_unscoped_rows(self):
         path = self.bridge / "legacy.sqlite3"
@@ -268,6 +293,7 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items[0]["action"], "command_status")
         self.assertEqual(items[0]["status"], "succeeded")
         self.assertIn("running", items[0]["summary"])
+        self.assertIsNone(items[0]["log"])
 
 
 class WorktreeResolutionTests(unittest.TestCase):

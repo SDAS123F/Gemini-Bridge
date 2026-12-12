@@ -93,7 +93,11 @@ async function handleOperation(message, sender) {
       return refreshTunnel();
     case "settings.set":
       invalidateDashboardCache();
-      return setBridgePreferences({ disableSessionTickets: Boolean(message.disableSessionTickets) });
+      try {
+        return await setBridgePreferences({ disableSessionTickets: message.disableSessionTickets });
+      } finally {
+        invalidateDashboardCache();
+      }
     case "repo.reload_extension":
       setTimeout(() => {
         try {
@@ -116,7 +120,7 @@ async function handleOperation(message, sender) {
       invalidateDashboardCache();
       return decideApproval(message.id, message.decision);
     case "activity.list":
-      return listActivity(message.cursor ?? null);
+      return listActivity(message.cursor ?? null, message.context);
     case "calls.stop":
       invalidateDashboardCache();
       return stopCall(message.id);

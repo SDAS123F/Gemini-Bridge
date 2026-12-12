@@ -5777,34 +5777,25 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Math.round(cjk * 0.72 + other * 0.28);
   }
 
-  const CHAT_STARTED_KEY = "gemini_bridge_chat_started_v1";
-  const chatStartedAtByPath = new Map();
-  try {
-    const rawStarted = globalThis.localStorage?.getItem(CHAT_STARTED_KEY);
-    if (rawStarted) {
-      const parsed = JSON.parse(rawStarted);
-      if (parsed && typeof parsed === "object") {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof k === "string" && k.startsWith("/") && Number.isFinite(v) && v > 0) {
-            chatStartedAtByPath.set(k, Number(v));
-          }
-        }
-      }
-    }
-  } catch {}
+  // Only attributed activity survives navigation. Unscoped activity is visit-local.
+  let visitPath = location.pathname || "/";
+  let visitStarted = Date.now();
+  let homeSentAt = 0;
+  let activityKey = null;
+  let contextTotals = null;
+  let refreshGeneration = 0;
 
-  function ensureChatStartedAt(pathname, turns, nowMs) {
-    if (!pathname || isHomeUrlPath(pathname)) return 0;
-    const existing = chatStartedAtByPath.get(pathname);
-    if (existing) return existing;
-    // 新对话首次进入时预留 5 秒宽限，兼容首条消息跳转路径瞬间已触发的工具调用，同时隔离更早其他对话的历史载荷
-    const started = turns <= 1 ? nowMs - 5000 : nowMs;
-    chatStartedAtByPath.set(pathname, started);
-    try {
-      const entries = [...chatStartedAtByPath.entries()].slice(-100);
-      globalThis.localStorage?.setItem(CHAT_STARTED_KEY, JSON.stringify(Object.fromEntries(entries)));
-    } catch {}
-    return started;
+  function ensureChatStartedAt(pathname) {
+    if (pathname !== visitPath) {
+      const now = Date.now();
+      visitStarted = isHomeUrlPath(visitPath) && homeSentAt && now - homeSentAt < 600000 ? homeSentAt : now;
+      homeSentAt = 0;
+      visitPath = pathname;
+      activityKey = null;
+      contextTotals = null;
+      ctxMetricsCache = null;
+    }
+    return visitStarted;
   }
 
   let ctxMetricsCache = null;
@@ -5812,6 +5803,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const limit = ctxLimitTokens;
     const curPath = location.pathname || "/";
     const acts = Array.isArray(state.activities) ? state.activities : [];
+    const chatStartedAt = ensureChatStartedAt(curPath);
     const latestActId = acts[0]?.id || "";
     const cacheKey = `${curPath}|${limit}|${acts.length}|${latestActId}`;
     const now = Date.now();
@@ -5860,8 +5852,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     let toolCallsCount = 0;
     let usedExactTokens = false;
     if (turns > 0 && !isHomeUrlPath(curPath)) {
-      const chatStartedAt = ensureChatStartedAt(curPath, turns, now);
-      for (const a of acts) {
+      if (contextTotals) {
+        toolCallsCount = contextTotals.calls;
+        toolTokens = contextTotals.tokens;
+        usedExactTokens = contextTotals.estimated > 0;
+      }
+      for (const a of contextTotals ? [] : acts) {
+        if (a?.estTokens === 0 || (a?.estTokens == null && a?.status !== "succeeded")) continue;
         if (!a || a.action === "policy.save" || a.action === "policy_save") continue;
         const aPath = typeof a.sessionPath === "string" ? a.sessionPath.trim() : "";
         if (aPath) {
@@ -6316,7 +6313,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     // Bind only if the user's sent message contains this tab's pending ticket.
     // The explicit fill action also retries this local binding after reload.
     transport.chatTicket(pending.cid, pathname, pending.token)
-      .then(() => refreshAll(false, true))
+      .then(() => {
+        activityKey = null;
+        if (!destroyed) return refreshAll(false, false);
+      })
       .catch(() => {});
   }
   async function fillCurrentChatTicket(pathname, cid, fallbackDraftToken = null, { headerMode = false } = {}) {
@@ -7558,6 +7558,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (isHomeUrlPath(curPath)) pendingHomeTicket = null;
       const prevPath = lastPathname;
       lastPathname = curPath;
+      ensureChatStartedAt(curPath);
       const hadTunnelAlert = Boolean(state.tunnelAlert);
       state.tunnelAlert = null;
       state.autoRementionTurnKey = null;
@@ -8040,6 +8041,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function currentChatSession(dash = state.dashboard) {
+    if (dash?.capabilities?.sessionTickets === false) return null;
     const cid = state.selectedConnectionId || dash?.connections?.[0]?.id || "";
     const curPath = location.pathname || "/";
     if (!cid || isHomeUrlPath(curPath)) return null;
@@ -9636,8 +9638,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               "aria-label": "免会话编号（关闭 GB-... 凭证填入）",
               disabled: state.sessionTicketsSaving,
             });
-            ticketsToggle.addEventListener("click", async () => {
-              if (state.sessionTicketsSaving) return;
+            ticketsToggle.addEventListener("click", async (event) => {
+              if (event.isTrusted !== true || state.sessionTicketsSaving) return;
               const nextDisabled = !ticketsDisabled;
               state.sessionTicketsSaving = true;
               renderTop();
@@ -9650,7 +9652,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                     : "已开启会话编号（GB-...）按对话隔离权限",
                   "ok"
                 );
-                await refreshAll(false, true);
+                await refreshAll(false, false);
               } catch (err) {
                 if (!destroyed) showToast(err?.message || "保存会话编号设置失败", "error");
               } finally {
@@ -11837,10 +11839,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   async function refreshAll(resetDraft = false, silent = false) {
     if (state.loading && silent) return;
+    const generation = ++refreshGeneration;
     state.loading = true;
     try {
       const dash = await transport.getDashboard();
-      if (destroyed) return;
+      if (destroyed || generation !== refreshGeneration) return;
       state.dashboard = dash;
       state.transportError = null;
 
@@ -11851,15 +11854,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         !silent ||
         (dash?.pendingCount ?? 0) > 0 ||
         state.approvals.some((a) => a.status === "pending" || a.status === "running");
-      const latestCallId = dash?.lastToolCall?.id || "";
-      const hasNewToolCall = Boolean(state.lastToolCallSeeded && latestCallId && !state.seenToolCallIds.has(latestCallId));
-      const needActivity = !silent || state.drawerTab === "records" || state.drawerTab === "context" || !hasDashSummary || hasNewToolCall;
+      const path = location.pathname || "/";
+      const since = ensureChatStartedAt(path);
+      const context = Number.isInteger(dash?.activitySeq) && /^\/(?:u\/\d+\/)?app\/[\w-]{1,160}$/.test(path)
+        ? { chatPath: path, since } : null;
+      const revision = dash?.activitySeq ?? dash?.lastToolCall?.id ?? "";
+      const key = JSON.stringify([path, since, revision, dash?.lastToolCall?.sessionPath]);
+      const needActivity = !silent || !hasDashSummary || key !== activityKey ||
+        (dash?.activitySeq == null && state.drawerTab === "records");
 
       const [appRes, actRes] = await Promise.all([
         needApprovals ? transport.listApprovals().catch(() => ({ items: [] })) : Promise.resolve(null),
-        needActivity ? transport.listActivity(null).catch(() => ({ items: [], nextCursor: null })) : Promise.resolve(null),
+        needActivity ? transport.listActivity(null, context).catch(() => null) : Promise.resolve(null),
       ]);
-      if (destroyed) return;
+      if (destroyed || generation !== refreshGeneration) return;
       const prevPending = activeApprovals().length;
       if (appRes) {
         state.approvals = appRes.items ?? [];
@@ -11908,7 +11916,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
       }
 
-      if (actRes) {
+      if (actRes && path === (location.pathname || "/") && visitStarted === since) {
+        activityKey = key;
+        contextTotals = actRes.contextTotals ?? null;
+        ctxMetricsCache = null;
         const freshActs = actRes.items ?? [];
         if (!state.activitySeeded) {
           for (const x of freshActs) state.seenActivityIds.add(x.id);
@@ -11945,18 +11956,22 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       syncPolicySelection(resetDraft);
       ensureRunningPoll();
     } catch (error) {
-      if (destroyed) return;
+      if (destroyed || generation !== refreshGeneration) return;
+      activityKey = contextTotals = ctxMetricsCache = null;
       state.transportError = error?.message || "未连接到本机服务";
       state.dashboard = null;
       state.approvals = [];
       state.activities = [];
       state.activityNextCursor = null;
     } finally {
+      if (destroyed || generation !== refreshGeneration) return;
       state.loading = false;
-      if (destroyed) return;
       const nextSig = JSON.stringify({
         path: location.pathname || "/",
         err: state.transportError,
+        tickets: state.dashboard?.capabilities?.sessionTickets,
+        disabled: state.dashboard?.preferences?.disableSessionTickets,
+        contextTotals,
         st: state.dashboard?.service?.state,
         enf: state.dashboard?.enforcement,
         proj: state.selectedProjectId,
@@ -11971,7 +11986,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           : null,
         apps: state.approvals.map((a) => `${a.id}:${a.status}`),
         notes: (state.dashboard?.ownerNotes ?? []).map((n) => [n.id, n.status, n.from]),
-        acts: state.activities.slice(0, 8).map((a) => `${a.id}:${a.status}`),
+        acts: state.activities.slice(0, 30).map(a => [a.id, a.status, a.estTokens, a.sessionPath]),
       });
       const sigChanged = !silent || nextSig !== lastSilentSig;
       if (sigChanged) {
@@ -12005,6 +12020,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const path = event.composedPath?.() ?? [event.target];
       const inOverlay = path.some((n) => n === topHost || n === bottomHost);
       if (!inOverlay) {
+        if (event.isTrusted === true && isHomeUrlPath() && isEditableElement(event.target)) homeSentAt = Date.now();
         commitPendingDraftActivation();
       }
       // 发送首条消息启动会话时，跟随输入框下滑动画贴身过渡
@@ -12063,9 +12079,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return;
     }
     const clickedBtn = target?.closest?.("button");
-    if (clickedBtn && state.connectorDraftActive) {
+    if (clickedBtn && (state.connectorDraftActive || isHomeUrlPath())) {
       const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
       if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
+        if (event.isTrusted === true && isHomeUrlPath()) homeSentAt = Date.now();
         commitPendingDraftActivation();
       }
     }
@@ -12238,6 +12255,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (destroyed || document.hidden) {
         if (document.hidden) pendingVisibleRescan = true;
         return;
+      }
+      if (state.drawerTab === "context") {
+        ctxMetricsCache = null;
+        renderTop();
       }
       syncAnchors(true);
       scanWebConsent();

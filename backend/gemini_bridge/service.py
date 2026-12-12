@@ -127,7 +127,8 @@ class _StatelessGetRejectMiddleware:
 class _McpTraceMiddleware:
     """纯 ASGI 追踪中间件：只记录 /mcp 的 HTTP 与 JSON-RPC 方法名和状态码（不缓冲 SSE、不记录令牌和参数）。"""
 
-    def __init__(self, app, log_path: Path):
+    def __init__(self, app, log_path: Path, server=None):
+        self.server = server
         self.app = app
         self._log_path = log_path
 
@@ -156,6 +157,8 @@ class _McpTraceMiddleware:
                 parsed = json.loads(body.decode("utf-8", "replace"))
                 if isinstance(parsed, dict):
                     mname = parsed.get("method") or "?"
+                    if mname == "initialize" and self.server is not None:
+                        self.server.instructions = server_instructions(state_path=self._log_path.parent)
                     params = parsed.get("params")
                     tname = params.get("name") if isinstance(params, dict) else None
                     rpc_label = f"{mname}({tname})" if tname else str(mname)
@@ -294,6 +297,8 @@ def build_app(
 
         register_window_screenshot(extensions)
     extensions.capabilities["command"] = True
+    extensions.capabilities["sessionTicketsToggle"] = True
+    extensions.capabilities["sessionTicketsDefaultDisabled"] = _session_tickets_disabled()
     tickets_enabled = not _session_tickets_disabled(state)
     extensions.capabilities["sessionTickets"] = tickets_enabled
     extensions.capabilities["sessionModes"] = tickets_enabled
@@ -328,7 +333,7 @@ def build_app(
     app.add_middleware(_StatelessGetRejectMiddleware)
     if auth_mode == "secret-url" and active_secret and secret_cid:
         app.add_middleware(_SecretUrlAuthMiddleware, secret=active_secret, connection_id=secret_cid)
-    app.add_middleware(_McpTraceMiddleware, log_path=state / "mcp-trace.log")
+    app.add_middleware(_McpTraceMiddleware, log_path=state / "mcp-trace.log", server=mcp._mcp_server)
     permissions.attach(app)
     original_lifespan = app.router.lifespan_context
 

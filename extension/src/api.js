@@ -314,7 +314,8 @@ export async function listApprovals() {
 
 export const decideApproval = (id, decision) => request("approvals.decide", { id, decision });
 
-export const listActivity = (cursor = null) => request("activity.list", { cursor });
+export const listActivity = (cursor = null, context = null) =>
+  request("activity.list", context ? { cursor, chatPath: context.chatPath, since: context.since } : { cursor });
 
 export const revealPath = (path, projectId = null) => request("path.reveal", { path, projectId });
 
@@ -328,7 +329,12 @@ export const applyRepoUpdate = (downloadUrl, targetVersion = "") =>
 
 export const refreshTunnel = () => request("tunnel.refresh");
 
-export const setBridgePreferences = (prefs) => request("settings.set", prefs);
+export const setBridgePreferences = async (prefs) => {
+  if (typeof prefs?.disableSessionTickets !== "boolean" || Object.keys(prefs).length !== 1) {
+    throw Object.assign(new Error("无效的设置值。"), { code: "invalid_request" });
+  }
+  return request("settings.set", { disableSessionTickets: prefs.disableSessionTickets });
+};
 
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });

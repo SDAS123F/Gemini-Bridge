@@ -3646,10 +3646,15 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(connectCount, 2, "长连接断开后应自动重连 1 次");
     assert.equal(r4.echoOp, "dashboard.get");
     shouldDropOnce = true;
-    await assert.rejects(apiMod.refreshTunnel());
-    assert.equal(connectCount, 2, "写操作断线不能重放");
+    await assert.rejects(apiMod.setBridgePreferences({ disableSessionTickets: true }));
+    await assert.rejects(apiMod.setBridgePreferences({ disableSessionTickets: "false" }), { code: "invalid_request" });
+    await assert.rejects(apiMod.setBridgePreferences({ disableSessionTickets: true, op: "dashboard.get" }), { code: "invalid_request" });
     await apiMod.getDashboard();
-    assert.equal(connectCount, 3);
+    shouldDropOnce = true;
+    await assert.rejects(apiMod.refreshTunnel());
+    assert.equal(connectCount, 3, "写操作断线不能重放");
+    await apiMod.getDashboard();
+    assert.equal(connectCount, 4);
     const original = globalThis.setTimeout;
     let expire;
     try {
@@ -3662,7 +3667,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       expire();
       await assert.rejects(timed, { code: "native_timeout" });
       assert.equal((await queued).echoOp, "activity.list");
-      assert.equal(connectCount, 4);
+      assert.equal(connectCount, 5);
     } finally {
       globalThis.setTimeout = original;
     }
@@ -3840,6 +3845,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await import("./src/background.js?cache-test");
     const send = (op = "dashboard.get") => new Promise(resolve =>
       receive({ channel: "gemini-bridge-v1", op }, { id: "test", frameId: 0, url: "https://gemini.google.com/" }, resolve));
+    assert.equal((await send("settings.set")).error.code, "invalid_request");
     const first = send();
     await send("session.ticket");
     const second = send();
@@ -3900,6 +3906,10 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   };
 
   let disableTicketsState = false;
+  let revision = 1;
+  let reads = 0;
+  let totals = null;
+  let context;
   let setTicketsCalls = [];
   const nowIso = new Date().toISOString();
   const oldIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
@@ -3936,6 +3946,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
           sessionTicketsToggle: true,
         },
         preferences: { disableSessionTickets: disableTicketsState },
+        activitySeq: revision,
         connections: [{ id: "conn_1", label: "Gemini Web" }],
         projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
         plugins: [],
@@ -3953,7 +3964,11 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
         ownerNotes: [],
       }),
       listApprovals: async () => ({ items: [] }),
-      listActivity: async () => ({ items: mockActivities, nextCursor: null }),
+      listActivity: async (_, ctx) => {
+        reads++;
+        context = ctx;
+        return { items: mockActivities, nextCursor: null, contextTotals: totals };
+      },
     },
     theme: "light",
     shadowMode: "open",
@@ -3963,6 +3978,10 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 40));
     const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
 
+    mockActivities[1].createdAt = new Date().toISOString();
+    mockActivities.push({ id: "pending", status: "pending", createdAt: new Date().toISOString() });
+    await ov.refresh();
+    const before = reads;
     // 20A. 打开上下文抽屉：仅计入当前对话 2 次调用（24000 + 850 = 24850），加上 12000 底噪约 37K，绝不包含其他对话的 90K
     ov.openDrawer("context");
     await new Promise((r) => setTimeout(r, 30));
@@ -3970,6 +3989,18 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.ok(ctxText.includes("工具(2次)+底噪"), `应准确显示当前对话 2 次工具调用，实际: ${ctxText}`);
     assert.ok(ctxText.includes("37K"), `工具与底噪应精确累加 estTokens（约 37K），实际: ${ctxText}`);
     assert.ok(!ctxText.includes("127K") && !ctxText.includes("87K"), "绝不能把别的对话或历史旧对话的工具载荷混入当前新对话");
+
+    assert.equal(reads, before, "未变化的活动无需重拉");
+    assert.equal(context.chatPath, location.pathname);
+    totals = { calls: 65, tokens: 51000, estimated: 65 };
+    revision++;
+    await ov.refresh();
+    assert.ok(topShadow.textContent.includes("工具(65次)+底噪"));
+    assert.ok(topShadow.textContent.includes("63K"));
+    totals = { ...totals, tokens: 62000 };
+    revision++;
+    await ov.refresh();
+    assert.ok(topShadow.textContent.includes("74K"));
 
     // 20B. 打开设置 -> 展开「更多设置」-> 切换「免会话编号（关闭 GB-... 凭证）」开关
     ov.openDrawer("settings");
@@ -3983,11 +4014,32 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.ok(ticketsBtn, "高级设置中应渲染「免会话编号（关闭 GB-... 凭证）」开关");
     assert.equal(ticketsBtn.getAttribute("aria-checked"), "false");
 
-    ticketsBtn.click();
+    ticketsBtn.dispatchEvent({ type: "click", isTrusted: false });
+    assert.deepEqual(setTicketsCalls, []);
+    ticketsBtn.dispatchEvent({ type: "click", isTrusted: true });
     await new Promise((r) => setTimeout(r, 40));
     assert.deepEqual(setTicketsCalls, [true], "点击开关应调用 transport.setSessionTicketsDisabled(true)");
     const ticketsBtnAfter = topShadow?.querySelector('[data-action="toggle-disable-session-tickets"]');
     assert.equal(ticketsBtnAfter?.getAttribute("aria-checked"), "true", "保存后开关状态应刷新为 true");
+
+    location.pathname = "/app";
+    await ov.refresh();
+    const send = new MockElement("button", { "aria-label": "send" });
+    const realNow = Date.now;
+    const sent = realNow();
+    try {
+      Date.now = () => sent;
+      for (const fn of doc._listeners.get("click") ?? []) fn({ target: send, isTrusted: true });
+      Date.now = () => sent + 12000;
+      location.pathname = "/app/first";
+      await ov.refresh();
+      assert.equal(context.since, sent);
+      location.pathname = "/app/novel-chat-new";
+      await ov.refresh();
+      assert.equal(context.since, sent + 12000);
+    } finally {
+      Date.now = realNow;
+    }
   } finally {
     ov.destroy();
     globalThis.localStorage = origLocalStorage;

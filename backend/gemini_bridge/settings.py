@@ -15,7 +15,7 @@ def read_preferences(directory=None) -> dict:
     base = Path(directory) if directory is not None else state_dir()
     try:
         raw = read_json(base / PREFERENCES_FILENAME, {})
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return dict(raw) if isinstance(raw, dict) else {}
 
@@ -23,17 +23,25 @@ def read_preferences(directory=None) -> dict:
 def write_preferences(updates: dict, directory=None) -> dict:
     base = Path(directory) if directory is not None else state_dir()
     base.mkdir(parents=True, exist_ok=True)
-    prefs = read_preferences(base)
-    prefs.update(updates)
-    write_json(base / PREFERENCES_FILENAME, prefs)
-    return prefs
+    with state_lock(base / "preferences"):
+        try:
+            prefs = read_json(base / PREFERENCES_FILENAME, {})
+        except (ValueError, RecursionError):
+            prefs = {}
+        if not isinstance(prefs, dict):
+            prefs = {}
+        prefs.update(updates)
+        write_json(base / PREFERENCES_FILENAME, prefs)
+        return prefs
 
 
-def session_tickets_disabled(directory=None) -> bool:
+def session_tickets_disabled(directory=None, *, default=None) -> bool:
     if directory is not None:
         prefs = read_preferences(directory)
         if isinstance(prefs.get("disableSessionTickets"), bool):
             return prefs["disableSessionTickets"]
+    if type(default) is bool:
+        return default
     return os.environ.get("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS", "").strip().lower() in ("1", "true", "yes", "on")
 
 

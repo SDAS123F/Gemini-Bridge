@@ -1,6 +1,8 @@
 """Regression tests for community feedback enhancements (estTokens, per-chat isolation, session-ticket toggle)."""
 from __future__ import annotations
 
+import os
+import uuid
 import sqlite3
 import tempfile
 import unittest
@@ -14,6 +16,57 @@ from gemini_bridge.control_store import Store
 
 
 class FeedbackEnhancementsTests(unittest.TestCase):
+    def test_sampling_shapes_and_duplicate_structured_content(self):
+        estimate = permission_engine.estimate_result_tokens
+        text = "ab测试" * 100000
+        blocks = [{"type": "text", "text": text}]
+        for result in (text, blocks, (blocks, {"text": text}), {"content": blocks, "structuredContent": {"text": text}}):
+            self.assertEqual(estimate(result), 200060)
+        self.assertEqual(estimate("a" * 2000000), 500000)
+        self.assertAlmostEqual(estimate({"structuredContent": {"text": text}}), 200060, delta=1000)
+        self.assertEqual(estimate({"content": [{"type": "image"}]}), 320)
+
+    def test_totals_across_pages_and_bound_draft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "state.db")
+            store.sync_links("local", {"c": "test"})
+            draft = "draft:" + str(uuid.uuid4())
+            ticket = store.chat_ticket("local", "c", draft)["sessionToken"]
+            with store.tx() as db:
+                for _ in range(65):
+                    store.event(db, None, "c", "p", "read", "succeeded", "", est_tokens=10, chat_path=draft)
+                store.event(db, None, "c", "p", "read", "succeeded", "", est_tokens=999, chat_path="/app/B")
+                store.event(db, None, "c", "p", "read", "pending", "")
+                store.event(db, None, "c", "p", "read", "succeeded", "")
+            store.chat_ticket("local", "c", "/app/A", ticket)
+            page = store.activity(None, "/app/A", 1)
+            self.assertEqual(len(page["items"]), 30)
+            self.assertEqual(page["contextTotals"], {"tokens": 1500, "calls": 66, "estimated": 65})
+            self.assertEqual(store.activity(None, "/app/A", 2**52)["contextTotals"]["tokens"], 650)
+            self.assertEqual(store.dashboard("local")["activitySeq"], 68)
+            with store.tx() as db:
+                job = store.start_tool_call(db, "local", "p", "run_command", chat_path="/app/A")
+            store.bind_local_job("local", job, None, "c")
+            store.finish_tool_call("local", job, "succeeded", background=True)
+            self.assertEqual(store.activity(None, "/app/A", 1)["contextTotals"], page["contextTotals"])
+
+    def test_preferences_precedence_lock_and_legacy_capability(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, GEMINI_BRIDGE_DISABLE_SESSION_TICKETS="1"):
+            base = Path(tmp)
+            (base / settings.PREFERENCES_FILENAME).write_text("{")
+            self.assertTrue(settings.session_tickets_disabled(base))
+            caps, disabled = native_host._ticket_capabilities(base, {"sessionTicketsDefaultDisabled": False})
+            self.assertFalse(disabled)
+            settings.write_preferences({"other": 1}, base)
+            with settings.state_lock(base / "preferences"), self.assertRaises(settings.StateBusy):
+                settings.write_preferences({"other": 2}, base)
+            settings.write_preferences({"disableSessionTickets": False}, base)
+            self.assertEqual(settings.read_preferences(base)["other"], 1)
+            self.assertFalse(settings.session_tickets_disabled(base))
+            caps, _ = native_host._ticket_capabilities(base, {"sessionTickets": False})
+            self.assertFalse(caps["sessionTickets"])
+            self.assertFalse(caps["sessionTicketsToggle"])
+
     def test_estimate_result_tokens_handles_large_text_and_images(self):
         big_cn = "这是一段用于长篇写作测试的中文正文内容。" * 1000  # ~20000 CJK chars -> ~14400 tokens
         res = types.CallToolResult(
@@ -26,6 +79,19 @@ class FeedbackEnhancementsTests(unittest.TestCase):
         self.assertGreater(est, 14000)
         self.assertLess(est, 20000)
         self.assertEqual(permission_engine.estimate_result_tokens(None), 0)
+
+    def test_describe_keeps_failure_stderr_and_omits_success_stdout(self):
+        ok_res = types.CallToolResult(
+            content=[types.TextContent(type="text", text="secret file content")],
+            structuredContent={"exit_code": 0, "stdout": "secret file content"},
+        )
+        self.assertEqual(permission_engine.Permissions.describe(ok_res), ("succeeded", None))
+
+        err_res = types.CallToolResult(
+            content=[types.TextContent(type="text", text="boom")],
+            structuredContent={"exit_code": 1, "stderr": "SyntaxError: bad line"},
+        )
+        self.assertEqual(permission_engine.Permissions.describe(err_res), ("failed", "SyntaxError: bad line"))
 
     def test_activity_persists_est_tokens_and_session_path_and_migrates_legacy_db(self):
         with tempfile.TemporaryDirectory() as td:
@@ -66,7 +132,7 @@ class FeedbackEnhancementsTests(unittest.TestCase):
             store = Store(d / "control.sqlite3", note_instance="https://demo.example")
             store.register_catalog(
                 "https://demo.example",
-                {"projects": {}, "default": None, "plugins": [], "capabilities": {"sessionTickets": True, "sessionModes": True}},
+                {"projects": {}, "default": None, "plugins": [], "capabilities": {"sessionTickets": True, "sessionModes": True, "sessionTicketsToggle": True}},
                 {},
             )
             with mock.patch.object(native_host, "health", return_value=("https://demo.example", {"port": 47645, "origin": "https://demo.example"})):

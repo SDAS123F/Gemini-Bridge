@@ -81,6 +81,7 @@ class Store(NoteRouting):
                 db.execute("ALTER TABLE activity ADD COLUMN est_tokens INTEGER")
             if "chat_path" not in act_cols:
                 db.execute("ALTER TABLE activity ADD COLUMN chat_path TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS activity_session ON activity(chat_path,created)")
 
     @contextmanager
     def tx(self):
@@ -123,6 +124,7 @@ class Store(NoteRouting):
                     raise Problem("conflict", "凭证与当前聊天不匹配。" if permanent else "草稿凭证不属于此连接的新聊天。")
                 if permanent:
                     db.execute("UPDATE chat_sessions SET chat_path=? WHERE cid=? AND token=?", (path, cid, draft_token))
+                    db.execute("UPDATE activity SET chat_path=? WHERE cid=? AND chat_path=?", (path, cid, draft["path"]))
                     for tbl in ("active_tool_calls", "last_tool_calls"):
                         db.execute(f"UPDATE {tbl} SET chat_path=? WHERE instance=? AND chat_path=?",
                                    (path, instance, draft["path"]))
@@ -315,7 +317,7 @@ class Store(NoteRouting):
 
     @staticmethod
     def event(db, aid, cid, project, action, status, summary, log=None, *, est_tokens=None, chat_path=None):
-        tokens_val = int(est_tokens) if isinstance(est_tokens, (int, float)) and est_tokens >= 0 else None
+        tokens_val = int(est_tokens) if type(est_tokens) is int and 0 <= est_tokens < 2**63 else None
         path_val = str(chat_path).strip() if isinstance(chat_path, str) and chat_path.strip() else None
         db.execute(
             "INSERT INTO activity(aid,cid,project,action,status,created,summary,log,est_tokens,chat_path) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -584,7 +586,7 @@ class Store(NoteRouting):
                             db.execute("UPDATE approvals SET status=?,result=NULL WHERE id=? AND status='succeeded'",
                                        (status, job["approval_id"]))
                         self.event(db, job["approval_id"], job["cid"], row["project"], row["action"],
-                                   status, f"{row['action']} · {status}")
+                                   status, f"{row['action']} · {status}", est_tokens=0, chat_path=row["chat_path"])
                 db.execute("DELETE FROM active_tool_calls WHERE instance=? AND id=?", (instance, call_id))
                 db.execute("DELETE FROM local_job_controls WHERE instance=? AND id=? AND requested=0",
                            (instance, call_id))
@@ -601,6 +603,7 @@ class Store(NoteRouting):
             self.expire(db)
             last = db.execute("SELECT * FROM last_tool_calls WHERE instance=?", (instance,)).fetchone()
             return {
+                "activitySeq": db.execute("SELECT max(seq) FROM activity").fetchone()[0] or 0,
                 "activeCalls": [
                     {
                         "id": row["id"], "action": row["action"], "projectId": row["project"],
@@ -679,15 +682,32 @@ class Store(NoteRouting):
             raise Problem("invalid_cursor", "Invalid cursor.")
         return int(cursor) if cursor else 2**63 - 1
 
-    def activity(self, cursor):
+    def activity(self, cursor, chat_path=None, since=None):
         bound = self.cursor_bound(cursor)
-        with self.tx() as db:
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
             rows = db.execute(
                 """SELECT a.*,c.label FROM activity a JOIN connections c ON c.id=a.cid
                 WHERE seq<? ORDER BY seq DESC LIMIT 31""",
                 (bound,),
             ).fetchall()
+            totals = None
+            if chat_path is not None:
+                if not isinstance(chat_path, str) or not re.fullmatch(r"/(?:u/\d+/)?app/[\w-]{1,160}", chat_path):
+                    raise ValueError("Invalid chat path")
+                if type(since) is not int or not 0 < since < 2**53:
+                    raise ValueError("Invalid start time")
+                totals = dict(db.execute(
+                    """SELECT count(*) AS calls, coalesce(sum(coalesce(est_tokens,850)),0) AS tokens,
+                              count(est_tokens) AS estimated FROM activity
+                       WHERE (chat_path=? OR (chat_path IS NULL AND created>=?))
+                         AND action NOT IN ('policy.save','policy_save')
+                         AND (est_tokens > 0 OR (est_tokens IS NULL AND status='succeeded'))""",
+                    (chat_path, since / 1000),
+                ).fetchone())
         return {
+            **({"contextTotals": totals} if totals is not None else {}),
             "items": [
                 {
                     "id": str(r["seq"]),

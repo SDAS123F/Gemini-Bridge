@@ -6,6 +6,8 @@ import contextvars
 import json
 import logging
 import os
+import re
+from collections import OrderedDict
 import time
 from pathlib import Path
 
@@ -34,41 +36,47 @@ def _session_tickets_disabled(directory=None) -> bool:
 def _estimate_text_tokens(text: str) -> int:
     if not text:
         return 0
-    cjk = 0
-    other = 0
-    for ch in text:
-        code = ord(ch)
-        if (0x4E00 <= code <= 0x9FFF) or (0x3400 <= code <= 0x4DBF) or (0x3000 <= code <= 0x30FF) or (0xFF00 <= code <= 0xFFEF):
-            cjk += 1
-        else:
-            other += 1
-    return round(cjk * 0.72 + other * 0.28)
+    size = len(text)
+    if size > 8192:
+        step = size // 32
+        text = "".join(text[i * step:i * step + 256] for i in range(32))
+    cjk = len(re.findall(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]", text))
+    return max(1, round(size * (0.28 + 0.44 * cjk / len(text))))
 
 
 def estimate_result_tokens(result) -> int:
-    """估算单次 MCP 工具返回值占用的上下文 Token 数（仅返回整数，不落盘正文）。"""
+    """Prefer displayed blocks over FastMCP's duplicate structured representation."""
     if result is None:
         return 0
-    total = 0
-    try:
+    if isinstance(result, str):
+        return min(500000, _estimate_text_tokens(result) + 60) if result else 0
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], list):
+        content, structured = result
+    elif isinstance(result, dict):
+        content = result.get("content")
+        structured = result.get("structuredContent", result)
+    elif isinstance(result, (list, tuple)):
+        content, structured = result, result
+    else:
         content = getattr(result, "content", None)
-        if isinstance(content, (list, tuple)) and content:
-            for item in content:
-                txt = getattr(item, "text", None)
-                if isinstance(txt, str) and txt:
-                    total += _estimate_text_tokens(txt)
-                elif getattr(item, "type", None) == "image" or getattr(item, "mimeType", None):
-                    total += 260
         structured = getattr(result, "structuredContent", None)
-        if total == 0 and structured is not None:
-            total += _estimate_text_tokens(json.dumps(structured, ensure_ascii=False))
-        if total == 0 and isinstance(result, str):
-            total += _estimate_text_tokens(result)
-    except Exception:
-        return 0
-    if total <= 0:
-        return 0
-    return min(500000, total + 60)
+    total = 0
+    if isinstance(content, (list, tuple)):
+        for item in content:
+            field = item.get if isinstance(item, dict) else lambda key: getattr(item, key, None)
+            text = field("text")
+            if isinstance(text, str) and text:
+                total += _estimate_text_tokens(text)
+            elif field("type") in ("image", "audio") or field("mimeType"):
+                total += 260
+            if total >= 500000:
+                return 500000
+    if not total and structured is not None:
+        try:
+            total = _estimate_text_tokens(json.dumps(structured, ensure_ascii=False))
+        except (TypeError, ValueError, RecursionError):
+            return 0
+    return min(500000, total + 60) if total else 0
 
 
 def resolve_approval_wait_seconds(explicit: float | None = None) -> float:
@@ -147,6 +155,8 @@ class Permissions:
         auth.ticket_binding = self.ticket_binding
         mcp.permissions = self
         self.local_jobs = {}
+        self._results = OrderedDict()
+        self._result_bytes = 0
         self.background_jobs = set()
         self.links = None
         self.sync_links()
@@ -384,11 +394,12 @@ class Permissions:
             if final_row and final_row["status"] not in _ACTIVE_APPROVAL_STATES:
                 extra_notes = self.store.claim_pending_notes(cid, name, session["token"] if session else None)
                 combined_notes = [*(notes or []), *(extra_notes or [])]
-                if final_row["result"]:
+                payload = self._approval_payload(final_row)
+                if payload:
                     with self.store.tx() as db:
                         policy_match = self.store.policy(db, cid, final_row["project"])[0] == final_row["revision"]
                     if policy_match:
-                        original = types.CallToolResult.model_validate_json(final_row["result"])
+                        original = types.CallToolResult.model_validate_json(payload)
                         return self.attach_notes(original, combined_notes)
                     err_msg = "Project permissions changed."
                 elif final_row["status"] == "denied":
@@ -414,6 +425,7 @@ class Permissions:
             with self.store.tx() as db:
                 self.store.event(db, None, cid, scope.project, name, "failed", str(exc)[:800])
             raise
+        tokens = await asyncio.to_thread(estimate_result_tokens, result)
         with self.store.tx() as db:
             state, log = self.describe(result)
             # 历史动态表只记录已返回的终态结果：查询类工具返回目标仍在 running/pending 时，
@@ -424,17 +436,22 @@ class Permissions:
                 summary = f"{summary} · {state}"
             self.store.event(
                 db, None, cid, scope.project, name, status, summary, log,
-                est_tokens=estimate_result_tokens(result),
-                chat_path=session["path"] if session else None,
+                est_tokens=tokens, chat_path=self._activity_path(db, cid, session),
             )
         return result
+
+    def _activity_path(self, db, cid, session):
+        if not session:
+            return None
+        if session["path"].startswith("draft:"):
+            session = self.store.get_chat_session(db, cid, session["token"]) or session
+        return session["path"]
 
     @staticmethod
     def describe(result):
         data = result.structuredContent or {}
         if data.get("interrupted_by_owner"):
             return "interrupted", None
-        # Log task output on explicit status reads. Never persist bearer download URLs in the activity feed.
         state = data.get("state")
         if state in ("running", "pending", "failed", "cancelled", "timed_out", "interrupted"):
             status = state
@@ -444,10 +461,11 @@ class Permissions:
                 if data.get("exit_code") not in (None, 0) or data.get("timed_out")
                 else "succeeded"
             )
-        log = data.get("log_tail") or data.get("stderr") or data.get("stdout")
-        if not log:
-            log = data.get("result") if isinstance(data.get("result"), str) else None
-        return status, log[-1600:] if isinstance(log, str) else None
+        # 仅在失败/超时/取消时记录截断后的错误日志供界面「查看日志」排障，成功调用不落盘返回正文
+        if status in ("failed", "timed_out", "cancelled"):
+            err_log = data.get("stderr") or data.get("log_tail")
+            return status, err_log[-1600:] if isinstance(err_log, str) and err_log.strip() else None
+        return status, None
 
     def bind_job(self, stop, state):
         call_id, approval_id, cid = executing_job.get()
@@ -531,6 +549,9 @@ class Permissions:
             rev, policy = self.store.policy(db, cid, scope.project)
             if rev != revision or scope.mode(policy) == "deny":
                 raise PermissionError("Project permissions changed.")
+            if (session is None and not _session_tickets_disabled(Path(self.store.path).parent)
+                    and db.execute("SELECT 1 FROM chat_sessions WHERE cid=? LIMIT 1", (cid,)).fetchone()):
+                raise PermissionError("会话凭证要求已变更，请重新发起请求。")
             if session is not None:
                 cur_sess = self.store.get_chat_session(db, cid, session["token"])
                 if (
@@ -646,6 +667,18 @@ class Permissions:
                 return row
             await asyncio.sleep(min(0.08, remaining))
 
+    def _approval_payload(self, row):
+        if row["result"] == "memory":
+            return self._results.get(row["id"])
+        return row["result"]  # Legacy approvals.
+
+    def _remember_result(self, aid, payload):
+        self._results[aid] = payload
+        self._result_bytes += len(payload)
+        while len(self._results) > 64 or (len(self._results) > 1 and self._result_bytes > 32 * 1024 * 1024):
+            _, old = self._results.popitem(last=False)
+            self._result_bytes -= len(old)
+
     def status(self, cid, aid):
         with self.store.tx() as db:
             self.store.expire(db)
@@ -653,8 +686,11 @@ class Permissions:
             if not row:
                 raise Problem("not_found", "Unknown approval.")
             reply = {"id": aid, "status": "running" if row["status"] == "approved" else row["status"]}
-            if row["result"] and self.store.policy(db, cid, row["project"])[0] == row["revision"]:
-                original = types.CallToolResult.model_validate_json(row["result"])
+            payload = self._approval_payload(row)
+            if row["result"] and not payload:
+                reply["resultUnavailable"] = True
+            if payload and self.store.policy(db, cid, row["project"])[0] == row["revision"]:
+                original = types.CallToolResult.model_validate_json(payload)
                 reply["result"] = original.structuredContent
                 if original.structuredContent and original.structuredContent.get("interrupted_by_owner"):
                     reply["interrupted_by_owner"] = True
@@ -732,14 +768,15 @@ class Permissions:
                     )
             return
         state, log = self.describe(result)
+        tokens = await asyncio.to_thread(estimate_result_tokens, result)
+        payload = result.model_dump_json().encode()
         with self.store.tx() as db:
             status = state if state in ("failed", "interrupted") else "succeeded"
             self.store.finish(
                 db, row, status, self._activity_summary(name, args, scope) + " · " + state,
-                result.model_dump_json(), log,
-                est_tokens=estimate_result_tokens(result),
-                chat_path=cur_sess["path"] if cur_sess else None,
+                "memory", log, est_tokens=tokens, chat_path=self._activity_path(db, cid, cur_sess),
             )
+        self._remember_result(aid, payload)
 
     async def worker(self):
         with self.store.tx() as db:

@@ -71,6 +71,24 @@ class ChatTicketTests(unittest.TestCase):
                         connectionId=cid, read="allow", write="allow", delete="deny", command="ask",
                         push="deny", power="deny", tasks={}, plugins={}))
                     token = native("session.ticket", cid=cid, path="/app/A")["sessionToken"]
+                    init_args = dict(protocolVersion="2025-03-26", capabilities={}, clientInfo=dict(name="test", version="1"))
+                    for disabled in (True, False):
+                        native("settings.set", disableSessionTickets=disabled)
+                        init = await request("initialize", **init_args)
+                        self.assertEqual("session_id" in init["instructions"], not disabled)
+                        current = (await request("tools/list"))["tools"]
+                        self.assertTrue(all(("session_id" in tool["inputSchema"]["properties"]) == (not disabled)
+                                            for tool in current))
+                        self.assertEqual(native("dashboard.get")["capabilities"]["sessionModes"], not disabled)
+                        if disabled:
+                            result = await request("tools/call", name="write_file",
+                                                   arguments={"path": "no-ticket.txt", "content": "ok"})
+                            self.assertFalse(result["isError"])
+                            for op, extra in (("session.ticket", {}), ("session.mode", {"mode": "ask"})):
+                                with patch("gemini_bridge.native_host.health", return_value=(origin, {})):
+                                    reply = dispatch(dict(v=1, op=op, cid=cid, path="/app/A", **extra), state)
+                                self.assertFalse(reply["ok"])
+                    self.assertEqual(native("session.ticket", cid=cid, path="/app/A")["sessionToken"], token)
                     native("notes.enqueue", text="补充", cid=cid, sessionPath="/app/A")
                     args = {"path": "out.txt", "content": "ok"}
                     for extra in ({}, {"session_id": "invalid"}, {"session_token": "invalid"}):
