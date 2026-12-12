@@ -84,6 +84,13 @@
           已启用 256 位随机私密网址，桌面客户端与网页端均可直接粘贴绑定；请勿外泄该网址，写/删/命令仍需本机审批。
         </div>
 
+        <div class="desktop-auth-row">
+          <label class="desktop-check" title="开启后不再要求在对话首句填入「会话编号：GB-...」，通过桌面快捷方式（cli app）或脚本启动均持久生效">
+            <input id="desktop-disable-tickets" type="checkbox">
+            <span>免会话编号（关闭 GB-... 凭证填入，持久保存）</span>
+          </label>
+        </div>
+
         <details id="desktop-advanced" class="desktop-advanced">
           <summary>高级连接选项（固定域名 / 隧道 Token / 端口）</summary>
           <div class="desktop-adv-grid">

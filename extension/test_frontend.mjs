@@ -19,6 +19,7 @@ import {
   renderApprovalsPanel,
   renderOverviewPanel,
   renderOwnerNotesSection,
+  renderPermissionsPanel,
   sampleProjectPath,
 } from "./src/renderers.js";
 import {
@@ -4002,17 +4003,21 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await ov.refresh();
     assert.ok(topShadow.textContent.includes("74K"));
 
-    // 20B. 打开设置 -> 展开「更多设置」-> 切换「免会话编号（关闭 GB-... 凭证）」开关
+    // 20B. 打开设置 -> 外层设置第一屏应直接可见「免会话编号（关闭 GB-... 凭证）」开关，无需展开折叠高级设置
     ov.openDrawer("settings");
     await new Promise((r) => setTimeout(r, 25));
+
+    const ticketsBtnTop = topShadow?.querySelector('[data-action="toggle-disable-session-tickets"]');
+    assert.ok(ticketsBtnTop, "设置抽屉第一屏应直接渲染「免会话编号（关闭 GB-... 凭证）」开关");
+    assert.equal(ticketsBtnTop.getAttribute("aria-checked"), "false");
+
     const moreBtn = topShadow?.querySelector(".gb-more-toggle");
     assert.ok(moreBtn, "设置抽屉应存在「更多设置」展开按钮");
     moreBtn.click();
     await new Promise((r) => setTimeout(r, 20));
 
     const ticketsBtn = topShadow?.querySelector('[data-action="toggle-disable-session-tickets"]');
-    assert.ok(ticketsBtn, "高级设置中应渲染「免会话编号（关闭 GB-... 凭证）」开关");
-    assert.equal(ticketsBtn.getAttribute("aria-checked"), "false");
+    assert.ok(ticketsBtn, "展开更多设置后开关仍应正常可见");
 
     ticketsBtn.dispatchEvent({ type: "click", isTrusted: false });
     assert.deepEqual(setTicketsCalls, []);
@@ -4050,4 +4055,112 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets)");
+// ============================================================
+// 21. 回归：自动 @ 零宽字符容错、取消时清零裸 '@'、点击首帧落空防残留、侧栏/桌面软件全局免凭证开关
+// ============================================================
+{
+  const savedDoc21 = globalThis.document;
+  const savedLoc21 = globalThis.location;
+  try {
+    // 21A. 自动 @ 遇到 Quill 零宽字符 '\u200b' 时不误判取消，能稳定选中连接器
+    const sceneZw = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "\u200b");
+    let zwGuardSawAt = false;
+    const zwRes = await activateGeminiConnector({
+      doc: sceneZw.doc,
+      pillEl: sceneZw.pill,
+      targetName: "Gemini Bridge",
+      autoGuard: (ed, expected) => {
+        const clean = String(ed.value ?? "").replace(/[\u200b-\u200d\ufeff]/g, "").trim();
+        if (expected === "@") zwGuardSawAt = clean === "@";
+        return clean === expected;
+      },
+    });
+    assert.equal(zwRes.status, "activated", "包含 Quill 零宽字符时自动 @ 应成功挂载");
+    assert.equal(zwGuardSawAt, true);
+    assert.deepEqual(sceneZw.picked, ["Gemini Bridge"]);
+
+    // 21B. 自动 @ 插入 '@' 后若 autoGuard 因切换路由/失焦中止（用户并未输入正文），必须干净删掉裸 '@' 绝不残留
+    const sceneCancel = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "");
+    let guardCalls = 0;
+    const cancelRes = await activateGeminiConnector({
+      doc: sceneCancel.doc,
+      pillEl: sceneCancel.pill,
+      targetName: "Gemini Bridge",
+      autoGuard: (_ed, expected) => {
+        if (expected === "@") {
+          guardCalls++;
+          return false; // 模拟刚插完 '@' 立即触发取消（如路由切换/窗口失焦）
+        }
+        return true;
+      },
+    });
+    assert.equal(cancelRes.status, "cancelled");
+    assert.equal(guardCalls, 1);
+    assert.equal(sceneCancel.editor.value, "", "autoGuard 取消且用户未打字时，必须清理刚插的裸 '@' 绝不残留");
+
+    // 21C. 自动 @ 点选菜单若遇到首帧点空（编辑器仍只剩裸 '@'），自动清理并返回 click_missed，绝不残留 '@'
+    const missDoc = makeDoc();
+    globalThis.document = missDoc;
+    const missPill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    missPill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const missEditor = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    missEditor.value = "";
+    missEditor._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    missPill.append(missEditor);
+    missDoc.body.children[0].append(missPill);
+    missEditor.addEventListener("input", () => {
+      if (missEditor.value === "@") {
+        const m = new MockElement("div", { role: "menu" });
+        m._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
+        const item = makeMenuItem("Gemini Bridge");
+        item.addEventListener("click", () => {
+          m.remove(); // 模拟菜单消失但芯片未插入（editor 仍为 '@'）
+        });
+        m.append(item);
+        missDoc.body.append(m);
+      }
+    });
+    const missRes = await activateGeminiConnector({
+      doc: missDoc,
+      pillEl: missPill,
+      targetName: "Gemini Bridge",
+    });
+    assert.equal(missRes.status, "click_missed", "点击首帧落空未插芯片时应返回 click_missed");
+    assert.equal(missEditor.value, "", "点击落空后应自动清理裸 '@' 绝不残留");
+
+    // 21D. 桌面伴侣 / 浏览器扩展侧栏 renderPermissionsPanel 在服务离线时也显示「免会话编号」开关
+    const mockDoc21 = makeDoc();
+    globalThis.document = mockDoc21;
+    const hostOffline = new MockElement("section");
+    const toggledVals = [];
+    renderPermissionsPanel(
+      hostOffline,
+      {
+        transportError: null,
+        dashboard: {
+          service: { state: "offline" },
+          enforcement: "not_installed",
+          capabilities: { preferencesToggle: true },
+          preferences: { disableSessionTickets: false },
+          connections: [],
+          projects: [],
+          plugins: [],
+        },
+        sessionTicketsSaving: false,
+      },
+      {
+        onToggleDisableSessionTickets: (v) => toggledVals.push(v),
+      }
+    );
+    const offlineBtn = hostOffline.querySelector('[data-action="panel-toggle-disable-session-tickets"]');
+    assert.ok(offlineBtn, "侧栏/桌面软件权限页在服务离线时也应渲染「免会话编号」开关");
+    assert.equal(offlineBtn.getAttribute("aria-checked"), "false");
+    offlineBtn.dispatchEvent({ type: "click", isTrusted: true });
+    assert.deepEqual(toggledVals, [true]);
+  } finally {
+    globalThis.document = savedDoc21;
+    globalThis.location = savedLoc21;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle)");

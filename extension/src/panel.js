@@ -21,6 +21,7 @@ import {
   rotateSecretUrl,
   saveProjectPolicy,
   setAlwaysOnTop,
+  setBridgePreferences,
   setPreviewScenario,
   startDesktopService,
   stopCall,
@@ -96,6 +97,7 @@ const state = {
     port: "",
   },
   desktopServiceBusy: false,
+  sessionTicketsSaving: false,
 };
 
 let pollTimer = null;
@@ -796,6 +798,36 @@ const handlers = {
       showToast(error?.message || "移除工作区失败", "error");
     }
   },
+  async onToggleDisableSessionTickets(nextDisabled) {
+    if (state.sessionTicketsSaving) return;
+    const targetVal = Boolean(nextDisabled);
+    state.sessionTicketsSaving = true;
+    renderDesktopBar();
+    renderPermissionsPanel($("panel-permissions"), state, handlers);
+    try {
+      const res = await setBridgePreferences({ disableSessionTickets: targetVal });
+      if (res?.requiresRestart) {
+        showToast(
+          targetVal
+            ? "已保存：免会话编号已开启，请重启本机服务后立即生效"
+            : "已保存：已恢复会话编号校验，请重启本机服务后立即生效"
+        );
+      } else {
+        showToast(
+          targetVal
+            ? "已关闭会话编号（GB-...），无需再填入凭证（已持久保存）"
+            : "已开启会话编号（GB-...）按对话隔离权限"
+        );
+      }
+      await refreshAll(false, true);
+    } catch (error) {
+      showToast(error?.message || "保存会话编号设置失败", "error");
+    } finally {
+      state.sessionTicketsSaving = false;
+      renderDesktopBar();
+      renderPermissionsPanel($("panel-permissions"), state, handlers);
+    }
+  },
 };
 
 function focusCheckedRadio(key) {
@@ -875,6 +907,7 @@ function renderDesktopBar() {
   const startBtn = $("desktop-service-start");
   const stopSvcBtn = $("desktop-service-stop");
   const compatCheck = $("desktop-compat-auth");
+  const ticketsCheck = $("desktop-disable-tickets");
   const rotateBtn = $("desktop-rotate-secret");
   const compatNote = $("desktop-compat-note");
   const modeTunnelBtn = $("desktop-mode-tunnel");
@@ -921,6 +954,15 @@ function renderDesktopBar() {
   }
   if (compatCheck) {
     compatCheck.checked = state.desktopForm.authMode === "secret-url";
+  }
+  if (ticketsCheck) {
+    const dash = state.dashboard;
+    const ticketsDisabled =
+      typeof dash?.preferences?.disableSessionTickets === "boolean"
+        ? dash.preferences.disableSessionTickets
+        : dash?.capabilities?.sessionTickets === false;
+    ticketsCheck.checked = Boolean(ticketsDisabled);
+    ticketsCheck.disabled = Boolean(state.sessionTicketsSaving);
   }
   if (rotateBtn) {
     rotateBtn.hidden = !isCompatSelected && activeAuth !== "secret-url";
@@ -1234,6 +1276,11 @@ function setupControls() {
       state.desktopForm.authMode = event.target.checked ? "secret-url" : "oauth";
       state.desktopFormDirty = true;
       renderDesktopBar();
+    });
+
+    $("desktop-disable-tickets")?.addEventListener("change", (event) => {
+      if (event.isTrusted === false) return;
+      handlers.onToggleDisableSessionTickets(Boolean(event.target.checked));
     });
 
     for (const inputId of ["desktop-origin-input", "desktop-token-input", "desktop-port-input"]) {

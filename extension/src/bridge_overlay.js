@@ -4064,6 +4064,13 @@ function getEditorPlainText(editor) {
   return String(editor.textContent ?? "");
 }
 
+function stripInvisibleEditorText(text) {
+  return String(text ?? "")
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/\u00a0/g, " ")
+    .trim();
+}
+
 function makeKeyEvent(type, key, code, shiftKey = false) {
   const Ctor = typeof globalThis.KeyboardEvent === "function" ? globalThis.KeyboardEvent : globalThis.Event;
   if (!Ctor) return null;
@@ -4854,7 +4861,7 @@ export async function activateGeminiConnector({
   doc = document,
   pillEl = null,
   targetName = "",
-  timeoutMs = 1500,
+  timeoutMs = 1800,
   pollMs = 16,
   beforeRestore = null,
   autoGuard = null,
@@ -4870,7 +4877,7 @@ export async function activateGeminiConnector({
   }
 
   // 只有输入框头部本来就有 '@' 且菜单已打开时，才复用当前已打开的 @ 菜单；否则页面上已有的 menuitem/option 必为无关菜单，绝不复用
-  const initialText = getEditorPlainText(editor);
+  const initialText = stripInvisibleEditorText(getEditorPlainText(editor));
   const hasLeadingAt = /^@(?:\s|$)/.test(initialText);
   let menu = hasLeadingAt
     ? extractConnectorMenuCandidates(doc)
@@ -4888,6 +4895,32 @@ export async function activateGeminiConnector({
       return;
     }
     if (inserted.insertedText) revertAtTrigger(editor, doc, inserted.insertedText);
+  };
+
+  // 自动续挂因失焦/路由切换/状态变化中止时：仅当输入框仍只剩刚插入的孤立 '@' 才安全撤回，绝不误删用户新打出来的文字
+  const rollbackAutoCancel = () => {
+    if (inserted.insertedText && stripInvisibleEditorText(getEditorPlainText(editor)) === "@") {
+      revertAtTrigger(editor, doc, inserted.insertedText);
+    }
+    dismissFloatingMenus(doc);
+  };
+
+  const matchCandidateFromMenu = (menuObj) => {
+    const wantedLower = wanted.toLowerCase();
+    let matchedItem = null;
+    let detected = false;
+    if (wantedLower) {
+      matchedItem =
+        menuObj.apps.find((it) => it.name.toLowerCase() === wantedLower) ||
+        menuObj.all.find((it) => it.name.toLowerCase() === wantedLower) ||
+        menuObj.customApps.find((it) => it.name.toLowerCase().includes(wantedLower)) ||
+        null;
+    }
+    if (!matchedItem && menuObj.customApps.length === 1) {
+      matchedItem = menuObj.customApps[0];
+      detected = true;
+    }
+    return { matchedItem, detected };
   };
 
   try {
@@ -4920,7 +4953,7 @@ export async function activateGeminiConnector({
       // 若输入框已有正文，先暂存多段正文并清空，在空框里稳定挂载头部工具芯片后再回填正文。
       if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
       const rawDraft = autoGuard ? "" : extractEditorDraftText(editor);
-      const trimmedDraft = rawDraft.trim();
+      const trimmedDraft = stripInvisibleEditorText(rawDraft);
       if (trimmedDraft.length > 0 && !/^@+$/.test(trimmedDraft)) {
         stashedDraft = rawDraft;
         clearEditorContent(editor, doc);
@@ -4931,17 +4964,26 @@ export async function activateGeminiConnector({
       }
 
       inserted = insertAtTrigger(editor, doc);
+      // 富文本模式下立即轻推一次 keyup('@')，加速唤起 Angular/Quill 提及面板（避免首次点击空等超时）
+      if (inserted.method !== "textarea" && stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@")) {
+        const ku = makeKeyEvent("keyup", "@", "Digit2", true);
+        if (ku) editor.dispatchEvent(ku);
+      }
 
       const startedAt = Date.now();
       const deadline = startedAt + timeoutMs;
-      let poked = false;
+      let pokeCount = 0;
       while (Date.now() <= deadline) {
-        if (autoGuard && !autoGuard(editor, "@")) return { status: "cancelled" };
+        if (autoGuard && !autoGuard(editor, "@")) {
+          rollbackAutoCancel();
+          return { status: "cancelled" };
+        }
         menu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes });
         if (menu.all.length > 0) break;
-        if (!poked && Date.now() - startedAt >= 240) {
-          poked = true;
-          if (getEditorPlainText(editor).startsWith("@")) {
+        const elapsed = Date.now() - startedAt;
+        if ((pokeCount === 0 && elapsed >= 120) || (pokeCount === 1 && elapsed >= 450)) {
+          pokeCount++;
+          if (stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@")) {
             moveCaretToStart(editor, doc, 1);
             fireAtMentionPoke(editor, doc);
           }
@@ -4956,23 +4998,10 @@ export async function activateGeminiConnector({
       return { status: "menu_timeout" };
     }
 
-    const wantedLower = wanted.toLowerCase();
-    let matched = null;
-    let autoDetected = false;
-
-    if (wantedLower) {
-      matched =
-        menu.apps.find((it) => it.name.toLowerCase() === wantedLower) ||
-        menu.all.find((it) => it.name.toLowerCase() === wantedLower) ||
-        menu.customApps.find((it) => it.name.toLowerCase().includes(wantedLower)) ||
-        null;
-    }
+    let { matchedItem: matched, detected: autoDetected } = matchCandidateFromMenu(menu);
 
     if (!matched) {
-      if (menu.customApps.length === 1) {
-        matched = menu.customApps[0];
-        autoDetected = true;
-      } else if (menu.customApps.length > 1) {
+      if (menu.customApps.length > 1) {
         rollbackStashedOrAt();
         dismissFloatingMenus(doc);
         return {
@@ -4990,15 +5019,57 @@ export async function activateGeminiConnector({
       }
     }
 
-    if (autoGuard && !autoGuard(editor, "@")) return { status: "cancelled" };
+    // 菜单刚挂载首帧时 Angular CDK 监听可能尚未稳定，微等 24ms 并复检连接状态再点击，防止点空留下孤立 '@'
+    if (inserted.method !== "reused") {
+      await new Promise((r) => setTimeout(r, 24));
+      if (autoGuard && !autoGuard(editor, "@")) {
+        rollbackAutoCancel();
+        return { status: "cancelled" };
+      }
+      if (!matched.el.isConnected) {
+        const refreshedMenu = extractConnectorMenuCandidates(doc);
+        const reMatched = matchCandidateFromMenu(refreshedMenu);
+        if (reMatched.matchedItem) {
+          matched = reMatched.matchedItem;
+          autoDetected = reMatched.detected;
+        }
+      }
+    }
+
+    if (autoGuard && !autoGuard(editor, "@")) {
+      rollbackAutoCancel();
+      return { status: "cancelled" };
+    }
     dispatchSafeClick(matched.el);
     // 等待官方菜单彻底卸载再摘除透明遮罩，避免收尾闪出一帧残影
-    const closeDeadline = Date.now() + 180;
+    const closeDeadline = Date.now() + 200;
     while (Date.now() < closeDeadline) {
       if (!matched.el.isConnected || extractConnectorMenuCandidates(doc).all.length === 0) break;
       await new Promise((r) => setTimeout(r, 16));
     }
     await new Promise((r) => setTimeout(r, 25));
+
+    // 点击后核验：若菜单项首帧点空导致输入框仍只剩裸 '@'（无芯片），尝试补点一次或干净撤回 '@'，绝不残留孤立 '@'
+    if (
+      inserted.insertedText &&
+      stripInvisibleEditorText(getEditorPlainText(editor)) === "@" &&
+      !hasAnyMentionChipInEditor(editor, matched.name)
+    ) {
+      const retryMenu = extractConnectorMenuCandidates(doc);
+      const retryFound = matchCandidateFromMenu(retryMenu).matchedItem;
+      if (retryFound?.el?.isConnected) {
+        dispatchSafeClick(retryFound.el);
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      if (
+        stripInvisibleEditorText(getEditorPlainText(editor)) === "@" &&
+        !hasAnyMentionChipInEditor(editor, matched.name)
+      ) {
+        rollbackStashedOrAt();
+        dismissFloatingMenus(doc);
+        return { status: "click_missed", name: matched.name };
+      }
+    }
     if (suppressedOverlay && rootEl?.removeAttribute) {
       rootEl.removeAttribute("data-gb-activating-mention");
       suppressedOverlay = false;
@@ -6788,7 +6859,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           !destroyed && !document.hidden && state.autoRemention &&
           location.pathname === activationPath && state.selectedConnectionId === activationCid &&
           isConnectorActiveNow() && editor === options.editor && editor.isConnected !== false &&
-          getEditorPlainText(editor).trim() === expected && !hasAnyMentionChipInEditor(editor, targetName) : null,
+          stripInvisibleEditorText(getEditorPlainText(editor)) === expected && !hasAnyMentionChipInEditor(editor, targetName) : null,
         beforeRestore: shouldFillTicket
           ? async ({ stashedDraft }) => {
               if (destroyed || location.pathname !== activationPath || state.selectedConnectionId !== activationCid) return;
@@ -6857,6 +6928,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   let autoRementionPending = false;
+  let autoRementionMismatchNotified = false;
+  const autoRementionRetries = new Map();
   function maybeAutoRementionInLongChat({ trigger = "idle" } = {}) {
     if (!state.autoRemention || destroyed || document.hidden) return false;
     if (state.activatingConnector || autoRementionPending) return false;
@@ -6872,8 +6945,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!editor) return false;
     const targetName = effectiveConnectorName();
     if (hasAnyMentionChipInEditor(editor, targetName)) return false;
-    // 仅在输入框为空时静默预插，避免抢占用户正在输入的光标或文本
-    if (getEditorPlainText(editor).trim().length > 0) return false;
+    // 仅在输入框为空时静默预插，避免抢占用户正在输入的光标或文本（忽略 Quill 残留零宽字符）
+    if (stripInvisibleEditorText(getEditorPlainText(editor)).length > 0) return false;
 
     // 避免打断页面上其他正在输入的可编辑控件
     const activeEl = document.activeElement;
@@ -6888,12 +6961,45 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const turnKey = `${curPath}#${userTurns}`;
     if (state.autoRementionTurnKey === turnKey) return false;
-    state.autoRementionTurnKey = turnKey;
+    const retryInfo = autoRementionRetries.get(turnKey);
+    if (retryInfo && (retryInfo.count >= 2 || Date.now() - retryInfo.lastAt < 700)) return false;
+
     autoRementionPending = true;
     Promise.resolve()
-      .then(() => {
-        if (destroyed || document.hidden || (location.pathname || "/") !== curPath || getEditorPlainText(editor).trim()) return;
-        return triggerActivateConnector("", { quietAuto: true, editor, reason: amnesia ? "amnesia" : "per_turn" });
+      .then(async () => {
+        if (destroyed || document.hidden || (location.pathname || "/") !== curPath || stripInvisibleEditorText(getEditorPlainText(editor))) {
+          return;
+        }
+        const res = await triggerActivateConnector("", { quietAuto: true, editor, reason: amnesia ? "amnesia" : "per_turn" });
+        if (destroyed) return;
+        const st = res?.status;
+        if (st === "activated" || st === "already_active") {
+          state.autoRementionTurnKey = turnKey;
+          autoRementionRetries.delete(turnKey);
+        } else if (st === "needs_choice" || st === "not_found") {
+          state.autoRementionTurnKey = turnKey;
+          if (!autoRementionMismatchNotified) {
+            autoRementionMismatchNotified = true;
+            showToast(
+              st === "needs_choice"
+                ? "检测到多个自定义连接，请在设置 → 高级设置填写「Gemini 连接名称」以启用自动 @"
+                : `自动续挂未找到「${targetName}」，请在设置 → 高级设置核对「Gemini 连接名称」`,
+              "info"
+            );
+          }
+        } else if (st === "menu_timeout" || st === "click_missed") {
+          const prev = autoRementionRetries.get(turnKey);
+          const nextCount = (prev?.count || 0) + 1;
+          autoRementionRetries.set(turnKey, { count: nextCount, lastAt: Date.now() });
+          if (autoRementionRetries.size > 32) {
+            const oldestKey = autoRementionRetries.keys().next().value;
+            if (oldestKey) autoRementionRetries.delete(oldestKey);
+          }
+        } else {
+          // cancelled / error：仅短暂冷却，不把整轮永久锁死
+          const prev = autoRementionRetries.get(turnKey);
+          autoRementionRetries.set(turnKey, { count: prev?.count || 0, lastAt: Date.now() });
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -9077,6 +9183,78 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     );
     const body = el("div", { class: "gb-drawer-body" });
 
+    const renderSessionTicketsToggleRow = () => {
+      const canToggleTickets =
+        typeof transport.setSessionTicketsDisabled === "function" &&
+        Boolean(
+          dash?.capabilities?.preferencesToggle ||
+          dash?.capabilities?.sessionTicketsToggle ||
+          typeof dash?.preferences?.disableSessionTickets === "boolean"
+        );
+      if (!canToggleTickets) return null;
+      const ticketsDisabled =
+        typeof dash?.preferences?.disableSessionTickets === "boolean"
+          ? dash.preferences.disableSessionTickets
+          : !dash?.capabilities?.sessionTickets;
+      const ticketsToggle = el("button", {
+        type: "button",
+        class: "gb-toggle-pill",
+        role: "switch",
+        "data-action": "toggle-disable-session-tickets",
+        "aria-checked": String(ticketsDisabled),
+        "aria-label": "免会话编号（关闭 GB-... 凭证填入）",
+        disabled: state.sessionTicketsSaving,
+      });
+      ticketsToggle.addEventListener("click", async (event) => {
+        if (event.isTrusted !== true || state.sessionTicketsSaving) return;
+        const nextDisabled = !ticketsDisabled;
+        state.sessionTicketsSaving = true;
+        renderTop();
+        try {
+          const res = await transport.setSessionTicketsDisabled(nextDisabled);
+          if (destroyed) return;
+          if (res?.requiresRestart) {
+            showToast(
+              nextDisabled
+                ? "已保存：免会话编号已开启，请重启本机服务后立即生效"
+                : "已保存：已恢复会话编号校验，请重启本机服务后立即生效",
+              "info"
+            );
+          } else {
+            showToast(
+              nextDisabled
+                ? "已关闭会话编号（GB-...），无需再填入凭证（已持久保存）"
+                : "已开启会话编号（GB-...）按对话隔离权限",
+              "ok"
+            );
+          }
+          await refreshAll(false, false);
+        } catch (err) {
+          if (!destroyed) showToast(err?.message || "保存会话编号设置失败", "error");
+        } finally {
+          if (!destroyed) {
+            state.sessionTicketsSaving = false;
+            renderAll();
+          }
+        }
+      });
+      return el("div", { class: "gb-switch-row", "data-on": String(ticketsDisabled) }, [
+        el("div", { class: "gb-switch-left" }, [
+          el("span", { class: "gb-icon-badge", "data-tone": ticketsDisabled ? "cobalt" : "neutral" }, [
+            svgIcon("key", 13),
+          ]),
+          el("div", { class: "gb-switch-info" }, [
+            el("div", { class: "gb-switch-title", text: "免会话编号（关闭 GB-... 凭证）" }),
+            el("div", {
+              style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
+              text: "开启后不再要求在对话首句填入「会话编号：GB-...」，通过桌面快捷方式（cli app）或脚本启动均持久生效",
+            }),
+          ]),
+        ]),
+        ticketsToggle,
+      ]);
+    };
+
     if (isSetup || state.transportError) {
       body.append(renderSetupGuideContent());
     } else if (!dash) {
@@ -9085,6 +9263,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const notInstalled = dash.enforcement !== "active";
       if (dash.service?.state !== "ready") {
         body.append(renderSetupGuideContent());
+        const offlineTicketRow = renderSessionTicketsToggleRow();
+        if (offlineTicketRow) body.append(offlineTicketRow);
       } else if (state.workspaceAddForm) {
         body.append(renderWorkspaceAddBox());
       } else if (dash.projects.length === 0) {
@@ -9367,6 +9547,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ])
         );
 
+        const mainTicketRow = renderSessionTicketsToggleRow();
+        if (mainTicketRow) body.append(mainTicketRow);
+
         if (canRefreshTunnel()) {
           const refreshTsBtn = el("button", {
             type: "button",
@@ -9623,63 +9806,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             }),
           ]);
           adv.append(connectorBox);
-
-          if (dash?.capabilities?.sessionTicketsToggle && typeof transport.setSessionTicketsDisabled === "function") {
-            const ticketsDisabled =
-              typeof dash?.preferences?.disableSessionTickets === "boolean"
-                ? dash.preferences.disableSessionTickets
-                : !dash?.capabilities?.sessionTickets;
-            const ticketsToggle = el("button", {
-              type: "button",
-              class: "gb-toggle-pill",
-              role: "switch",
-              "data-action": "toggle-disable-session-tickets",
-              "aria-checked": String(ticketsDisabled),
-              "aria-label": "免会话编号（关闭 GB-... 凭证填入）",
-              disabled: state.sessionTicketsSaving,
-            });
-            ticketsToggle.addEventListener("click", async (event) => {
-              if (event.isTrusted !== true || state.sessionTicketsSaving) return;
-              const nextDisabled = !ticketsDisabled;
-              state.sessionTicketsSaving = true;
-              renderTop();
-              try {
-                await transport.setSessionTicketsDisabled(nextDisabled);
-                if (destroyed) return;
-                showToast(
-                  nextDisabled
-                    ? "已关闭会话编号（GB-...），无需再填入凭证（已持久保存）"
-                    : "已开启会话编号（GB-...）按对话隔离权限",
-                  "ok"
-                );
-                await refreshAll(false, false);
-              } catch (err) {
-                if (!destroyed) showToast(err?.message || "保存会话编号设置失败", "error");
-              } finally {
-                if (!destroyed) {
-                  state.sessionTicketsSaving = false;
-                  renderAll();
-                }
-              }
-            });
-            adv.append(
-              el("div", { class: "gb-switch-row", "data-on": String(ticketsDisabled), style: "margin-top:8px;" }, [
-                el("div", { class: "gb-switch-left" }, [
-                  el("span", { class: "gb-icon-badge", "data-tone": ticketsDisabled ? "cobalt" : "neutral" }, [
-                    svgIcon("key", 13),
-                  ]),
-                  el("div", { class: "gb-switch-info" }, [
-                    el("div", { class: "gb-switch-title", text: "免会话编号（关闭 GB-... 凭证）" }),
-                    el("div", {
-                      style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                      text: "开启后不再要求在对话首句填入「会话编号：GB-...」，通过桌面快捷方式启动也持久生效",
-                    }),
-                  ]),
-                ]),
-                ticketsToggle,
-              ])
-            );
-          }
 
           body.append(adv);
         }
@@ -12107,10 +12233,34 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     scheduleTrack(620, true);
   };
+  let pointerDownInEditor = false;
+  let pointerDownResetTimer = null;
+  const onPointerDown = (event) => {
+    if (destroyed || event?.isTrusted !== true) return;
+    const target = event?.target;
+    if (!target || topHost.contains(target) || bottomHost.contains(target)) return;
+    const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+    const editor = findComposerEditor(document, pillEl);
+    if (editor && (target === editor || editor.contains?.(target))) {
+      pointerDownInEditor = true;
+      clearTimeout(pointerDownResetTimer);
+      pointerDownResetTimer = setTimeout(() => {
+        pointerDownInEditor = false;
+        pointerDownResetTimer = null;
+      }, 500);
+    }
+  };
+  const onPointerEnd = () => {
+    pointerDownInEditor = false;
+    clearTimeout(pointerDownResetTimer);
+    pointerDownResetTimer = null;
+  };
   const onFocusIn = (event) => {
     if (destroyed) return;
     // 严格仅响应真实用户交互聚焦，绝不响应页面脚本伪造事件，也绝不在后台静默触发 DOM 操作
     if (event?.isTrusted !== true || globalThis.navigator?.userActivation?.isActive === false) return;
+    // 鼠标点击输入框时，focusin 早于 mouseup/click 触发，让随后的 click 阶段在 Quill 选区稳定后再插入 @
+    if (pointerDownInEditor) return;
     const target = event?.target;
     if (!target || topHost.contains(target) || bottomHost.contains(target)) return;
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
@@ -12125,6 +12275,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   window.addEventListener("pagehide", onPageHide);
   window.addEventListener("beforeunload", onPageHide);
   document.addEventListener("transitionend", onTransitionEnd, true);
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("pointerup", onPointerEnd, true);
+  document.addEventListener("pointercancel", onPointerEnd, true);
   document.addEventListener("click", onPageClick, true);
   document.addEventListener("focusin", onFocusIn, true);
 
@@ -12339,6 +12492,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("beforeunload", onPageHide);
     document.removeEventListener("transitionend", onTransitionEnd, true);
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    document.removeEventListener("pointerup", onPointerEnd, true);
+    document.removeEventListener("pointercancel", onPointerEnd, true);
+    clearTimeout(pointerDownResetTimer);
     document.removeEventListener("click", onPageClick, true);
     document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("visibilitychange", onVisibilityChange);

@@ -153,10 +153,11 @@ def dashboard(directory, store, instance, service):
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             pathAttach=bool(data.get("revealSupported")),
+                            preferencesToggle=True,
                             repoUpdate=True,
                             tunnelRefresh=is_tailscale_origin(service.get("origin", "")),
                             plusVersion=__plus_version__,
-                            plusRepo=__plus_repo__) if store else {}
+                            plusRepo=__plus_repo__) if store else {"preferencesToggle": True}
         plugins = data.get("plugins", []) if store else []
         for name, p in list(data["projects"].items())[:64]:
             projects.append(
@@ -248,6 +249,23 @@ def dispatch(request, directory=None):
         store = Store(path, note_instance=instance) if instance and path.is_file() else None
         if op == "dashboard.get":
             data = dashboard(directory, store, instance, service)
+        elif op == "settings.set":
+            disable_val = request.get("disableSessionTickets")
+            if type(disable_val) is not bool:
+                return error("invalid_request", "无效的设置值。")
+            try:
+                write_preferences({"disableSessionTickets": disable_val}, directory)
+            except StateBusy:
+                return error("busy", "设置正在保存，请稍后重试。")
+            requires_restart = bool(
+                store and store.catalog(instance).get("capabilities", {}).get("sessionTicketsToggle") is not True
+            )
+            data = {
+                "disableSessionTickets": disable_val,
+                "sessionTickets": not disable_val,
+                "requiresRestart": requires_restart,
+                "serviceOffline": store is None,
+            }
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":
@@ -262,20 +280,6 @@ def dispatch(request, directory=None):
             if not _ticket_capabilities(directory, store.catalog(instance).get("capabilities", {}))[0]["sessionModes"]:
                 return error("unavailable", "当前已关闭会话编号或本机助手不支持。")
             data = store.set_chat_mode(instance, request["cid"], request["path"], request["mode"])
-        elif op == "settings.set":
-            disable_val = request.get("disableSessionTickets")
-            if type(disable_val) is not bool:
-                return error("invalid_request", "无效的设置值。")
-            if store.catalog(instance).get("capabilities", {}).get("sessionTicketsToggle") is not True:
-                return error("unavailable", "请先重启已更新的本机服务。")
-            try:
-                write_preferences({"disableSessionTickets": disable_val}, directory)
-            except StateBusy:
-                return error("busy", "设置正在保存，请稍后重试。")
-            data = {
-                "disableSessionTickets": disable_val,
-                "sessionTickets": not disable_val,
-            }
         elif op == "notes.enqueue":
             data = {"note": store.enqueue_note(request["text"], cid=request.get("cid", "*"),
                                                mode=request.get("mode", "note"), sender=request.get("from", "owner"),

@@ -954,6 +954,55 @@ function renderPolicyRow({ name, desc, warn, value, disabled, onChange }) {
   ]);
 }
 
+function renderSessionTicketsPrefCard(state, handlers) {
+  const dash = state.dashboard;
+  if (
+    !dash ||
+    !handlers?.onToggleDisableSessionTickets ||
+    !(
+      dash?.capabilities?.preferencesToggle ||
+      dash?.capabilities?.sessionTicketsToggle ||
+      typeof dash?.preferences?.disableSessionTickets === "boolean"
+    )
+  ) {
+    return null;
+  }
+  const ticketsDisabled =
+    typeof dash?.preferences?.disableSessionTickets === "boolean"
+      ? dash.preferences.disableSessionTickets
+      : dash?.capabilities?.sessionTickets === false;
+  const saving = Boolean(state.sessionTicketsSaving);
+  const toggleBtn = el("button", {
+    type: "button",
+    class: ticketsDisabled ? "btn btn-primary" : "btn",
+    role: "switch",
+    "data-action": "panel-toggle-disable-session-tickets",
+    "aria-checked": String(ticketsDisabled),
+    disabled: saving,
+    text: saving ? "保存中…" : ticketsDisabled ? "已开启（免凭证）" : "未开启（需填凭证）",
+  });
+  toggleBtn.addEventListener("click", (event) => {
+    if (event?.isTrusted === false || saving) return;
+    handlers.onToggleDisableSessionTickets(!ticketsDisabled);
+  });
+  return el("section", { class: "policy-group", "aria-label": "全局会话设置" }, [
+    el("div", {
+      class: "policy-group-head",
+      text: "全局会话设置 · 网页 / 桌面快捷方式（cli app）共用",
+    }),
+    el("div", { class: "policy-row" }, [
+      el("div", { class: "policy-row-meta" }, [
+        el("span", { class: "policy-row-name", text: "免会话编号（关闭 GB-... 凭证）" }),
+        el("span", {
+          class: "policy-row-desc",
+          text: "开启后不再要求在对话首句填入「会话编号：GB-...」，持久保存至本机",
+        }),
+      ]),
+      el("div", { class: "btn-group" }, [toggleBtn]),
+    ]),
+  ]);
+}
+
 export function renderPermissionsPanel(container, state, handlers) {
   container.replaceChildren();
 
@@ -963,6 +1012,8 @@ export function renderPermissionsPanel(container, state, handlers) {
     (state.dashboard?.enforcement === "active" && (state.dashboard?.connections?.length ?? 0) === 0)
   ) {
     container.append(renderSetupGuide(state, handlers));
+    const prefCard = renderSessionTicketsPrefCard(state, handlers);
+    if (prefCard) container.append(prefCard);
     return;
   }
 
@@ -1298,6 +1349,9 @@ export function renderPermissionsPanel(container, state, handlers) {
     ]
   );
   container.append(dangerGroup);
+
+  const prefCard = renderSessionTicketsPrefCard(state, handlers);
+  if (prefCard) container.append(prefCard);
 
   const saveBar = el("div", { class: "save-bar" });
   const statusEl = el("div", { class: "save-bar-status" });

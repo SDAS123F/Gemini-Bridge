@@ -162,6 +162,42 @@ class FeedbackEnhancementsTests(unittest.TestCase):
                 s2 = native_host.dispatch({"v": 1, "op": "settings.set", "disableSessionTickets": False}, directory=d)
                 self.assertTrue(s2["ok"])
                 self.assertFalse(settings.session_tickets_disabled(d))
+                self.assertFalse(s2["data"]["requiresRestart"])
+
+    def test_native_settings_set_works_offline_and_flags_legacy_restart(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # 1. 服务离线（cli app 尚未点击启动）也能直接看到开关并持久化保存
+            with mock.patch.object(native_host, "health", return_value=(None, {"port": 47645})):
+                d_off = native_host.dispatch({"v": 1, "op": "dashboard.get"}, directory=d)
+                self.assertTrue(d_off["ok"])
+                self.assertTrue(d_off["data"]["capabilities"]["preferencesToggle"])
+                self.assertFalse(d_off["data"]["preferences"]["disableSessionTickets"])
+
+                s_off = native_host.dispatch({"v": 1, "op": "settings.set", "disableSessionTickets": True}, directory=d)
+                self.assertTrue(s_off["ok"])
+                self.assertTrue(s_off["data"]["disableSessionTickets"])
+                self.assertTrue(s_off["data"]["serviceOffline"])
+                self.assertFalse(s_off["data"]["requiresRestart"])
+                self.assertTrue(settings.session_tickets_disabled(d))
+
+                d_off2 = native_host.dispatch({"v": 1, "op": "dashboard.get"}, directory=d)
+                self.assertTrue(d_off2["data"]["preferences"]["disableSessionTickets"])
+
+            # 2. 旧版运行中服务（catalog 无 sessionTicketsToggle）同样允许保存并提示重启生效
+            store = Store(d / "control.sqlite3", note_instance="https://legacy.example")
+            store.register_catalog(
+                "https://legacy.example",
+                {"projects": {}, "default": None, "plugins": [], "capabilities": {"sessionTickets": True}},
+                {},
+            )
+            with mock.patch.object(native_host, "health", return_value=("https://legacy.example", {"port": 47645, "origin": "https://legacy.example"})):
+                s_leg = native_host.dispatch({"v": 1, "op": "settings.set", "disableSessionTickets": False}, directory=d)
+                self.assertTrue(s_leg["ok"])
+                self.assertFalse(s_leg["data"]["disableSessionTickets"])
+                self.assertTrue(s_leg["data"]["requiresRestart"])
+                self.assertFalse(s_leg["data"]["serviceOffline"])
+                self.assertFalse(settings.session_tickets_disabled(d))
 
 
 if __name__ == "__main__":

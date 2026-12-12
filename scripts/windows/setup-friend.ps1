@@ -75,7 +75,7 @@ Write-Host '[2/6] 复制增强版源码与预构建 Chromium 扩展到本机固�
 New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $baseDir 'source') | Out-Null
 if (Test-Path $bridgeSrc) { Remove-Item -Recurse -Force $bridgeSrc }
-$srcDir = if (Test-Path (Join-Path $pkgRoot 'source')) { Join-Path $pkgRoot 'source' } else { $pkgRoot }; Copy-Item -Recurse -Force (Join-Path $srcDir 'backend') (Join-Path $bridgeSrc 'backend'); New-Item -ItemType Directory -Force -Path (Join-Path $bridgeSrc 'plugins') | Out-Null; Copy-Item -Recurse -Force (Join-Path $srcDir 'plugins\machine') (Join-Path $bridgeSrc 'plugins\machine'); Copy-Item -Recurse -Force (Join-Path $srcDir 'plugins\web') (Join-Path $bridgeSrc 'plugins\web')
+$srcDir = if (Test-Path (Join-Path $pkgRoot 'source')) { Join-Path $pkgRoot 'source' } else { $pkgRoot }; Copy-Item -Recurse -Force (Join-Path $srcDir 'backend') (Join-Path $bridgeSrc 'backend'); New-Item -ItemType Directory -Force -Path (Join-Path $bridgeSrc 'plugins') | Out-Null; Copy-Item -Recurse -Force (Join-Path $srcDir 'plugins\machine') (Join-Path $bridgeSrc 'plugins\machine'); Copy-Item -Recurse -Force (Join-Path $srcDir 'plugins\web') (Join-Path $bridgeSrc 'plugins\web'); if (Test-Path (Join-Path $srcDir 'extension\src')) { New-Item -ItemType Directory -Force -Path (Join-Path $bridgeSrc 'extension') | Out-Null; Copy-Item -Recurse -Force (Join-Path $srcDir 'extension\src') (Join-Path $bridgeSrc 'extension\src') }
 
 if (Test-Path $extDest) {
     Get-ChildItem -Path $extDest -Force | Remove-Item -Recurse -Force

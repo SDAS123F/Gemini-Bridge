@@ -46,6 +46,7 @@ function normalizeDashboard(raw) {
     service: raw?.service ?? { state: "offline" },
     registry: raw?.registry ?? "unavailable",
     capabilities: raw?.capabilities ?? {},
+    preferences: raw?.preferences && typeof raw.preferences === "object" ? raw.preferences : {},
     projects: Array.isArray(raw?.projects) ? raw.projects : [],
     plugins: Array.isArray(raw?.plugins) ? raw.plugins : [],
     enforcement: raw?.enforcement === "active" ? "active" : "not_installed",
@@ -145,6 +146,17 @@ export async function cancelNote(id) {
 export async function setSessionMode(cid, path, mode) {
   if (!IS_LIVE) return (await ensureMock()).setSessionMode(cid, path, mode);
   return realApi.setSessionMode(cid, path, mode);
+}
+
+export async function setBridgePreferences(prefs) {
+  if (!IS_LIVE) {
+    return {
+      disableSessionTickets: Boolean(prefs?.disableSessionTickets),
+      sessionTickets: !prefs?.disableSessionTickets,
+      requiresRestart: false,
+    };
+  }
+  return realApi.setBridgePreferences(prefs);
 }
 
 export async function listActivity(cursor = null) {
