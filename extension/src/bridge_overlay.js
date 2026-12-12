@@ -5848,10 +5848,73 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Math.round(cjk * 0.72 + other * 0.28);
   }
 
-  // Only attributed activity survives navigation. Unscoped activity is visit-local.
+  // 同一标签页内持久化当前对话起始时间（防止 F5 刷新/重载扩展导致免凭证模式下的工具统计归零），切往其他对话时按访问边界隔离
+  const ACTIVE_VISIT_KEY = "gemini_bridge_active_visit_v1";
+  const HOME_SENT_KEY = "gemini_bridge_home_sent_v1";
+  const CHAT_CONTEXT_PATH_RE = /^\/(?:u\/\d+\/)?(?:app|gem\/[\w-]{1,80})\/[\w-]{1,160}$/;
+
+  function readSessionJson(key) {
+    try {
+      const raw = globalThis.sessionStorage?.getItem?.(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeSessionJson(key, val) {
+    try {
+      if (val == null) globalThis.sessionStorage?.removeItem?.(key);
+      else globalThis.sessionStorage?.setItem?.(key, JSON.stringify(val));
+    } catch {}
+  }
+
+  function persistHomeSentAt(ts) {
+    homeSentAt = ts;
+    writeSessionJson(HOME_SENT_KEY, { at: ts });
+  }
+
+  function consumePendingHomeSentAt(now) {
+    if (homeSentAt && now - homeSentAt < 600000) {
+      const val = homeSentAt;
+      homeSentAt = 0;
+      writeSessionJson(HOME_SENT_KEY, null);
+      return val;
+    }
+    const savedHome = readSessionJson(HOME_SENT_KEY);
+    if (savedHome && Number.isFinite(savedHome.at) && savedHome.at > 0 && now - savedHome.at < 600000) {
+      homeSentAt = 0;
+      writeSessionJson(HOME_SENT_KEY, null);
+      return savedHome.at;
+    }
+    homeSentAt = 0;
+    writeSessionJson(HOME_SENT_KEY, null);
+    return null;
+  }
+
   let visitPath = location.pathname || "/";
-  let visitStarted = Date.now();
   let homeSentAt = 0;
+  let visitStarted = (() => {
+    const now = Date.now();
+    const saved = readSessionJson(ACTIVE_VISIT_KEY);
+    if (
+      saved &&
+      saved.path === visitPath &&
+      Number.isFinite(saved.since) &&
+      saved.since > 0 &&
+      saved.since <= now + 60000
+    ) {
+      return saved.since;
+    }
+    if (!isHomeUrlPath(visitPath)) {
+      const fromHome = consumePendingHomeSentAt(now);
+      const started = fromHome ?? now;
+      writeSessionJson(ACTIVE_VISIT_KEY, { path: visitPath, since: started });
+      return started;
+    }
+    writeSessionJson(ACTIVE_VISIT_KEY, { path: visitPath, since: now });
+    return now;
+  })();
   let activityKey = null;
   let contextTotals = null;
   let refreshGeneration = 0;
@@ -5859,9 +5922,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function ensureChatStartedAt(pathname) {
     if (pathname !== visitPath) {
       const now = Date.now();
-      visitStarted = isHomeUrlPath(visitPath) && homeSentAt && now - homeSentAt < 600000 ? homeSentAt : now;
-      homeSentAt = 0;
+      const pendingHome = isHomeUrlPath(visitPath) ? consumePendingHomeSentAt(now) : null;
+      if (!isHomeUrlPath(visitPath)) {
+        homeSentAt = 0;
+        writeSessionJson(HOME_SENT_KEY, null);
+      }
+      visitStarted = pendingHome ?? now;
       visitPath = pathname;
+      writeSessionJson(ACTIVE_VISIT_KEY, { path: pathname, since: visitStarted });
       activityKey = null;
       contextTotals = null;
       ctxMetricsCache = null;
@@ -9842,6 +9910,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           : m.level === "warn"
             ? "上下文已过半，做完当前阶段后可压缩换新窗保持高智商"
             : "上下文充裕，当前对话处于流畅高智商区间";
+      const precisionNote =
+        !dash?.capabilities?.sessionTickets && m.turns >= 3 && m.toolCallsCount === 0
+          ? "提示：当前为免会话编号模式，切换过对话或新开窗恢复的历史轮次仅计入可见正文；折叠思考与工具入参未计入，如需跨切窗追溯历史工具消耗可在设置关闭免会话编号。"
+          : "提示：按当前可见正文与本次工具返回值估算，Gemini 折叠思考与调用入参未暴露在网页中，实际消耗通常更高。";
 
       const card = el("div", { class: "gb-ctx-card" }, [
         el("div", { class: "gb-ctx-head" }, [
@@ -9874,6 +9946,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           limitSeg,
         ]),
         el("p", { class: "gb-ctx-tip", text: advice }),
+        el("p", { class: "gb-ctx-tip", style: "margin-top:4px;opacity:0.86;", text: precisionNote }),
       ]);
 
       const compactBtn = el(
@@ -11982,7 +12055,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         state.approvals.some((a) => a.status === "pending" || a.status === "running");
       const path = location.pathname || "/";
       const since = ensureChatStartedAt(path);
-      const context = Number.isInteger(dash?.activitySeq) && /^\/(?:u\/\d+\/)?app\/[\w-]{1,160}$/.test(path)
+      const context = Number.isInteger(dash?.activitySeq) && CHAT_CONTEXT_PATH_RE.test(path)
         ? { chatPath: path, since } : null;
       const revision = dash?.activitySeq ?? dash?.lastToolCall?.id ?? "";
       const key = JSON.stringify([path, since, revision, dash?.lastToolCall?.sessionPath]);
@@ -12146,7 +12219,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const path = event.composedPath?.() ?? [event.target];
       const inOverlay = path.some((n) => n === topHost || n === bottomHost);
       if (!inOverlay) {
-        if (event.isTrusted === true && isHomeUrlPath() && isEditableElement(event.target)) homeSentAt = Date.now();
+        if (event.isTrusted === true && isHomeUrlPath() && isEditableElement(event.target)) persistHomeSentAt(Date.now());
         commitPendingDraftActivation();
       }
       // 发送首条消息启动会话时，跟随输入框下滑动画贴身过渡
@@ -12208,7 +12281,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (clickedBtn && (state.connectorDraftActive || isHomeUrlPath())) {
       const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
       if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
-        if (event.isTrusted === true && isHomeUrlPath()) homeSentAt = Date.now();
+        if (event.isTrusted === true && isHomeUrlPath()) persistHomeSentAt(Date.now());
         commitPendingDraftActivation();
       }
     }

@@ -694,7 +694,9 @@ class Store(NoteRouting):
             ).fetchall()
             totals = None
             if chat_path is not None:
-                if not isinstance(chat_path, str) or not re.fullmatch(r"/(?:u/\d+/)?app/[\w-]{1,160}", chat_path):
+                if not isinstance(chat_path, str) or not re.fullmatch(
+                    r"/(?:u/\d+/)?(?:app|gem/[\w-]{1,80})/[\w-]{1,160}", chat_path
+                ):
                     raise ValueError("Invalid chat path")
                 if type(since) is not int or not 0 < since < 2**53:
                     raise ValueError("Invalid start time")

@@ -4157,6 +4157,85 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(offlineBtn.getAttribute("aria-checked"), "false");
     offlineBtn.dispatchEvent({ type: "click", isTrusted: true });
     assert.deepEqual(toggledVals, [true]);
+
+    // 21E. 同标签页 F5 刷新 / 重载扩展后，sessionStorage 应保留原对话 visitStarted（绝不把免凭证下的历史工具消耗归零），
+    //      且支持 /gem/<gemId>/<chatId> 对话路径上下文聚合
+    const origSess21 = globalThis.sessionStorage;
+    const origLoc21 = globalThis.localStorage;
+    const origWin21 = globalThis.window;
+    const sessMap21 = new Map();
+    const makeStore21 = (m) => ({
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => m.set(k, String(v)),
+      removeItem: (k) => m.delete(k),
+    });
+    globalThis.sessionStorage = makeStore21(sessMap21);
+    globalThis.localStorage = makeStore21(new Map());
+    const reloadScene = makeGeminiMentionScene(["Gemini Bridge"], "");
+    const uReload = new MockElement("user-query");
+    uReload.textContent = "继续读取大文件";
+    reloadScene.doc.body.children[0].append(uReload);
+    globalThis.document = reloadScene.doc;
+    globalThis.location = { origin: "https://gemini.google.com", pathname: "/gem/coding_helper/chat_99" };
+    globalThis.window = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      location: globalThis.location,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const seenContexts = [];
+    const realNow21 = Date.now;
+    let fakeNow21 = realNow21();
+    Date.now = () => fakeNow21;
+    const makeReloadTransport = () => ({
+      mode: "extension",
+      browserKind: "chromium",
+      defaultConnectorName: "Gemini Bridge",
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645 },
+        enforcement: "active",
+        capabilities: { command: true, sessionTickets: false, sessionModes: false, sessionTicketsToggle: true },
+        preferences: { disableSessionTickets: true },
+        activitySeq: 10,
+        connections: [{ id: "conn_1", label: "Gemini Web" }],
+        projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+        plugins: [],
+        policies: [{
+          projectId: "demo",
+          connectionId: "conn_1",
+          revision: 1,
+          policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+        }],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+        ownerNotes: [],
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async (_, ctx) => {
+        seenContexts.push(ctx);
+        return { items: [], nextCursor: null, contextTotals: { calls: 12, tokens: 38000, estimated: 12 } };
+      },
+    });
+    const ovFirstMount = mountGeminiBridgeOverlay({ transport: makeReloadTransport(), theme: "light", shadowMode: "open" });
+    await ovFirstMount.refresh();
+    const initialSince = seenContexts.at(-1)?.since;
+    assert.equal(seenContexts.at(-1)?.chatPath, "/gem/coding_helper/chat_99");
+    assert.equal(initialSince, fakeNow21);
+    ovFirstMount.destroy();
+
+    // 模拟 30 分钟后用户按 F5 刷新页面或重载扩展：必须沿用同标签页保存的 initialSince，不能重置成 fakeNow21 + 1800000
+    fakeNow21 += 30 * 60 * 1000;
+    const ovReloaded = mountGeminiBridgeOverlay({ transport: makeReloadTransport(), theme: "light", shadowMode: "open" });
+    await ovReloaded.refresh();
+    assert.equal(seenContexts.at(-1)?.since, initialSince, "同标签页刷新后应保留原 visitStarted，防止工具载荷归零");
+    ovReloaded.destroy();
+
+    Date.now = realNow21;
+    globalThis.sessionStorage = origSess21;
+    globalThis.localStorage = origLoc21;
+    globalThis.window = origWin21;
   } finally {
     globalThis.document = savedDoc21;
     globalThis.location = savedLoc21;

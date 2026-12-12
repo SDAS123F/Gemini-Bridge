@@ -49,6 +49,10 @@ class FeedbackEnhancementsTests(unittest.TestCase):
             store.bind_local_job("local", job, None, "c")
             store.finish_tool_call("local", job, "succeeded", background=True)
             self.assertEqual(store.activity(None, "/app/A", 1)["contextTotals"], page["contextTotals"])
+            gem_page = store.activity(None, "/gem/my_gem/chat_1", 1)
+            self.assertEqual(gem_page["contextTotals"]["calls"], 1)
+            with self.assertRaises(ValueError):
+                store.activity(None, "/gem/only_gem", 1)
 
     def test_preferences_precedence_lock_and_legacy_capability(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, GEMINI_BRIDGE_DISABLE_SESSION_TICKETS="1"):
