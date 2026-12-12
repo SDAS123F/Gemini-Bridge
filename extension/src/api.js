@@ -71,10 +71,189 @@ function classifyNativeError(rawMessage) {
   };
 }
 
+// 持久化 Native Messaging 长连接管道（单次启动 native_host，避免每次轮询冷启 cmd.exe + python.exe 造成 400ms+ 延迟与杀软扫描抖动）
+const NATIVE_IDLE_DISCONNECT_MS = 60000;
+const NATIVE_DEFAULT_TIMEOUT_MS = 18000;
+const NATIVE_LONG_OPS = new Set(["repo.apply_update", "repo.check_update", "approvals.decide"]);
+
+const nativePool = {
+  host: null,
+  port: null,
+  usedCount: 0,
+  active: null,
+  queue: [],
+  idleTimer: null,
+};
+
+function getConnectNativeFn() {
+  if (typeof globalThis.browser?.runtime?.connectNative === "function") {
+    return (host) => globalThis.browser.runtime.connectNative(host);
+  }
+  if (typeof globalThis.chrome?.runtime?.connectNative === "function") {
+    return (host) => globalThis.chrome.runtime.connectNative(host);
+  }
+  return null;
+}
+
+function clearNativeIdleTimer() {
+  if (nativePool.idleTimer !== null) {
+    clearTimeout(nativePool.idleTimer);
+    nativePool.idleTimer = null;
+  }
+}
+
+function scheduleNativeIdleClose() {
+  clearNativeIdleTimer();
+  if (!nativePool.port || nativePool.active || nativePool.queue.length > 0) return;
+  nativePool.idleTimer = setTimeout(() => {
+    nativePool.idleTimer = null;
+    if (!nativePool.active && nativePool.queue.length === 0 && nativePool.port) {
+      const stale = nativePool.port;
+      nativePool.port = null;
+      nativePool.host = null;
+      nativePool.usedCount = 0;
+      try {
+        stale.disconnect();
+      } catch {}
+    }
+  }, NATIVE_IDLE_DISCONNECT_MS);
+  nativePool.idleTimer?.unref?.();
+}
+
+function detachNativePort(port, reasonMessage = "") {
+  if (nativePool.port === port) {
+    nativePool.port = null;
+    nativePool.host = null;
+    nativePool.usedCount = 0;
+  }
+  clearNativeIdleTimer();
+  try {
+    port?.disconnect?.();
+  } catch {}
+  const active = nativePool.active;
+  if (active && active.port === port) {
+    nativePool.active = null;
+    clearTimeout(active.timer);
+    if (active.wasReused && !active.retried) {
+      // 长连接被系统/空闲回收时静默重连重试 1 次
+      active.retried = true;
+      nativePool.queue.unshift(active);
+      pumpNativeQueue();
+      return;
+    }
+    const info = classifyNativeError(reasonMessage || "Native host has exited.");
+    active.reject(Object.assign(new Error(info.message), { code: info.code }));
+  }
+  if (nativePool.queue.length > 0) {
+    pumpNativeQueue();
+  }
+}
+
+function ensureNativePort(host) {
+  if (nativePool.port && nativePool.host === host) {
+    return { port: nativePool.port, wasReused: nativePool.usedCount > 0 };
+  }
+  if (nativePool.port) {
+    const oldPort = nativePool.port;
+    nativePool.port = null;
+    nativePool.host = null;
+    nativePool.usedCount = 0;
+    try {
+      oldPort.disconnect();
+    } catch {}
+  }
+  const connectFn = getConnectNativeFn();
+  if (!connectFn) return null;
+  const port = connectFn(host);
+  nativePool.port = port;
+  nativePool.host = host;
+  nativePool.usedCount = 0;
+
+  port.onMessage?.addListener?.((reply) => {
+    const active = nativePool.active;
+    if (!active || active.port !== port) return;
+    nativePool.active = null;
+    clearTimeout(active.timer);
+    nativePool.usedCount += 1;
+    active.resolve(reply);
+    pumpNativeQueue();
+  });
+
+  port.onDisconnect?.addListener?.(() => {
+    const errMsg =
+      port.error?.message ||
+      globalThis.chrome?.runtime?.lastError?.message ||
+      globalThis.browser?.runtime?.lastError?.message ||
+      "Native host has exited.";
+    detachNativePort(port, errMsg);
+  });
+
+  return { port, wasReused: false };
+}
+
+function pumpNativeQueue() {
+  if (nativePool.active) return;
+  const next = nativePool.queue.shift();
+  if (!next) {
+    scheduleNativeIdleClose();
+    return;
+  }
+  clearNativeIdleTimer();
+  let conn = null;
+  try {
+    conn = ensureNativePort(next.host);
+  } catch (err) {
+    const info = classifyNativeError(err?.message ?? err);
+    next.reject(Object.assign(new Error(info.message), { code: info.code }));
+    pumpNativeQueue();
+    return;
+  }
+  if (!conn?.port) {
+    next.reject(
+      Object.assign(new Error("当前浏览器环境未提供本机通信接口（nativeMessaging）。"), {
+        code: "unavailable",
+      })
+    );
+    pumpNativeQueue();
+    return;
+  }
+  next.port = conn.port;
+  next.wasReused = conn.wasReused;
+  const timeoutMs = NATIVE_LONG_OPS.has(next.payload?.op) ? 120000 : NATIVE_DEFAULT_TIMEOUT_MS;
+  next.timer = setTimeout(() => {
+    if (nativePool.active === next) {
+      nativePool.active = null;
+      const stale = next.port;
+      if (nativePool.port === stale) {
+        nativePool.port = null;
+        nativePool.host = null;
+        nativePool.usedCount = 0;
+      }
+      try {
+        stale?.disconnect?.();
+      } catch {}
+      next.reject(Object.assign(new Error("本机助手响应超时，请稍后重试。"), { code: "native_timeout" }));
+      pumpNativeQueue();
+    }
+  }, timeoutMs);
+  nativePool.active = next;
+  try {
+    conn.port.postMessage(next.payload);
+  } catch (err) {
+    detachNativePort(conn.port, err?.message ?? String(err));
+  }
+}
+
 async function sendNativeRaw(host, payload) {
   if (isDesktopApp()) {
     const api = await waitForDesktopApi();
     return api.dispatch(payload);
+  }
+  if (getConnectNativeFn()) {
+    return new Promise((resolve, reject) => {
+      nativePool.queue.push({ host, payload, resolve, reject, retried: false, port: null, wasReused: false, timer: null });
+      pumpNativeQueue();
+    });
   }
   if (globalThis.browser?.runtime?.sendNativeMessage) {
     return globalThis.browser.runtime.sendNativeMessage(host, payload).catch((err) => {

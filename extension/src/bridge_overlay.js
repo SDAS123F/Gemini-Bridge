@@ -5703,8 +5703,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Math.round(cjk * 0.72 + other * 0.28);
   }
 
-  function estimateGeminiContextMetrics() {
+  let ctxMetricsCache = null;
+  function estimateGeminiContextMetrics(force = false) {
     const limit = ctxLimitTokens;
+    const recentToolCalls = Array.isArray(state.activities) ? Math.min(state.activities.length, 40) : 0;
+    const cacheKey = `${location.pathname || "/"}|${limit}|${recentToolCalls}`;
+    const now = Date.now();
+    if (!force && ctxMetricsCache && ctxMetricsCache.key === cacheKey && now - ctxMetricsCache.at < 2500) {
+      return ctxMetricsCache.value;
+    }
     const baseTokens = 12000; // 系统指令 + MCP 工具定义固定底噪估算
     let turns = 0;
     let textTokens = 0;
@@ -5717,17 +5724,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const collect = (nodes, countAsTurn) => {
           for (const node of nodes) {
             if (!node || seen.has(node)) continue;
-            // 避免父子节点重复统计
+            // querySelectorAll 按文档前序返回，沿 parentElement 向上 O(depth) 去重，避免 O(N²) contains 扫描
             let dup = false;
-            for (const prev of seen) {
-              if (prev.contains?.(node) || node.contains?.(prev)) {
+            let p = node.parentElement;
+            while (p) {
+              if (seen.has(p)) {
                 dup = true;
                 break;
               }
+              p = p.parentElement;
             }
             if (dup) continue;
             seen.add(node);
-            const txt = String(node.innerText || node.textContent || "").trim();
+            // 严禁读取 innerText（长对话会触发同步全页布局重排导致主线程卡顿），改用零重排 textContent
+            const txt = String(node.textContent || "").trim();
             if (!txt) continue;
             if (countAsTurn) turns++;
             textTokens += estimateTextTokens(txt);
@@ -5740,13 +5750,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
     } catch {}
     // 近期工具调用载荷估算（每轮活跃工具调用约贡献 ~850 tokens）
-    const recentToolCalls = Array.isArray(state.activities) ? Math.min(state.activities.length, 40) : 0;
     const toolTokens = turns > 0 ? Math.min(recentToolCalls, turns * 5) * 850 : 0;
     const imageTokens = Math.min(imageCount, 30) * 260;
     const totalTokens = baseTokens + textTokens + toolTokens + imageTokens;
     const pct = Math.min(100, (totalTokens / limit) * 100);
     const level = pct >= 75 ? "danger" : pct >= 50 ? "warn" : "ok";
-    return {
+    const value = {
       turns,
       baseTokens,
       textTokens,
@@ -5757,6 +5766,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       pct,
       level,
     };
+    ctxMetricsCache = { key: cacheKey, at: now, value };
+    return value;
   }
 
   async function fillComposerWithBridgePrompt(promptText, toastMsg) {
@@ -11557,7 +11568,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         notes: (state.dashboard?.ownerNotes ?? []).map((n) => [n.id, n.status, n.from]),
         acts: state.activities.slice(0, 8).map((a) => `${a.id}:${a.status}`),
       });
-      if (!silent || nextSig !== lastSilentSig) {
+      const sigChanged = !silent || nextSig !== lastSilentSig;
+      if (sigChanged) {
         lastSilentSig = nextSig;
         if (silent && state.workspaceAddForm) {
           renderBottom();
@@ -11573,7 +11585,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           renderAll();
         }
       }
-      scanRevealablePaths();
+      if (!document.hidden && sigChanged) {
+        scanRevealablePaths();
+      }
       if (!state.repoUpdate.checked && canCheckRepoUpdate()) {
         runRepoUpdateCheck(false);
       }
@@ -11842,7 +11856,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (scanDomMcpActivity() ||
           state.dashboard?.activeCalls?.some((call) => call && isCurrentSessionItem(call)) ||
           getLegacyRunningApproval());
-      const delay = document.hidden ? (state.approvalSound ? 4500 : 6000) : busy ? 850 : 3000;
+      const delay = document.hidden ? 6000 : busy ? 850 : 3000;
       liveTimer = setTimeout(async () => {
         if (destroyed) return;
         const allowPoll = !document.hidden || state.approvalSound;

@@ -40,11 +40,40 @@ function isAllowedSender(sender) {
   }
 }
 
+// 多标签页并发轮询合并：1.2s 内复用同一份 dashboard 快照并合并在途请求，任何写操作立即失效缓存
+const DASHBOARD_CACHE_TTL_MS = 1200;
+let dashCacheData = null;
+let dashCacheAt = 0;
+let dashInFlight = null;
+
+function invalidateDashboardCache() {
+  dashCacheData = null;
+  dashCacheAt = 0;
+}
+
+async function getDashboardCoalesced() {
+  const now = Date.now();
+  if (dashCacheData && now - dashCacheAt < DASHBOARD_CACHE_TTL_MS) {
+    return dashCacheData;
+  }
+  if (dashInFlight) return dashInFlight;
+  dashInFlight = getDashboard()
+    .then((data) => {
+      dashCacheData = data;
+      dashCacheAt = Date.now();
+      return data;
+    })
+    .finally(() => {
+      dashInFlight = null;
+    });
+  return dashInFlight;
+}
+
 async function handleOperation(message, sender) {
   const op = message?.op;
   switch (op) {
     case "dashboard.get":
-      return getDashboard();
+      return getDashboardCoalesced();
     case "path.reveal":
       return revealPath(message.path, message.projectId);
     case "path.read_attachment":
@@ -52,6 +81,7 @@ async function handleOperation(message, sender) {
     case "repo.check_update":
       return checkRepoUpdate(Boolean(message.force));
     case "repo.apply_update":
+      invalidateDashboardCache();
       return applyRepoUpdate(message.downloadUrl, message.targetVersion ?? "");
     case "repo.reload_extension":
       setTimeout(() => {
@@ -61,30 +91,38 @@ async function handleOperation(message, sender) {
       }, 280);
       return { reloading: true };
     case "projects.add":
+      invalidateDashboardCache();
       return addWorkspace(message.path, message.name, message.makeDefault);
     case "projects.remove":
+      invalidateDashboardCache();
       return removeWorkspace(message.projectId);
     case "policy.save":
+      invalidateDashboardCache();
       return saveProjectPolicy(message.projectId, message.policy, message.revision);
     case "approvals.list":
       return listApprovals();
     case "approvals.decide":
+      invalidateDashboardCache();
       return decideApproval(message.id, message.decision);
     case "activity.list":
       return listActivity(message.cursor ?? null);
     case "calls.stop":
+      invalidateDashboardCache();
       return stopCall(message.id);
     case "notes.enqueue":
+      invalidateDashboardCache();
       return enqueueNote(message.text, message.mode ?? "note", message.cid ?? "*", {
         sessionPath: message.sessionPath,
         scope: message.scope,
         from: message.from,
       });
     case "notes.cancel":
+      invalidateDashboardCache();
       return cancelNote(message.id);
     case "session.ticket":
       return chatTicket(message.cid, message.path, message.draftToken, message.lookupOnly);
     case "session.mode":
+      invalidateDashboardCache();
       return setSessionMode(message.cid, message.path, message.mode);
     case "sidebar.open":
       if (ext?.sidebarAction?.open) {

@@ -3545,4 +3545,80 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound)");
+// ============================================================
+// 17. 持久化 connectNative 长连接管道：复用连接、顺序队列、断线自动重连
+// ============================================================
+{
+  const origChrome = globalThis.chrome;
+  const origBrowser = globalThis.browser;
+  let connectCount = 0;
+  let activePort = null;
+  let shouldDropOnce = false;
+
+  const makeMockPort = () => {
+    const msgListeners = [];
+    const discListeners = [];
+    const port = {
+      disconnected: false,
+      onMessage: { addListener: (fn) => msgListeners.push(fn) },
+      onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+      postMessage(payload) {
+        if (shouldDropOnce) {
+          shouldDropOnce = false;
+          this.disconnected = true;
+          setTimeout(() => {
+            for (const fn of [...discListeners]) fn();
+          }, 5);
+          return;
+        }
+        setTimeout(() => {
+          if (this.disconnected) return;
+          for (const fn of [...msgListeners]) {
+            fn({ v: 1, ok: true, data: { echoOp: payload.op, seq: connectCount } });
+          }
+        }, 5);
+      },
+      disconnect() {
+        this.disconnected = true;
+      },
+    };
+    activePort = port;
+    return port;
+  };
+
+  globalThis.browser = undefined;
+  globalThis.chrome = {
+    runtime: {
+      connectNative: () => {
+        connectCount += 1;
+        return makeMockPort();
+      },
+    },
+  };
+
+  try {
+    const apiMod = await import(`./src/api.js?perf_test=${Date.now()}`);
+    // 并发发出 3 次请求：必须复用同一个 connectNative 长连接（connectCount === 1）且严格按 FIFO 返回
+    const [r1, r2, r3] = await Promise.all([
+      apiMod.getDashboard(),
+      apiMod.listActivity(null),
+      apiMod.checkRepoUpdate(false),
+    ]);
+    assert.equal(connectCount, 1, "连续请求必须复用同一条 connectNative 长连接，不得每次冷启 native_host");
+    assert.equal(r1.echoOp, "dashboard.get");
+    assert.equal(r2.echoOp, "activity.list");
+    assert.equal(r3.echoOp, "repo.check_update");
+
+    // 模拟长连接被空闲回收/断开：复用过的连接应自动静默重连重试 1 次并成功返回
+    shouldDropOnce = true;
+    const r4 = await apiMod.getDashboard();
+    assert.equal(connectCount, 2, "长连接断开后应自动重连 1 次");
+    assert.equal(r4.echoOp, "dashboard.get");
+    activePort?.disconnect?.();
+  } finally {
+    globalThis.chrome = origChrome;
+    globalThis.browser = origBrowser;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port)");
