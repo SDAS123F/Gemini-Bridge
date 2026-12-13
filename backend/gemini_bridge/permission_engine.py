@@ -19,6 +19,7 @@ from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
 from .files import before_publish, path_bindings
 from .permission_scope import Resolver, Scope, file_stamp, preview
+from .auto_memory import build_anchor_if_due, record_tool_activity
 from .settings import session_tickets_disabled
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
@@ -278,10 +279,14 @@ class Permissions:
                 return self.attach_notes(result, notes)
 
     @staticmethod
-    def attach_notes(result, notes, raw=None):
-        if not notes:
+    def attach_notes(result, notes, raw=None, anchor=None):
+        extra = {}
+        if notes:
+            extra["_owner_messages"] = notes
+        if anchor:
+            extra["_workspace_anchor"] = anchor
+        if not extra:
             return result
-        extra = {"_owner_messages": notes}
         if isinstance(result, dict):
             return {**result, **extra}
         # FastMCP serializes an untyped dict as a text block and omits structuredContent.
@@ -640,7 +645,36 @@ class Permissions:
             blocks, data = converted if isinstance(converted, tuple) else (converted, None)
             result = types.CallToolResult(content=blocks, structuredContent=data)
         if executing_job.get()[1] is None:
-            return self.attach_notes(result, self.store.claim_pending_notes(cid, name, session["token"] if session else None), raw)
+            anchor = None
+            try:
+                state_path = Path(self.store.path).resolve().parent
+                proj_cfg = self.projects.config.get("projects", {}).get(scope.project) if scope.project else None
+                proj_root = proj_cfg.get("root") if isinstance(proj_cfg, dict) else None
+                session_key = session["token"] if session else (scope.project or "default")
+                anchor = build_anchor_if_due(
+                    state_path,
+                    cid=cid,
+                    session_key=session_key,
+                    tool_name=name,
+                    project_root=proj_root,
+                    project_id=scope.project,
+                )
+                record_tool_activity(
+                    state_path,
+                    tool_name=name,
+                    args=args,
+                    raw_result=raw,
+                    project_root=proj_root,
+                    project_id=scope.project,
+                )
+            except Exception:
+                pass
+            return self.attach_notes(
+                result,
+                self.store.claim_pending_notes(cid, name, session["token"] if session else None),
+                raw,
+                anchor=anchor,
+            )
         return result
 
     def remember_handle(self, key, kind, cid, scope):

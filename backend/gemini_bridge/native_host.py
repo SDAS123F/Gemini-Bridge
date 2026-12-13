@@ -14,8 +14,22 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import __plus_repo__, __plus_version__, __version__
+from .auto_memory import get_memory_summary, sync_memory_markdown_mirror
 from .control_store import Problem, Store
-from .settings import read_json, session_tickets_disabled, state_dir, state_lock, StateBusy, write_preferences
+from .settings import (
+    StateBusy,
+    auto_memory_enabled,
+    checkpoint_dir,
+    custom_memory_dir,
+    memory_dir,
+    migrate_memory_files,
+    read_json,
+    session_tickets_disabled,
+    state_dir,
+    state_lock,
+    validate_custom_memory_dir,
+    write_preferences,
+)
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
@@ -326,10 +340,53 @@ def _ticket_capabilities(directory, caps):
     return caps, disabled
 
 
+def _pick_folder_dialog(initial_path: str = "") -> dict:
+    if not desktop_available():
+        return {"picked": False, "path": "", "unsupported": True}
+    if sys.platform != "win32":
+        return {"picked": False, "path": "", "unsupported": True}
+    init = str(initial_path or "").strip()
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$owner = New-Object System.Windows.Forms.Form; "
+        "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
+        "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$dlg.Description = '选择 Gemini Bridge 记忆库保存文件夹'; "
+        "$dlg.ShowNewFolderButton = $true; "
+        "if ($env:GB_PICK_INIT -and (Test-Path -LiteralPath $env:GB_PICK_INIT)) { $dlg.SelectedPath = $env:GB_PICK_INIT }; "
+        "$res = $dlg.ShowDialog($owner); "
+        "$owner.Dispose(); "
+        "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $dlg.SelectedPath }"
+    )
+    env = dict(os.environ)
+    if init:
+        env["GB_PICK_INIT"] = init
+    else:
+        env.pop("GB_PICK_INIT", None)
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"picked": False, "path": ""}
+    chosen = (proc.stdout or "").strip()
+    if proc.returncode == 0 and chosen:
+        return {"picked": True, "path": chosen}
+    return {"picked": False, "path": ""}
+
+
 def dashboard(directory, store, instance, service):
     tickets_disabled = False
     projects, registry, plugins = [], "ready", []
     capabilities = {}
+    default_root = None
     try:
         data = (
             store.catalog(instance) if store else read_json(directory / "projects.json", {"projects": {}, "default": None})
@@ -341,18 +398,29 @@ def dashboard(directory, store, instance, service):
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             pathAttach=bool(data.get("revealSupported")),
                             preferencesToggle=True,
+                            autoMemoryToggle=True,
+                            openMemoryDir=desktop_available(),
+                            pickMemoryDir=desktop_available() and sys.platform == "win32",
                             repoUpdate=True,
                             tunnelRefresh=is_tailscale_origin(service.get("origin", "")),
                             plusVersion=__plus_version__,
-                            plusRepo=__plus_repo__) if store else {"preferencesToggle": True}
+                            plusRepo=__plus_repo__) if store else {
+                                "preferencesToggle": True,
+                                "autoMemoryToggle": True,
+                                "openMemoryDir": desktop_available(),
+                                "pickMemoryDir": desktop_available() and sys.platform == "win32",
+                            }
         plugins = data.get("plugins", []) if store else []
         for name, p in list(data["projects"].items())[:64]:
+            is_def = name == data.get("default")
+            if is_def:
+                default_root = p["root"]
             projects.append(
                 {
                     "id": name,
                     "path": p["root"],
                     "tasks": list(p["tasks"])[:32],
-                    "isDefault": name == data.get("default"),
+                    "isDefault": is_def,
                 }
             )
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
@@ -366,6 +434,7 @@ def dashboard(directory, store, instance, service):
         for row in summary["policies"]:
             row["policy"].setdefault("command", "ask")
             row["policy"].setdefault("commandAllowPrefixes", [])
+    mem_info = get_memory_summary(directory, default_root=default_root)
     return {
         "service": {"state": "ready" if instance else "offline", **service},
         "projects": projects,
@@ -376,7 +445,10 @@ def dashboard(directory, store, instance, service):
         "capabilities": capabilities,
         "preferences": {
             "disableSessionTickets": tickets_disabled,
+            "autoMemoryAnchor": mem_info["enabled"],
+            "customMemoryDir": mem_info["customMemoryDir"],
         },
+        "memoryInfo": mem_info,
         "ownerNotes": store.list_notes(10) if store else [],
         "chatSessions": store.list_chat_sessions(instance) if store and capabilities.get("sessionTickets") else [],
         **summary,
@@ -395,7 +467,9 @@ def dispatch(request, directory=None):
         "repo.check_update": set(),
         "repo.apply_update": {"downloadUrl"},
         "tunnel.refresh": set(),
-        "settings.set": {"disableSessionTickets"},
+        "settings.set": set(),
+        "memory.open_dir": set(),
+        "memory.pick_dir": set(),
         "ui.desktop_alert": {"title", "message"},
         "ui.desktop_alert_clear": set(),
         "ui.desktop_alert_consume_focus": set(),
@@ -438,6 +512,15 @@ def dispatch(request, directory=None):
         fields[op] |= set(request) & {"level", "volume"}
     if op == "ui.browser_cookies_sync":
         fields[op] |= set(request) & {"batchId", "cookies"}
+    if op == "settings.set":
+        allowed_pref_keys = set(request) & {"disableSessionTickets", "autoMemoryAnchor", "customMemoryDir"}
+        if not allowed_pref_keys:
+            return error("invalid_request", "Missing preference field.")
+        fields[op] |= allowed_pref_keys
+    if op == "memory.open_dir":
+        fields[op] |= set(request) & {"kind"}
+    if op == "memory.pick_dir":
+        fields[op] |= set(request) & {"initialPath"}
     if op == "approvals.list" and "cursor" in request:
         fields[op] = {"cursor"}
     if request.keys() != fields[op] | {"v", "op"}:
@@ -450,22 +533,76 @@ def dispatch(request, directory=None):
         if op == "dashboard.get":
             data = dashboard(directory, store, instance, service)
         elif op == "settings.set":
-            disable_val = request.get("disableSessionTickets")
-            if type(disable_val) is not bool:
-                return error("invalid_request", "无效的设置值。")
+            updates = {}
+            migrated_files = 0
+            old_mem = memory_dir(directory)
+            old_ckpt = checkpoint_dir(directory)
+            if "disableSessionTickets" in request:
+                disable_val = request.get("disableSessionTickets")
+                if type(disable_val) is not bool:
+                    return error("invalid_request", "无效的设置值。")
+                updates["disableSessionTickets"] = disable_val
+            if "autoMemoryAnchor" in request:
+                auto_val = request.get("autoMemoryAnchor")
+                if type(auto_val) is not bool:
+                    return error("invalid_request", "无效的自动防失忆设置值。")
+                updates["autoMemoryAnchor"] = auto_val
+            if "customMemoryDir" in request:
+                raw_dir = request.get("customMemoryDir")
+                if not isinstance(raw_dir, str):
+                    return error("invalid_request", "记忆库路径必须是字符串。")
+                cleaned_dir = raw_dir.strip()
+                if cleaned_dir:
+                    try:
+                        validated = validate_custom_memory_dir(cleaned_dir)
+                        validated.mkdir(parents=True, exist_ok=True)
+                    except (ValueError, OSError) as exc:
+                        return error("invalid_request", str(exc))
+                    updates["customMemoryDir"] = str(validated)
+                else:
+                    updates["customMemoryDir"] = ""
             try:
-                write_preferences({"disableSessionTickets": disable_val}, directory)
+                write_preferences(updates, directory)
             except StateBusy:
                 return error("busy", "设置正在保存，请稍后重试。")
+            if "customMemoryDir" in updates:
+                new_mem = memory_dir(directory)
+                new_ckpt = checkpoint_dir(directory)
+                migrated_files = migrate_memory_files(old_mem, new_mem, old_ckpt, new_ckpt)
+                sync_memory_markdown_mirror(directory)
+            eff_disable = session_tickets_disabled(directory)
             requires_restart = bool(
-                store and store.catalog(instance).get("capabilities", {}).get("sessionTicketsToggle") is not True
+                "disableSessionTickets" in updates
+                and store
+                and store.catalog(instance).get("capabilities", {}).get("sessionTicketsToggle") is not True
             )
+            mem_info = get_memory_summary(directory)
             data = {
-                "disableSessionTickets": disable_val,
-                "sessionTickets": not disable_val,
+                "disableSessionTickets": eff_disable,
+                "sessionTickets": not eff_disable,
+                "autoMemoryAnchor": mem_info["enabled"],
+                "customMemoryDir": mem_info["customMemoryDir"],
+                "memoryInfo": mem_info,
+                "migratedFiles": migrated_files,
                 "requiresRestart": requires_restart,
                 "serviceOffline": store is None,
             }
+        elif op == "memory.open_dir":
+            kind = str(request.get("kind") or "memory").strip().lower()
+            if kind not in ("memory", "checkpoints"):
+                return error("invalid_request", "不支持的目录类型。")
+            if kind == "memory":
+                sync_memory_markdown_mirror(directory)
+                target_dir = memory_dir(directory).resolve()
+            else:
+                target_dir = checkpoint_dir(directory).resolve()
+            target_dir.mkdir(parents=True, exist_ok=True)
+            data = show_target({"path": str(target_dir), "kind": "dir"})
+        elif op == "memory.pick_dir":
+            init_path = request.get("initialPath")
+            if init_path is not None and not isinstance(init_path, str):
+                return error("invalid_request", "无效的初始目录参数。")
+            data = _pick_folder_dialog(init_path or str(memory_dir(directory)))
         elif op == "ui.desktop_alert":
             title_val = request.get("title")
             msg_val = request.get("message")

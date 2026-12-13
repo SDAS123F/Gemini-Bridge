@@ -4684,4 +4684,143 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync)");
+// ============================================================
+// 24. 自动防失忆开关、底栏记忆文件夹快捷入口与自定义记忆库位置 UI
+// ============================================================
+{
+  const savedDoc24 = globalThis.document;
+  const savedLoc24 = globalThis.location;
+  const origWin24 = globalThis.window;
+
+  const composer24 = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+  composer24._rect = { left: 260, top: 640, width: 760, height: 96, right: 1020, bottom: 736 };
+  const doc24 = makeDoc(composer24);
+  globalThis.document = doc24;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/memory-ui-test" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let autoMemoryPref24 = true;
+  let customMemoryDir24 = "";
+  const openedDirs24 = [];
+  let pickCalls24 = 0;
+  let ov24 = null;
+
+  try {
+    ov24 = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        browserKind: "chromium",
+        defaultConnectorName: "Gemini Bridge",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.1.6", port: 47645 },
+          enforcement: "active",
+          capabilities: { command: true, workspaceAdd: true, autoMemoryToggle: true, openMemoryDir: true, pickMemoryDir: true },
+          preferences: { disableSessionTickets: true, autoMemoryAnchor: autoMemoryPref24, customMemoryDir: customMemoryDir24 },
+          memoryInfo: {
+            enabled: autoMemoryPref24,
+            memoryDir: customMemoryDir24 || "C:\\Users\\demo\\.gemini\\bridge_memory",
+            checkpointDir: customMemoryDir24 ? `${customMemoryDir24}\\checkpoints` : "C:\\Users\\demo\\.gemini\\bridge_checkpoints",
+            customMemoryDir: customMemoryDir24,
+            isCustomDir: Boolean(customMemoryDir24),
+            memoryCount: 4,
+            pinnedCount: 2,
+            checkpointCount: 3,
+            trackedFilesCount: 5,
+            latestCheckpointId: "CKPT-1213-1950-A0701234",
+            latestUpdatedAt: Date.now() / 1000,
+          },
+          connections: [{ id: "conn_1", label: "Gemini Web" }],
+          projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+          plugins: [],
+          policies: [{ projectId: "demo", connectionId: "conn_1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+          pendingCount: 0,
+          activeCalls: [],
+          lastToolCall: null,
+          ownerNotes: [],
+        }),
+        setAutoMemoryAnchor: async (val) => {
+          autoMemoryPref24 = Boolean(val);
+          return { autoMemoryAnchor: autoMemoryPref24 };
+        },
+        setCustomMemoryDir: async (dir) => {
+          customMemoryDir24 = String(dir || "");
+          return { customMemoryDir: customMemoryDir24, migratedFiles: customMemoryDir24 ? 2 : 0 };
+        },
+        openMemoryDir: async (kind) => {
+          openedDirs24.push(kind);
+          return { revealed: true };
+        },
+        pickMemoryDir: async () => {
+          pickCalls24 += 1;
+          return { picked: true, path: "D:\\MyGeminiMemory" };
+        },
+        listApprovals: async () => ({ items: [] }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+      },
+      theme: "light",
+      shadowMode: "open",
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 24A. 底栏水位按钮旁应渲染记忆文件夹快捷按钮，悬停展示位置，点击直接打开记忆目录
+    const bottomShadow24 = doc24.querySelector('[data-gemini-bridge-host="bottom"]')?. _shadow;
+    const barMemDirBtn = bottomShadow24?.querySelector('[data-action="open-memory-dir"]');
+    assert.ok(barMemDirBtn, "底栏水位 UI 旁应渲染打开本地记忆文件夹按钮");
+    assert.ok(barMemDirBtn.getAttribute("title")?.includes("bridge_memory"), "悬停提示应展示当前记忆文件夹位置");
+    barMemDirBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(openedDirs24, ["memory"], "点击底栏记忆文件夹图标应调用 openMemoryDir('memory')");
+
+    // 24B. 上下文抽屉应渲染自动防失忆卡片、开关与打开记忆/检查点文件夹按钮
+    ov24.openDrawer("context");
+    await new Promise((r) => setTimeout(r, 25));
+    const topShadow24 = doc24.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
+    assert.ok(topShadow24?.querySelector('[data-section="auto-memory"]'), "上下文抽屉应渲染自动防失忆与记忆位置卡片");
+    const autoToggle24 = topShadow24?.querySelector('[data-action="toggle-auto-memory"]');
+    assert.equal(autoToggle24?.getAttribute("aria-checked"), "true");
+    autoToggle24.click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(autoMemoryPref24, false, "点击开关应持久化关闭自动防失忆");
+
+    topShadow24?.querySelector('[data-action="ctx-open-checkpoint-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(openedDirs24, ["memory", "checkpoints"], "点击检查点文件夹按钮应调用 openMemoryDir('checkpoints')");
+
+    // 24C. 点击更改位置 -> 浏览选目录 -> 保存 -> 恢复默认
+    topShadow24?.querySelector('[data-action="ctx-edit-memory-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(topShadow24?.querySelector('[data-section="memory-dir-editor"]'), "点击更改位置应展开路径选择 UI");
+    topShadow24?.querySelector('[data-action="ctx-pick-memory-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(pickCalls24, 1, "点击浏览按钮应触发系统文件夹选择器");
+    const dirInput24 = topShadow24?.querySelector('[data-action="memory-dir-input"]');
+    assert.equal(dirInput24?.value, "D:\\MyGeminiMemory", "选择目录后应自动填入路径输入框");
+
+    topShadow24?.querySelector('[data-action="ctx-save-memory-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(customMemoryDir24, "D:\\MyGeminiMemory", "点击保存位置应提交自定义记忆库目录");
+
+    // 重新展开并点恢复默认
+    topShadow24?.querySelector('[data-action="ctx-edit-memory-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    topShadow24?.querySelector('[data-action="ctx-reset-memory-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(customMemoryDir24, "", "点击恢复默认应清空自定义记忆库目录");
+
+    ov24.destroy();
+  } finally {
+    ov24?.destroy?.();
+    globalThis.window = origWin24;
+    globalThis.document = savedDoc24;
+    globalThis.location = savedLoc24;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui)");

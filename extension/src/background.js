@@ -18,6 +18,8 @@ import {
   getDashboard,
   listActivity,
   listApprovals,
+  openMemoryDir,
+  pickMemoryDir,
   playNativeAlertSound,
   saveProjectPolicy,
   setBridgePreferences,
@@ -311,13 +313,22 @@ async function handleOperation(message, sender) {
     case "tunnel.refresh":
       invalidateDashboardCache();
       return refreshTunnel();
-    case "settings.set":
+    case "settings.set": {
       invalidateDashboardCache();
+      const prefs = {};
+      if (typeof message.disableSessionTickets === "boolean") prefs.disableSessionTickets = message.disableSessionTickets;
+      if (typeof message.autoMemoryAnchor === "boolean") prefs.autoMemoryAnchor = message.autoMemoryAnchor;
+      if (typeof message.customMemoryDir === "string") prefs.customMemoryDir = message.customMemoryDir;
       try {
-        return await setBridgePreferences({ disableSessionTickets: message.disableSessionTickets });
+        return await setBridgePreferences(prefs);
       } finally {
         invalidateDashboardCache();
       }
+    }
+    case "memory.open_dir":
+      return openMemoryDir(message.kind === "checkpoints" ? "checkpoints" : "memory");
+    case "memory.pick_dir":
+      return pickMemoryDir(typeof message.initialPath === "string" ? message.initialPath : "");
     case "repo.reload_extension":
       setTimeout(() => {
         try {

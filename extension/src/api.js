@@ -428,11 +428,36 @@ export async function uploadCookiesToNative(rawCookies) {
 }
 
 export const setBridgePreferences = async (prefs) => {
-  if (typeof prefs?.disableSessionTickets !== "boolean" || Object.keys(prefs).length !== 1) {
+  if (!prefs || typeof prefs !== "object") {
     throw Object.assign(new Error("无效的设置值。"), { code: "invalid_request" });
   }
-  return request("settings.set", { disableSessionTickets: prefs.disableSessionTickets });
+  const payload = {};
+  for (const [k, v] of Object.entries(prefs)) {
+    if (k === "disableSessionTickets" || k === "autoMemoryAnchor") {
+      if (typeof v !== "boolean") {
+        throw Object.assign(new Error("无效的开关设置值。"), { code: "invalid_request" });
+      }
+      payload[k] = v;
+    } else if (k === "customMemoryDir") {
+      if (typeof v !== "string") {
+        throw Object.assign(new Error("记忆库路径必须是字符串。"), { code: "invalid_request" });
+      }
+      payload[k] = v;
+    } else {
+      throw Object.assign(new Error("无效的设置项。"), { code: "invalid_request" });
+    }
+  }
+  if (Object.keys(payload).length === 0) {
+    throw Object.assign(new Error("无效的设置值。"), { code: "invalid_request" });
+  }
+  return request("settings.set", payload);
 };
+
+export const openMemoryDir = (kind = "memory") =>
+  request("memory.open_dir", { kind: kind === "checkpoints" ? "checkpoints" : "memory" });
+
+export const pickMemoryDir = (initialPath = "") =>
+  request("memory.pick_dir", initialPath ? { initialPath: String(initialPath) } : {});
 
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });

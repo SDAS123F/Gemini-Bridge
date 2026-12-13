@@ -2908,6 +2908,77 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   color: var(--ink-muted);
   margin: 0;
 }
+.gb-mem-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+}
+.gb-mem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gb-mem-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.gb-mem-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--cobalt);
+  background: color-mix(in srgb, var(--cobalt) 12%, transparent);
+}
+.gb-mem-path-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--ink-soft);
+  word-break: break-all;
+  line-height: 1.4;
+}
+.gb-mem-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+.gb-mem-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.gb-mem-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.gb-mem-input:focus {
+  outline: none;
+  border-color: var(--cobalt);
+}
 .gb-wiki-wrap {
   display: flex;
   flex-direction: column;
@@ -5374,6 +5445,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       count: 0,
       syncedAt: 0,
     },
+    autoMemorySaving: false,
+    memoryDirEditing: false,
+    memoryDirDraft: "",
+    memoryDirBusy: false,
+    memoryDirError: "",
     // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
     autoRemention: true,
     autoRementionTurnKey: null,
@@ -10839,17 +10915,268 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
       });
 
+      const memInfo = dash?.memoryInfo || null;
+      const autoMemOn =
+        typeof memInfo?.enabled === "boolean"
+          ? memInfo.enabled
+          : dash?.preferences?.autoMemoryAnchor !== false;
+      const memDirDisplay = memInfo?.memoryDir || "~/.gemini/bridge_memory";
+      const ckptDirDisplay = memInfo?.checkpointDir || "~/.gemini/bridge_checkpoints";
+      const memCount = Number(memInfo?.memoryCount || 0);
+      const pinCount = Number(memInfo?.pinnedCount || 0);
+      const ckptCount = Number(memInfo?.checkpointCount || 0);
+      const trackedCount = Number(memInfo?.trackedFilesCount || 0);
+      const isCustomMemDir = Boolean(memInfo?.isCustomDir || dash?.preferences?.customMemoryDir);
+
+      const handleOpenMemoryDir = async (kind = "memory") => {
+        if (typeof transport.openMemoryDir !== "function") {
+          showToast(`当前位置：${kind === "checkpoints" ? ckptDirDisplay : memDirDisplay}`, "info");
+          return;
+        }
+        try {
+          await transport.openMemoryDir(kind);
+          showToast(kind === "checkpoints" ? "已打开检查点文件夹" : "已打开本地记忆文件夹", "ok");
+        } catch (err) {
+          showToast(err?.message || "打开文件夹失败，请确认本机服务在线", "error");
+        }
+      };
+
+      const autoMemToggle = el("button", {
+        type: "button",
+        class: "gb-switch",
+        role: "switch",
+        "data-action": "toggle-auto-memory",
+        "aria-checked": String(autoMemOn),
+        "aria-label": "自动防失忆锚点与静默快照",
+        disabled: state.autoMemorySaving || typeof transport.setAutoMemoryAnchor !== "function",
+      });
+      autoMemToggle.addEventListener("click", async () => {
+        if (state.autoMemorySaving || typeof transport.setAutoMemoryAnchor !== "function") return;
+        const nextVal = !autoMemOn;
+        state.autoMemorySaving = true;
+        renderTop();
+        try {
+          await transport.setAutoMemoryAnchor(nextVal);
+          showToast(
+            nextVal
+              ? "已开启自动防失忆：改文件自动记账快照，长对话与新窗口自动回灌规则"
+              : "已关闭自动防失忆回灌",
+            nextVal ? "ok" : "info"
+          );
+          await refreshAll(false, true);
+        } catch (err) {
+          showToast(err?.message || "保存自动防失忆开关失败", "error");
+        } finally {
+          state.autoMemorySaving = false;
+          if (!destroyed) renderTop();
+        }
+      });
+
+      const openMemFolderBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "ctx-open-memory-dir",
+          title: `在文件管理器中打开：${memDirDisplay}`,
+        },
+        [svgIcon("folder", 12), el("span", { text: "打开记忆文件夹" })]
+      );
+      openMemFolderBtn.addEventListener("click", () => handleOpenMemoryDir("memory"));
+
+      const openCkptFolderBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "ctx-open-checkpoint-dir",
+          title: `在文件管理器中打开：${ckptDirDisplay}`,
+        },
+        [svgIcon("folder", 12), el("span", { text: "检查点文件夹" })]
+      );
+      openCkptFolderBtn.addEventListener("click", () => handleOpenMemoryDir("checkpoints"));
+
+      const editMemDirBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "ctx-edit-memory-dir",
+          "aria-expanded": String(state.memoryDirEditing),
+        },
+        [el("span", { text: state.memoryDirEditing ? "收起位置设置" : "更改位置" })]
+      );
+      editMemDirBtn.addEventListener("click", () => {
+        state.memoryDirEditing = !state.memoryDirEditing;
+        state.memoryDirError = "";
+        if (state.memoryDirEditing) {
+          state.memoryDirDraft = memInfo?.customMemoryDir || memInfo?.memoryDir || "";
+        }
+        renderTop();
+      });
+
+      const memCardChildren = [
+        el("div", { class: "gb-mem-head" }, [
+          el("div", { class: "gb-mem-title" }, [
+            svgIcon("folder", 13),
+            el("span", { text: "自动防失忆与记忆位置" }),
+            isCustomMemDir ? el("span", { class: "gb-mem-badge", text: "自定义" }) : null,
+          ].filter(Boolean)),
+          autoMemToggle,
+        ]),
+        el("p", {
+          class: "gb-ctx-tip",
+          text: autoMemOn
+            ? `已开启：记忆 ${memCount} 条（置顶 ${pinCount}）· 检查点 ${ckptCount} 份 · 自动追踪 ${trackedCount} 个改动文件（长对话与新窗口自动回灌）`
+            : `已关闭自动回灌 · 当前记忆 ${memCount} 条（置顶 ${pinCount}）· 检查点 ${ckptCount} 份`,
+        }),
+        el("div", { class: "gb-mem-path-box", title: `记忆库目录：${memDirDisplay}` }, [
+          el("span", { text: memDirDisplay }),
+        ]),
+        el("div", { class: "gb-ctx-btn-row" }, [openMemFolderBtn, openCkptFolderBtn, editMemDirBtn]),
+      ];
+
+      if (state.memoryDirEditing) {
+        const dirInput = el("input", {
+          type: "text",
+          class: "gb-mem-input",
+          "data-action": "memory-dir-input",
+          placeholder: "输入或选择本机文件夹路径，例如 D:\\GeminiMemory",
+          value: state.memoryDirDraft,
+          disabled: state.memoryDirBusy,
+        });
+        dirInput.value = state.memoryDirDraft;
+        dirInput.addEventListener("input", (ev) => {
+          state.memoryDirDraft = ev.target?.value ?? "";
+          state.memoryDirError = "";
+        });
+
+        const pickBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-btn-ghost",
+            "data-action": "ctx-pick-memory-dir",
+            disabled: state.memoryDirBusy || typeof transport.pickMemoryDir !== "function",
+          },
+          [el("span", { text: "浏览…" })]
+        );
+        pickBtn.addEventListener("click", async () => {
+          if (state.memoryDirBusy || typeof transport.pickMemoryDir !== "function") return;
+          state.memoryDirBusy = true;
+          state.memoryDirError = "";
+          renderTop();
+          try {
+            const res = await transport.pickMemoryDir(state.memoryDirDraft || memDirDisplay);
+            if (res?.picked && res?.path) {
+              state.memoryDirDraft = res.path;
+            } else if (res?.unsupported) {
+              state.memoryDirError = "当前环境不支持系统弹窗选目录，请直接粘贴文件夹路径。";
+            }
+          } catch (err) {
+            state.memoryDirError = err?.message || "打开文件夹选择器失败，请直接粘贴路径。";
+          } finally {
+            state.memoryDirBusy = false;
+            if (!destroyed) renderTop();
+          }
+        });
+
+        const saveDirBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-btn-primary",
+            "data-action": "ctx-save-memory-dir",
+            disabled: state.memoryDirBusy || typeof transport.setCustomMemoryDir !== "function",
+          },
+          [el("span", { text: state.memoryDirBusy ? "保存中…" : "保存位置" })]
+        );
+        saveDirBtn.addEventListener("click", async () => {
+          if (state.memoryDirBusy || typeof transport.setCustomMemoryDir !== "function") return;
+          const nextPath = String(state.memoryDirDraft || "").trim();
+          if (!nextPath) {
+            state.memoryDirError = "请先填写或选择一个文件夹路径（或点「恢复默认」）。";
+            renderTop();
+            return;
+          }
+          state.memoryDirBusy = true;
+          state.memoryDirError = "";
+          renderTop();
+          try {
+            const res = await transport.setCustomMemoryDir(nextPath);
+            state.memoryDirEditing = false;
+            const migrated = Number(res?.migratedFiles || 0);
+            showToast(
+              migrated > 0
+                ? `记忆库位置已更新，并已安全复制 ${migrated} 个原有记忆/检查点文件`
+                : "记忆库位置已更新并立即生效",
+              "ok"
+            );
+            await refreshAll(false, true);
+          } catch (err) {
+            state.memoryDirError = err?.message || "保存记忆库位置失败";
+          } finally {
+            state.memoryDirBusy = false;
+            if (!destroyed) renderTop();
+          }
+        });
+
+        const resetDirBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-btn-ghost",
+            "data-action": "ctx-reset-memory-dir",
+            disabled: state.memoryDirBusy || !isCustomMemDir || typeof transport.setCustomMemoryDir !== "function",
+          },
+          [el("span", { text: "恢复默认" })]
+        );
+        resetDirBtn.addEventListener("click", async () => {
+          if (state.memoryDirBusy || !isCustomMemDir || typeof transport.setCustomMemoryDir !== "function") return;
+          state.memoryDirBusy = true;
+          state.memoryDirError = "";
+          renderTop();
+          try {
+            await transport.setCustomMemoryDir("");
+            state.memoryDirEditing = false;
+            state.memoryDirDraft = "";
+            showToast("已恢复默认记忆库位置", "ok");
+            await refreshAll(false, true);
+          } catch (err) {
+            state.memoryDirError = err?.message || "恢复默认位置失败";
+          } finally {
+            state.memoryDirBusy = false;
+            if (!destroyed) renderTop();
+          }
+        });
+
+        memCardChildren.push(
+          el("div", { class: "gb-mem-editor", "data-section": "memory-dir-editor" }, [
+            el("div", { class: "gb-mem-input-row" }, [dirInput, pickBtn]),
+            el("div", { class: "gb-ctx-btn-row" }, [saveDirBtn, resetDirBtn]),
+            state.memoryDirError
+              ? el("p", { class: "gb-ctx-tip", style: "color:var(--danger);", text: state.memoryDirError })
+              : el("p", {
+                  class: "gb-ctx-tip",
+                  text: "切换路径会自动把原有记忆与检查点安全复制到新文件夹（保留旧副本防丢失），并同步生成可直接双击查看的 .md 镜像。",
+                }),
+          ])
+        );
+      }
+
+      const memCard = el("div", { class: "gb-mem-card", "data-section": "auto-memory" }, memCardChildren);
+
       const actions = el("div", { class: "gb-ctx-actions" }, [
         compactBtn,
         el("div", { class: "gb-ctx-btn-row" }, [resumeBtn, listBtn, reawakeBtn]),
         el("div", { class: "gb-ctx-btn-row" }, [memSaveBtn, memRecallBtn]),
         el("p", {
           class: "gb-ctx-tip",
-          text: "用法：旧对话点「一键压缩」落盘到本机 ~/.gemini/bridge_checkpoints 后，点左上角新开空白对话，再点「新对话续接」即可清空窗口无损续聊。",
+          text: `用法：旧对话点「一键压缩」落盘到本机 ${ckptDirDisplay} 后，新开空白对话点「新对话续接」即可无损续聊；开启上方自动防失忆后，改文件与长对话也会自动记录并回灌。`,
         }),
       ]);
 
-      wrap.append(card, actions);
+      wrap.append(card, memCard, actions);
       body.append(wrap);
     } else if (isGuide) {
       const wrap = el("div", { class: "gb-wiki-wrap" });
@@ -12173,6 +12500,38 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
         ctxBtn.addEventListener("click", () => openOrToggleDrawer("context"));
         right.append(ctxBtn);
+
+        // 紧邻上下文水位 UI 旁的「记忆文件夹」快捷入口：悬停看位置与条数，点击直接打开本机记忆目录
+        const memInfoBar = dash?.memoryInfo || null;
+        const memBarDir = memInfoBar?.memoryDir || "~/.gemini/bridge_memory";
+        const memBarCount = Number(memInfoBar?.memoryCount || 0);
+        const memBarPins = Number(memInfoBar?.pinnedCount || 0);
+        const memBarTitle =
+          `打开本地记忆文件夹（${memBarCount} 条记忆 · ${memBarPins} 条置顶）\n位置：${memBarDir}\n（如需修改存放位置，点左侧水位按钮 → 更改位置）`;
+        const memDirBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-bar-btn gb-bar-icon-btn",
+            "data-action": "open-memory-dir",
+            title: memBarTitle,
+            "aria-label": `打开本地记忆文件夹：${memBarDir}`,
+          },
+          [svgIcon("folder", 13)]
+        );
+        memDirBtn.addEventListener("click", async () => {
+          if (typeof transport.openMemoryDir === "function") {
+            try {
+              await transport.openMemoryDir("memory");
+              showToast(`已打开记忆文件夹：${memBarDir}`, "ok");
+              return;
+            } catch (err) {
+              showToast(err?.message || "打开记忆文件夹失败，已展开记忆面板", "error");
+            }
+          }
+          openOrToggleDrawer("context");
+        });
+        right.append(memDirBtn);
       }
 
       // 唯一的权限与项目设置入口：用语义图标 + 色彩表达权限状态，文字仅保留项目名（仅会话覆盖时附短标）
@@ -13019,6 +13378,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         err: state.transportError,
         tickets: state.dashboard?.capabilities?.sessionTickets,
         disabled: state.dashboard?.preferences?.disableSessionTickets,
+        autoMem: state.dashboard?.memoryInfo
+          ? [
+              state.dashboard.memoryInfo.enabled,
+              state.dashboard.memoryInfo.memoryDir,
+              state.dashboard.memoryInfo.memoryCount,
+              state.dashboard.memoryInfo.pinnedCount,
+              state.dashboard.memoryInfo.checkpointCount,
+              state.dashboard.memoryInfo.trackedFilesCount,
+            ]
+          : null,
         contextTotals,
         st: state.dashboard?.service?.state,
         enf: state.dashboard?.enforcement,

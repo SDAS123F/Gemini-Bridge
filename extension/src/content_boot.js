@@ -183,6 +183,30 @@
       }
       return sendOp("settings.set", { disableSessionTickets: disabled });
     },
+    setAutoMemoryAnchor: async (enabled) => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动切换「自动防失忆」开关。"), { code: "invalid_request" });
+      }
+      return sendOp("settings.set", { autoMemoryAnchor: Boolean(enabled) });
+    },
+    setCustomMemoryDir: async (dirPath) => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动保存记忆库文件夹位置。"), { code: "invalid_request" });
+      }
+      return sendOp("settings.set", { customMemoryDir: String(dirPath ?? "") });
+    },
+    openMemoryDir: async (kind = "memory") => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动点击打开记忆文件夹按钮。"), { code: "invalid_request" });
+      }
+      return sendOp("memory.open_dir", { kind });
+    },
+    pickMemoryDir: async (initialPath = "") => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动点击选择文件夹按钮。"), { code: "invalid_request" });
+      }
+      return sendOp("memory.pick_dir", initialPath ? { initialPath: String(initialPath) } : {});
+    },
     reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),

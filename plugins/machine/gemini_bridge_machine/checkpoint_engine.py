@@ -17,13 +17,17 @@ MAX_CHECKPOINT_READ_CHARS = 40_000
 
 
 def _checkpoint_dir() -> Path:
-    custom = os.environ.get("GEMINI_BRIDGE_CHECKPOINT_DIR", "").strip()
-    state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
-    if not custom and state:
-        custom = str(Path(state) / "checkpoints")
-    base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_checkpoints")
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    try:
+        from gemini_bridge.settings import checkpoint_dir
+        return checkpoint_dir()
+    except Exception:
+        custom = os.environ.get("GEMINI_BRIDGE_CHECKPOINT_DIR", "").strip()
+        state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
+        if not custom and state:
+            custom = str(Path(state) / "checkpoints")
+        base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_checkpoints")
+        base.mkdir(parents=True, exist_ok=True)
+        return base
 
 
 def _load_index(cdir: Path) -> list[dict]:

@@ -19,13 +19,25 @@ _DB_LOCK = threading.Lock()
 
 
 def _memory_dir() -> Path:
-    custom = os.environ.get("GEMINI_BRIDGE_MEMORY_DIR", "").strip()
-    state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
-    if not custom and state:
-        custom = str(Path(state) / "memory")
-    base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_memory")
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    try:
+        from gemini_bridge.settings import memory_dir
+        return memory_dir()
+    except Exception:
+        custom = os.environ.get("GEMINI_BRIDGE_MEMORY_DIR", "").strip()
+        state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
+        if not custom and state:
+            custom = str(Path(state) / "memory")
+        base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_memory")
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+
+def _sync_readable_mirror() -> None:
+    try:
+        from gemini_bridge.auto_memory import sync_memory_markdown_mirror
+        sync_memory_markdown_mirror()
+    except Exception:
+        pass
 
 
 def _db_path() -> Path:
@@ -249,6 +261,7 @@ def save_memory(
         finally:
             conn.close()
 
+    _sync_readable_mirror()
     return {
         "ok": True,
         "updated": bool(existing),
@@ -426,6 +439,7 @@ def manage_memories(
                     deleted = conn.execute("DELETE FROM memories WHERE id=?", (mid,)).rowcount
                     if fts_ok:
                         conn.execute("DELETE FROM memories_fts WHERE mem_id=?", (mid,))
+                _sync_readable_mirror()
                 return {"ok": True, "action": "delete", "deleted": int(deleted), "memory_id": mid}
 
             if act == "clear_project":
@@ -437,6 +451,7 @@ def manage_memories(
                     deleted = conn.execute("DELETE FROM memories WHERE project=?", (norm_scope,)).rowcount
                     if fts_ok and ids:
                         conn.executemany("DELETE FROM memories_fts WHERE mem_id=?", [(i,) for i in ids])
+                _sync_readable_mirror()
                 return {"ok": True, "action": "clear_project", "project": norm_scope, "deleted": int(deleted)}
 
             raise ValueError("action must be one of: list, delete, clear_project.")
