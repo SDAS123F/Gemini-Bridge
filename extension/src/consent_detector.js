@@ -104,8 +104,8 @@ function isVisibleButton(node) {
   const rect = node.getBoundingClientRect();
   if (rect.width > 0 && rect.height > 0) return true;
   // 后台标签页或最小化窗口中，浏览器可能尚未为新挂载的确认卡计算布局盒：
-  // 仅当按钮明确位于原生确认卡组件内，且向上祖先链无 hidden/display:none/visibility:hidden 时放行识别
-  if (globalThis.document?.hidden && node.closest?.(DIRECT_CARD_SELECTOR)) {
+  // 只要向上祖先链无 hidden/display:none/visibility:hidden/opacity:0，即放行交给成对按钮规则识别
+  if (globalThis.document?.hidden) {
     let cur = node.parentElement;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       if (cur.hidden) return false;

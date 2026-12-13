@@ -12589,6 +12589,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let pendingVisibleRescan = false;
   let mutateTimer = null;
   let hiddenConsentTimer = null;
+  let lastHiddenScanAt = 0;
 
   let lastPollWallClock = Date.now();
   const onVisibilityChange = () => {
@@ -12633,14 +12634,23 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const observer = new MutationObserver((records) => {
     if (document.hidden) {
       pendingVisibleRescan = true;
-      if ((state.approvalSound || state.approvalPopup) && !hiddenConsentTimer) {
-        // 使用节流而非防抖，避免后台流式输出持续重置定时器导致确认卡迟迟不被扫出
-        hiddenConsentTimer = setTimeout(() => {
+      if (state.approvalSound || state.approvalPopup) {
+        // MutationObserver 不受 Chrome 后台标签页 setTimeout 节流：超过 300ms 立即同步扫描，避免等到切回标签页才响
+        const now = Date.now();
+        if (now - lastHiddenScanAt >= 300) {
+          lastHiddenScanAt = now;
+          clearTimeout(hiddenConsentTimer);
           hiddenConsentTimer = null;
-          if (!destroyed && document.hidden && (state.approvalSound || state.approvalPopup)) {
-            scanWebConsent();
-          }
-        }, 350);
+          scanWebConsent();
+        } else if (!hiddenConsentTimer) {
+          hiddenConsentTimer = setTimeout(() => {
+            hiddenConsentTimer = null;
+            if (!destroyed && document.hidden && (state.approvalSound || state.approvalPopup)) {
+              lastHiddenScanAt = Date.now();
+              scanWebConsent();
+            }
+          }, 320);
+        }
       }
       return;
     }
