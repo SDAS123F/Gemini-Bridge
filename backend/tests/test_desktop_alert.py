@@ -108,6 +108,48 @@ class DesktopAlertTests(unittest.TestCase):
                     self.assertTrue(r_clr["ok"])
                     self.assertTrue(r_clr["data"]["cleared"])
 
+                    # Volume validation and muted chime
+                    r_vol = native_host.dispatch(
+                        {"v": 1, "op": "ui.alert_sound", "level": "normal", "volume": 0},
+                        directory=root,
+                    )
+                    self.assertTrue(r_vol["ok"])
+                    self.assertTrue(r_vol["data"].get("muted"))
+                    r_bad_vol = native_host.dispatch(
+                        {"v": 1, "op": "ui.alert_sound", "level": "normal", "volume": 150},
+                        directory=root,
+                    )
+                    self.assertFalse(r_bad_vol["ok"])
+
+                    # Chunked cookie sync begin -> chunk -> commit -> status -> clear
+                    bid = "batch_test_1"
+                    self.assertTrue(native_host.dispatch({"v": 1, "op": "ui.browser_cookies_sync", "phase": "begin", "batchId": bid}, directory=root)["ok"])
+                    r_ck = native_host.dispatch(
+                        {
+                            "v": 1,
+                            "op": "ui.browser_cookies_sync",
+                            "phase": "chunk",
+                            "batchId": bid,
+                            "cookies": [
+                                {"name": "sid", "value": "abc123", "domain": ".example.com", "path": "/", "secure": True, "sameSite": "no_restriction"},
+                                {"name": "SAPISID", "value": "should_skip_google", "domain": ".google.com", "path": "/", "secure": True},
+                                {"name": "", "value": "skip", "domain": ".example.com"},
+                            ],
+                        },
+                        directory=root,
+                    )
+                    self.assertTrue(r_ck["ok"])
+                    self.assertEqual(r_ck["data"]["accepted"], 1)
+                    r_cm = native_host.dispatch({"v": 1, "op": "ui.browser_cookies_sync", "phase": "commit", "batchId": bid}, directory=root)
+                    self.assertTrue(r_cm["ok"])
+                    self.assertEqual(r_cm["data"]["count"], 1)
+                    r_st = native_host.dispatch({"v": 1, "op": "ui.browser_cookies_sync", "phase": "status"}, directory=root)
+                    self.assertTrue(r_st["data"]["hasSynced"])
+                    self.assertEqual(r_st["data"]["count"], 1)
+                    r_cl = native_host.dispatch({"v": 1, "op": "ui.browser_cookies_sync", "phase": "clear"}, directory=root)
+                    self.assertTrue(r_cl["data"]["cleared"])
+                    self.assertTrue((root / "browser-profile" / native_host.COOKIE_CLEAR_MARKER).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

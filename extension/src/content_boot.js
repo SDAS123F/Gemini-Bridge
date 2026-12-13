@@ -44,7 +44,9 @@
   const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
   const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
+  const APPROVAL_SOUND_VOLUME_KEY = "gemini_bridge_approval_sound_volume_v1";
   const APPROVAL_POPUP_KEY = "gemini_bridge_approval_popup_v1";
+  const COOKIE_SYNC_META_KEY = "gemini_bridge_cookie_sync_meta_v1";
 
   function storageGetRaw(key, fallback) {
     const area = ext?.storage?.local;
@@ -192,13 +194,43 @@
     getApprovalSound: () => storageGetRaw(APPROVAL_SOUND_KEY, true).then((v) => v !== false),
     setApprovalSound: (value) => storageSetRaw(APPROVAL_SOUND_KEY, Boolean(value)),
     onApprovalSoundChange: (listener) => storageOnChangeRaw(APPROVAL_SOUND_KEY, (v) => listener(v !== false)),
+    getApprovalSoundVolume: () =>
+      storageGetRaw(APPROVAL_SOUND_VOLUME_KEY, 80).then((v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 80;
+      }),
+    setApprovalSoundVolume: (value) => {
+      const n = Number(value);
+      const clamped = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 80;
+      return storageSetRaw(APPROVAL_SOUND_VOLUME_KEY, clamped);
+    },
+    onApprovalSoundVolumeChange: (listener) =>
+      storageOnChangeRaw(APPROVAL_SOUND_VOLUME_KEY, (v) => {
+        const n = Number(v);
+        listener(Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 80);
+      }),
     getApprovalPopup: () => storageGetRaw(APPROVAL_POPUP_KEY, true).then((v) => v !== false),
     setApprovalPopup: (value) => storageSetRaw(APPROVAL_POPUP_KEY, Boolean(value)),
     onApprovalPopupChange: (listener) => storageOnChangeRaw(APPROVAL_POPUP_KEY, (v) => listener(v !== false)),
     notifyApproval: (payload = {}) => sendOp("notify.approval", payload).catch(() => ({ shown: false })),
-    playNativeSound: (level = "normal") => sendOp("notify.sound", { level }).catch(() => ({ played: false })),
+    playNativeSound: (level = "normal", volume = 80) =>
+      sendOp("notify.sound", { level, volume }).catch(() => ({ played: false })),
     clearApprovalNotifications: (id = "") =>
       sendOp("notify.clear", id ? { id } : {}).catch(() => ({ cleared: 0 })),
+    syncBrowserCookies: async () => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动点击「同步 Cookies」按钮。"), { code: "invalid_request" });
+      }
+      return sendOp("browser.cookies_sync");
+    },
+    clearBrowserCookies: async () => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请手动点击「清空」按钮。"), { code: "invalid_request" });
+      }
+      return sendOp("browser.cookies_clear");
+    },
+    getBrowserCookiesStatus: () => sendOp("browser.cookies_status").catch(() => ({ hasSynced: false, count: 0, syncedAt: 0 })),
+    onBrowserCookiesMetaChange: (listener) => storageOnChangeRaw(COOKIE_SYNC_META_KEY, (v) => listener(v || null)),
   };
 
   try {

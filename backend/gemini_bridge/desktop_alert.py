@@ -45,19 +45,32 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
-def build_chime_wav(level: str = "normal") -> bytes:
+def _normalize_volume(volume: float | int | None) -> float:
+    if volume is None:
+        return 0.8
+    try:
+        v = float(volume)
+    except (TypeError, ValueError):
+        return 0.8
+    if v > 1.0:
+        v = v / 100.0
+    return max(0.0, min(1.0, v))
+
+
+def build_chime_wav(level: str = "normal", volume: float = 0.8) -> bytes:
     """Generate a clean, pleasant 16-bit PCM WAV chime in memory (zero external files)."""
     sample_rate = 22050
+    vol = _normalize_volume(volume)
     notes = (
         [
-            (698.46, 0.00, 0.14, 0.48),
-            (880.00, 0.12, 0.14, 0.50),
-            (1046.50, 0.24, 0.28, 0.52),
+            (698.46, 0.00, 0.14, 0.56 * vol),
+            (880.00, 0.12, 0.14, 0.58 * vol),
+            (1046.50, 0.24, 0.28, 0.60 * vol),
         ]
         if level == "high"
         else [
-            (659.25, 0.00, 0.15, 0.45),
-            (880.00, 0.13, 0.30, 0.50),
+            (659.25, 0.00, 0.15, 0.52 * vol),
+            (880.00, 0.13, 0.30, 0.58 * vol),
         ]
     )
     total_dur = max(off + dur for _, off, dur, _ in notes) + 0.04
@@ -101,14 +114,17 @@ def build_chime_wav(level: str = "normal") -> bytes:
     return out.getvalue()
 
 
-def play_chime_sync(level: str = "normal") -> bool:
+def play_chime_sync(level: str = "normal", volume: float = 0.8) -> bool:
     """Play the chime using Windows native winsound (blocking until finished)."""
     if sys.platform != "win32":
         return False
+    vol = _normalize_volume(volume)
+    if vol <= 0.005:
+        return True
     try:
         import winsound
 
-        wav_bytes = build_chime_wav(level)
+        wav_bytes = build_chime_wav(level, volume=vol)
         winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
         return True
     except Exception:
@@ -149,12 +165,15 @@ def _spawn_helper(args: list[str]) -> bool:
         return False
 
 
-def play_native_chime(level: str = "normal") -> dict:
+def play_native_chime(level: str = "normal", volume: float = 0.8) -> dict:
     """Fire-and-forget native Windows sound via detached helper subprocess."""
     lvl = "high" if level == "high" else "normal"
+    vol = _normalize_volume(volume)
     if sys.platform != "win32":
         return {"played": False, "reason": "unsupported_platform"}
-    ok = _spawn_helper(["--sound-only", "--level", lvl])
+    if vol <= 0.005:
+        return {"played": True, "muted": True}
+    ok = _spawn_helper(["--sound-only", "--level", lvl, "--volume", f"{vol:.3f}"])
     return {"played": ok}
 
 
@@ -165,6 +184,7 @@ def trigger_desktop_alert(
     message: str,
     level: str = "normal",
     sound: bool = False,
+    volume: float = 0.8,
     duration: int = 12,
 ) -> dict:
     """Show an always-on-top Windows desktop alert popup in the bottom-right corner."""
@@ -173,6 +193,7 @@ def trigger_desktop_alert(
     clean_title = str(title or "Gemini Bridge 等待授权").strip()[:80]
     clean_msg = str(message or "有待确认的操作，点击切回 Gemini 处理。").strip()[:220]
     lvl = "high" if level == "high" else "normal"
+    vol = _normalize_volume(volume)
     secs = max(3, min(30, int(duration or 12)))
     token = uuid.uuid4().hex[:16]
     state_path = Path(directory) / STATE_FILE
@@ -189,7 +210,8 @@ def trigger_desktop_alert(
         "title": clean_title,
         "message": clean_msg,
         "level": lvl,
-        "sound": bool(sound),
+        "sound": bool(sound) and vol > 0.005,
+        "volume": vol,
         "duration": secs,
         "dismiss": False,
         "createdAt": time.time(),
@@ -334,7 +356,12 @@ def _run_popup_window(state_path: Path, focus_path: Path, expected_token: str) -
     if data.get("sound"):
         import threading
 
-        threading.Thread(target=play_chime_sync, args=(str(data.get("level") or "normal"),), daemon=True).start()
+        vol = _normalize_volume(data.get("volume", 0.8))
+        threading.Thread(
+            target=play_chime_sync,
+            args=(str(data.get("level") or "normal"), vol),
+            daemon=True,
+        ).start()
 
     # Enable DPI awareness so bottom-right coordinates match physical taskbar precisely
     try:
@@ -562,13 +589,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Gemini Bridge native desktop alert helper")
     parser.add_argument("--sound-only", action="store_true")
     parser.add_argument("--level", choices=["normal", "high"], default="normal")
+    parser.add_argument("--volume", type=float, default=0.8)
     parser.add_argument("--state", default="")
     parser.add_argument("--focus", default="")
     parser.add_argument("--token", default="")
     args = parser.parse_args(argv)
 
     if args.sound_only:
-        play_chime_sync(args.level)
+        play_chime_sync(args.level, volume=args.volume)
         return 0
     if args.state and args.focus and args.token:
         _run_popup_window(Path(args.state), Path(args.focus), args.token)

@@ -4266,6 +4266,9 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   composer22._rect = { left: 320, top: 760, width: 720, height: 64, right: 1040, bottom: 824 };
   const doc22 = makeDoc(composer22);
   let savedPopupPref = true;
+  let savedVolumePref = 80;
+  let syncCookieCalls = 0;
+  let clearCookieCalls = 0;
   let mockApprovals22 = [];
   const sentNotifications = [];
   let clearCalls = 0;
@@ -4292,6 +4295,19 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
         defaultConnectorName: "Gemini Bridge",
         getApprovalSound: async () => false,
         setApprovalSound: async () => {},
+        getApprovalSoundVolume: async () => savedVolumePref,
+        setApprovalSoundVolume: async (v) => {
+          savedVolumePref = Number(v);
+        },
+        syncBrowserCookies: async () => {
+          syncCookieCalls += 1;
+          return { synced: true, count: 42, syncedAt: Math.floor(Date.now() / 1000) };
+        },
+        clearBrowserCookies: async () => {
+          clearCookieCalls += 1;
+          return { cleared: true, count: 0, syncedAt: 0 };
+        },
+        getBrowserCookiesStatus: async () => ({ hasSynced: false, count: 0, syncedAt: 0 }),
         getApprovalPopup: async () => savedPopupPref,
         setApprovalPopup: async (v) => {
           savedPopupPref = Boolean(v);
@@ -4310,12 +4326,12 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
           capabilities: { command: true },
           connections: [{ id: "conn_1", label: "Gemini Web" }],
           projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
-          plugins: [],
+          plugins: [{ id: "web", name: "内置浏览器与 Web 预览", description: "内置浏览器", permissionKey: "web", risk: "normal" }],
           policies: [{
             projectId: "demo",
             connectionId: "conn_1",
             revision: 1,
-            policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+            policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: { web: "allow" } },
           }],
           pendingCount: mockApprovals22.filter((a) => a.status === "pending").length,
           activeCalls: [],
@@ -4397,6 +4413,30 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     ];
     await ov22.refresh(false);
     assert.equal(sentNotifications.length, 2, "关闭弹出提醒后新审批卡不应再触发桌面通知");
+
+    // 22D. 提示音音量拉条 + 内置浏览器继承当前 Cookies 小 UI
+    const volSlider = topShadow22?.querySelector('[data-action="approval-sound-volume"]');
+    assert.ok(volSlider, "设置面板应渲染提示音音量拉条");
+    volSlider.value = "45";
+    for (const fn of volSlider._listeners.get("change") ?? []) fn({ target: volSlider });
+    assert.equal(savedVolumePref, 45, "拖动音量拉条应持久化为 45");
+
+    const moreBtn22 = topShadow22?.querySelector(".gb-more-toggle");
+    assert.ok(moreBtn22, "设置抽屉应渲染更多设置展开按钮");
+    moreBtn22.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const cookieSyncRow = topShadow22?.querySelector('[data-section="web-cookie-sync"]');
+    assert.ok(cookieSyncRow, "内置浏览器插件行下方应渲染继承当前 Cookies 小 UI");
+    const syncCookiesBtn = topShadow22?.querySelector('[data-action="sync-browser-cookies"]');
+    assert.ok(syncCookiesBtn, "应渲染「继承当前 Cookies」按钮");
+    syncCookiesBtn.click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(syncCookieCalls, 1, "点击按钮应调用 syncBrowserCookies");
+    const clearCookiesBtn = topShadow22?.querySelector('[data-action="clear-browser-cookies"]');
+    assert.ok(clearCookiesBtn, "同步后应可点击清空按钮");
+    clearCookiesBtn.click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(clearCookieCalls, 1, "点击清空应调用 clearBrowserCookies");
 
     ov22.destroy();
   } finally {

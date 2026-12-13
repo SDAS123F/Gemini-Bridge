@@ -56,8 +56,19 @@ TEST_HTML = """<!doctype html>
   <input id="kw" type="text" placeholder="输入关键词" />
   <button id="go" type="button" onclick="document.getElementById('out').textContent='结果:' + document.getElementById('kw').value">提交搜索</button>
   <div id="out">等待输入</div>
+  <form id="searchForm" action="/search" method="get">
+    <input id="q" name="q" type="search" placeholder="原生表单搜索" />
+    <input id="q_submit" type="submit" style="display:none" />
+    <label for="q_submit" aria-label="执行表单搜索">搜</label>
+  </form>
   <a id="next" href="/gate">去验证页</a>
 </body>
+</html>"""
+
+SEARCH_HTML = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>搜索结果页</title></head>
+<body><h1>已到达搜索结果页</h1></body>
 </html>"""
 
 GATE_HTML = """<!doctype html>
@@ -74,7 +85,12 @@ GATE_HTML = """<!doctype html>
 
 class _TestHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        html = GATE_HTML if self.path.startswith("/gate") else TEST_HTML
+        if self.path.startswith("/gate"):
+            html = GATE_HTML
+        elif self.path.startswith("/search"):
+            html = SEARCH_HTML
+        else:
+            html = TEST_HTML
         raw = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -90,7 +106,16 @@ class BuiltinBrowserTests(unittest.TestCase):
     def test_url_validation_blocks_dangerous_schemes(self) -> None:
         self.assertEqual(agent_browser.validate_public_url("https://example.com/a?b=1"), "https://example.com/a?b=1")
         self.assertEqual(agent_browser.validate_public_url("http://127.0.0.1:8080/"), "http://127.0.0.1:8080/")
-        for bad in ("file:///C:/Windows/win.ini", "chrome://settings", "javascript:alert(1)", "data:text/html,hi", ""):
+        self.assertEqual(agent_browser.validate_public_url("github.com/trending"), "https://github.com/trending")
+        for bad in (
+            "file:///C:/Windows/win.ini",
+            "chrome://settings",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "http://127.0.0.1:47645/mcp",
+            "http://169.254.169.254/latest/meta-data/",
+            "",
+        ):
             with self.assertRaises(ValueError, msg=f"Should reject {bad}"):
                 agent_browser.validate_public_url(bad)
 
@@ -154,6 +179,21 @@ class BuiltinBrowserTests(unittest.TestCase):
                     self.assertTrue(webp2 and len(webp2) > 200)
                     self.assertEqual(snap2["extracted"][0]["text"], "结果:Antigravity")
 
+                    # 2.5 Native HTML <form> submit=True navigates cleanly even without JS submit handlers
+                    form_input_ref = next(el["ref"] for el in snap2["elements"] if el["kind"] == "input:search")
+                    label_refs = [el["ref"] for el in snap2["elements"] if el["kind"] == "label"]
+                    self.assertTrue(label_refs, "Should index clickable <label for=submit>")
+                    snap_search, _ = await mgr.run_actions(
+                        cid="c1",
+                        steps=[{"action": "fill", "ref": form_input_ref, "value": "Gemini MCP", "submit": True}],
+                        include_screenshot=False,
+                    )
+                    self.assertEqual(snap_search["title"], "搜索结果页")
+                    self.assertIn("/search?q=Gemini+MCP", snap_search["url"])
+                    # Go back to main test page before continuing
+                    snap_back, _ = await mgr.run_actions(cid="c1", steps=[{"action": "back"}], include_screenshot=False)
+                    link_ref = next(el["ref"] for el in snap_back["elements"] if el["kind"] == "a")
+
                     # 3. Navigate to CAPTCHA + password gate page and verify human handoff detection
                     snap3, _ = await mgr.run_actions(
                         cid="c1",
@@ -171,6 +211,35 @@ class BuiltinBrowserTests(unittest.TestCase):
                     self.assertTrue(tabs_sw["tabs"][0]["active"])
                     tabs_cl = await mgr.manage_tabs(cid="c1", action="close", index=1)
                     self.assertEqual(len(tabs_cl["tabs"]), 1)
+
+                    # 4.5 Synced cookies import & clear marker applied to real browser context
+                    sync_file = mgr.profile_dir / "synced_cookies.json"
+                    sync_file.write_text(
+                        json.dumps({
+                            "version": 1,
+                            "syncedAt": 1700000000,
+                            "count": 1,
+                            "cookies": [{
+                                "name": "gb_inherited_cookie",
+                                "value": "ok_value",
+                                "domain": "127.0.0.1",
+                                "path": "/",
+                                "httpOnly": False,
+                                "secure": False,
+                            }],
+                        }),
+                        encoding="utf-8",
+                    )
+                    await mgr.snapshot(cid="c1", include_screenshot=False)
+                    cookies_after = await mgr._context.cookies()
+                    self.assertTrue(any(c["name"] == "gb_inherited_cookie" and c["value"] == "ok_value" for c in cookies_after))
+                    self.assertFalse(sync_file.exists(), "Plaintext synced_cookies.json should be burned after import")
+
+                    (mgr.profile_dir / "cookies_clear_marker.json").write_text('{"clearedAt": 1700000001}', encoding="utf-8")
+                    sync_file.unlink(missing_ok=True)
+                    await mgr.snapshot(cid="c1", include_screenshot=False)
+                    cookies_cleared = await mgr._context.cookies()
+                    self.assertFalse(any(c["name"] == "gb_inherited_cookie" for c in cookies_cleared))
 
                     # 5. Close & wipe temp profile
                     closed = await mgr.close(clear_profile=True)

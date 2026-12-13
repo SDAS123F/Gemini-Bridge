@@ -329,12 +329,20 @@ export const applyRepoUpdate = (downloadUrl, targetVersion = "") =>
 
 export const refreshTunnel = () => request("tunnel.refresh");
 
-export const triggerDesktopAlert = ({ title, message, level = "normal", sound = false, duration = 12 } = {}) =>
+export const triggerDesktopAlert = ({
+  title,
+  message,
+  level = "normal",
+  sound = false,
+  volume = 80,
+  duration = 12,
+} = {}) =>
   request("ui.desktop_alert", {
     title: String(title || "Gemini Bridge 等待授权").slice(0, 80),
     message: String(message || "有待确认的操作，点击切回 Gemini 处理。").slice(0, 220),
     level: level === "high" ? "high" : "normal",
     sound: Boolean(sound),
+    volume: Math.max(0, Math.min(100, Math.round(Number(volume ?? 80)))),
     duration: Number.isInteger(duration) ? duration : 12,
   });
 
@@ -343,8 +351,81 @@ export const clearDesktopAlert = () => request("ui.desktop_alert_clear");
 export const consumeDesktopAlertFocus = (token = "") =>
   request("ui.desktop_alert_consume_focus", token ? { token: String(token) } : {});
 
-export const playNativeAlertSound = (level = "normal") =>
-  request("ui.alert_sound", { level: level === "high" ? "high" : "normal" });
+export const playNativeAlertSound = (level = "normal", volume = 80) =>
+  request("ui.alert_sound", {
+    level: level === "high" ? "high" : "normal",
+    volume: Math.max(0, Math.min(100, Math.round(Number(volume ?? 80)))),
+  });
+
+export const syncBrowserCookiesPhase = (payload) => request("ui.browser_cookies_sync", payload);
+
+const COOKIE_CHUNK_MAX_BYTES = 4600;
+const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+
+function utf8ByteLength(str) {
+  if (textEncoder) return textEncoder.encode(str).length;
+  return str.length * 2;
+}
+
+const EXCLUDED_COOKIE_DOMAINS = [
+  "google.com",
+  "googleapis.com",
+  "gstatic.com",
+  "googleusercontent.com",
+  "youtube.com",
+  "withgoogle.com",
+];
+
+function isExcludedCookieDomain(domain) {
+  const host = String(domain || "").trim().toLowerCase().replace(/^\.+/, "");
+  return EXCLUDED_COOKIE_DOMAINS.some((d) => host === d || host.endsWith("." + d));
+}
+
+function normalizeBrowserCookie(c) {
+  if (!c || typeof c.name !== "string" || !c.name || typeof c.domain !== "string" || !c.domain) return null;
+  if (isExcludedCookieDomain(c.domain)) return null;
+  const item = {
+    name: c.name,
+    value: String(c.value ?? ""),
+    domain: c.domain,
+    path: typeof c.path === "string" && c.path ? c.path : "/",
+    httpOnly: Boolean(c.httpOnly),
+    secure: Boolean(c.secure),
+  };
+  if (typeof c.expirationDate === "number" && Number.isFinite(c.expirationDate) && c.expirationDate > 0) {
+    item.expires = c.expirationDate;
+  }
+  if (typeof c.sameSite === "string" && c.sameSite) {
+    item.sameSite = c.sameSite;
+  }
+  return item;
+}
+
+export async function uploadCookiesToNative(rawCookies) {
+  const batchId = `ck_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  await syncBrowserCookiesPhase({ phase: "begin", batchId });
+  let chunk = [];
+  let chunkBytes = 120;
+  const flush = async () => {
+    if (chunk.length === 0) return;
+    await syncBrowserCookiesPhase({ phase: "chunk", batchId, cookies: chunk });
+    chunk = [];
+    chunkBytes = 120;
+  };
+  for (const raw of Array.isArray(rawCookies) ? rawCookies : []) {
+    const item = normalizeBrowserCookie(raw);
+    if (!item) continue;
+    const itemBytes = utf8ByteLength(JSON.stringify(item)) + 2;
+    if (itemBytes > COOKIE_CHUNK_MAX_BYTES) continue;
+    if (chunk.length >= 40 || chunkBytes + itemBytes > COOKIE_CHUNK_MAX_BYTES) {
+      await flush();
+    }
+    chunk.push(item);
+    chunkBytes += itemBytes;
+  }
+  await flush();
+  return syncBrowserCookiesPhase({ phase: "commit", batchId });
+}
 
 export const setBridgePreferences = async (prefs) => {
   if (typeof prefs?.disableSessionTickets !== "boolean" || Object.keys(prefs).length !== 1) {

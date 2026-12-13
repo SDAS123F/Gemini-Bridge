@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>同步浏览器 Cookies · Gemini Bridge</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 20px; font-family: "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+      background: #f6f8fc; color: #181d27;
+    }
+    .card {
+      background: #fff; border: 1px solid rgba(24, 29, 39, 0.12); border-radius: 14px;
+      padding: 18px 20px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+    h1 { margin: 0 0 8px; font-size: 16px; font-weight: 700; }
+    p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.6; color: #526077; }
+    .warn {
+      padding: 8px 10px; border-radius: 8px; background: rgba(51, 103, 232, 0.08);
+      color: #24479b; font-size: 12px; line-height: 1.5; margin-bottom: 14px;
+    }
+    .status { min-height: 20px; font-size: 12px; margin-bottom: 12px; color: #334155; }
+    .status.ok { color: #15803d; font-weight: 600; }
+    .status.err { color: #b91c1c; font-weight: 600; }
+    .acts { display: flex; justify-content: flex-end; gap: 8px; }
+    button {
+      border-radius: 8px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .ghost { background: #fff; border: 1px solid #cbd5e1; color: #334155; }
+    .primary { background: #3367e8; border: 1px solid #3367e8; color: #fff; }
+    button:disabled { opacity: 0.55; cursor: wait; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>为内置浏览器继承当前 Cookies</h1>
+    <p>点击下方按钮后，浏览器会弹出官方权限确认；同意后会将当前浏览器的 Cookies 复制到本地内置浏览器的独立 Profile 中。</p>
+    <div class="warn">
+      仅保存在本机 <code>browser-profile</code> 目录（导入后自动销毁明文，已自动排除 Google 账号域名防风控），不会上传服务器，随时可在设置中一键清空。
+    </div>
+    <div id="status" class="status">准备就绪</div>
+    <div class="acts">
+      <button id="cancelBtn" type="button" class="ghost">取消</button>
+      <button id="syncBtn" type="button" class="primary">授权并同步全部 Cookies</button>
+    </div>
+  </div>
+  <script type="module" src="cookie_sync.js"></script>
+</body>
+</html>

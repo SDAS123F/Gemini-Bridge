@@ -3,11 +3,13 @@
 import http.client
 import json
 import os
+import re
 import shutil
 import sqlite3
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,6 +29,180 @@ from .desktop_alert import (
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
+COOKIE_SYNC_FILE = "synced_cookies.json"
+COOKIE_META_FILE = "cookies_sync_meta.json"
+COOKIE_CLEAR_MARKER = "cookies_clear_marker.json"
+_COOKIE_BATCH_RE = re.compile(r"^[a-zA-Z0-9_-]{4,48}$")
+_EXCLUDED_COOKIE_DOMAINS = (
+    "google.com",
+    "googleapis.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "youtube.com",
+    "withgoogle.com",
+)
+_SAME_SITE_MAP = {
+    "no_restriction": "None",
+    "none": "None",
+    "lax": "Lax",
+    "strict": "Strict",
+}
+
+
+def _is_excluded_cookie_domain(domain: str) -> bool:
+    host = domain.strip().lower().lstrip(".")
+    return any(host == d or host.endswith("." + d) for d in _EXCLUDED_COOKIE_DOMAINS)
+
+
+def _sanitize_cookie_item(raw):
+    if not isinstance(raw, dict):
+        return None
+    name = raw.get("name")
+    value = raw.get("value")
+    domain = raw.get("domain")
+    if not isinstance(name, str) or not name or not isinstance(value, str) or not isinstance(domain, str) or not domain:
+        return None
+    if _is_excluded_cookie_domain(domain):
+        return None
+    if len(name) > 512 or len(value) > 8192 or len(domain) > 512:
+        return None
+    path = raw.get("path") if isinstance(raw.get("path"), str) and raw.get("path") else "/"
+    item = {
+        "name": name,
+        "value": value,
+        "domain": domain,
+        "path": path[:512],
+        "httpOnly": bool(raw.get("httpOnly", False)),
+        "secure": bool(raw.get("secure", False)),
+    }
+    exp = raw.get("expires")
+    if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp > 0:
+        item["expires"] = float(exp)
+    ss = str(raw.get("sameSite") or "").strip().lower()
+    if ss in _SAME_SITE_MAP:
+        mapped = _SAME_SITE_MAP[ss]
+        if mapped == "None" and not item["secure"]:
+            mapped = "Lax"
+        item["sameSite"] = mapped
+    return item
+
+
+def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
+    phase = request.get("phase")
+    profile_dir = Path(directory) / "browser-profile"
+    target_path = profile_dir / COOKIE_SYNC_FILE
+    meta_path = profile_dir / COOKIE_META_FILE
+    clear_marker = profile_dir / COOKIE_CLEAR_MARKER
+
+    if phase == "status":
+        for p in (meta_path, target_path):
+            try:
+                if p.is_file():
+                    meta = json.loads(p.read_text(encoding="utf-8"))
+                    count = int(meta.get("count") or len(meta.get("cookies") or []))
+                    if count > 0:
+                        return {
+                            "hasSynced": True,
+                            "count": count,
+                            "syncedAt": float(meta.get("syncedAt") or p.stat().st_mtime),
+                        }
+            except (OSError, ValueError):
+                continue
+        return {"hasSynced": False, "count": 0, "syncedAt": 0}
+
+    if phase == "clear":
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        for p in (target_path, meta_path):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for stale in profile_dir.glob(".cookies_batch_*.jsonl"):
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+        clear_marker.write_text(json.dumps({"clearedAt": time.time()}), encoding="utf-8")
+        return {"cleared": True, "count": 0, "syncedAt": 0}
+
+    batch_id = request.get("batchId")
+    if not isinstance(batch_id, str) or not _COOKIE_BATCH_RE.fullmatch(batch_id):
+        raise ValueError("Invalid cookie sync batchId.")
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    batch_file = profile_dir / f".cookies_batch_{batch_id}.jsonl"
+
+    if phase == "begin":
+        # Clean up stale temporary batches older than 10 minutes
+        now = time.time()
+        for stale in profile_dir.glob(".cookies_batch_*.jsonl"):
+            try:
+                if now - stale.stat().st_mtime > 600:
+                    stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+        batch_file.write_text("", encoding="utf-8")
+        return {"phase": "begin", "batchId": batch_id}
+
+    if phase == "chunk":
+        raw_cookies = request.get("cookies")
+        if not isinstance(raw_cookies, list) or len(raw_cookies) > 80:
+            raise ValueError("Invalid cookies chunk.")
+        if not batch_file.is_file():
+            raise ValueError("Cookie sync batch not initialized.")
+        lines = []
+        for raw in raw_cookies:
+            cleaned = _sanitize_cookie_item(raw)
+            if cleaned is not None:
+                lines.append(json.dumps(cleaned, ensure_ascii=False))
+        if lines:
+            with batch_file.open("a", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        return {"phase": "chunk", "accepted": len(lines)}
+
+    if phase == "commit":
+        if not batch_file.is_file():
+            raise ValueError("Cookie sync batch not initialized.")
+        cookies = []
+        for line in batch_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    cookies.append(item)
+            except ValueError:
+                continue
+            if len(cookies) >= 12000:
+                break
+        synced_at = time.time()
+        payload = {"version": 1, "syncedAt": synced_at, "count": len(cookies), "cookies": cookies}
+        meta_payload = {"version": 1, "syncedAt": synced_at, "count": len(cookies)}
+        tmp_path = profile_dir / f".synced_cookies_{batch_id}.tmp"
+        try:
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_path, target_path)
+            meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
+            try:
+                os.chmod(target_path, 0o600)
+            except OSError:
+                pass
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                batch_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            clear_marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"phase": "commit", "count": len(cookies), "syncedAt": synced_at}
+
+    raise ValueError("Unsupported cookie sync phase.")
 
 
 def health(directory):
@@ -224,6 +400,7 @@ def dispatch(request, directory=None):
         "ui.desktop_alert_clear": set(),
         "ui.desktop_alert_consume_focus": set(),
         "ui.alert_sound": set(),
+        "ui.browser_cookies_sync": {"phase"},
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -254,11 +431,13 @@ def dispatch(request, directory=None):
     if op == "session.ticket":
         fields[op] |= set(request) & {"draftToken", "lookupOnly"}
     if op == "ui.desktop_alert":
-        fields[op] |= set(request) & {"level", "sound", "duration"}
+        fields[op] |= set(request) & {"level", "sound", "volume", "duration"}
     if op == "ui.desktop_alert_consume_focus":
         fields[op] |= set(request) & {"token"}
     if op == "ui.alert_sound":
-        fields[op] |= set(request) & {"level"}
+        fields[op] |= set(request) & {"level", "volume"}
+    if op == "ui.browser_cookies_sync":
+        fields[op] |= set(request) & {"batchId", "cookies"}
     if op == "approvals.list" and "cursor" in request:
         fields[op] = {"cursor"}
     if request.keys() != fields[op] | {"v", "op"}:
@@ -292,12 +471,16 @@ def dispatch(request, directory=None):
             msg_val = request.get("message")
             level_val = request.get("level", "normal")
             sound_val = request.get("sound", False)
+            vol_val = request.get("volume", 80)
             dur_val = request.get("duration", 12)
             if (
                 not isinstance(title_val, str)
                 or not isinstance(msg_val, str)
                 or level_val not in ("normal", "high")
                 or type(sound_val) is not bool
+                or isinstance(vol_val, bool)
+                or not isinstance(vol_val, (int, float))
+                or not (0 <= float(vol_val) <= 100)
                 or type(dur_val) is not int
             ):
                 return error("invalid_request", "无效的桌面弹窗参数。")
@@ -307,6 +490,7 @@ def dispatch(request, directory=None):
                 message=msg_val,
                 level=level_val,
                 sound=sound_val,
+                volume=float(vol_val),
                 duration=dur_val,
             )
         elif op == "ui.desktop_alert_clear":
@@ -318,9 +502,17 @@ def dispatch(request, directory=None):
             data = consume_focus_request(directory, expected_token=tok_val)
         elif op == "ui.alert_sound":
             level_val = request.get("level", "normal")
-            if level_val not in ("normal", "high"):
-                return error("invalid_request", "无效的提示音级别。")
-            data = play_native_chime(level_val)
+            vol_val = request.get("volume", 80)
+            if (
+                level_val not in ("normal", "high")
+                or isinstance(vol_val, bool)
+                or not isinstance(vol_val, (int, float))
+                or not (0 <= float(vol_val) <= 100)
+            ):
+                return error("invalid_request", "无效的提示音参数。")
+            data = play_native_chime(level_val, volume=float(vol_val))
+        elif op == "ui.browser_cookies_sync":
+            data = _handle_browser_cookies_sync(directory, request)
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":

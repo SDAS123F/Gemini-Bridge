@@ -22,6 +22,8 @@ const RUNTIME_FILES = [
   "client.js",
   "consent_detector.js",
   "content_boot.js",
+  "cookie_sync.html",
+  "cookie_sync.js",
   "index.html",
   "panel.js",
   "renderers.js",

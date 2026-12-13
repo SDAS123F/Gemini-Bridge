@@ -5362,8 +5362,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     skipWebConsent: false,
     // 需要授权时（本机审批卡 / 网页端确认卡）发出提示音
     approvalSound: true,
+    // 授权提示音音量（0-100）
+    approvalSoundVolume: 80,
     // 需要授权时弹出桌面置顶小弹窗（浏览器外可见、不抢焦点）
     approvalPopup: true,
+    // 内置浏览器 Cookies 继承状态
+    cookieSync: {
+      loaded: false,
+      busy: false,
+      hasSynced: false,
+      count: 0,
+      syncedAt: 0,
+    },
     // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
     autoRemention: true,
     autoRementionTurnKey: null,
@@ -5439,6 +5449,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
+  const APPROVAL_SOUND_VOLUME_KEY = "gemini_bridge_approval_sound_volume_v1";
   const APPROVAL_POPUP_KEY = "gemini_bridge_approval_popup_v1";
   const SOUND_STAMP_KEY = "gemini_bridge_sound_stamp_v1";
   const POPUP_STAMP_KEY = "gemini_bridge_popup_stamp_v1";
@@ -5477,6 +5488,142 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.approvalSound = enabled;
       renderTop();
     });
+  }
+
+  let unsubApprovalSoundVolumeStorage = null;
+  function clampSoundVolume(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 80;
+  }
+  if (typeof transport.getApprovalSoundVolume === "function") {
+    Promise.resolve(transport.getApprovalSoundVolume())
+      .then((val) => {
+        if (destroyed) return;
+        const clamped = clampSoundVolume(val);
+        if (clamped !== state.approvalSoundVolume) {
+          state.approvalSoundVolume = clamped;
+          renderTop();
+        }
+      })
+      .catch(() => {});
+  } else {
+    try {
+      const saved = globalThis.localStorage?.getItem(APPROVAL_SOUND_VOLUME_KEY);
+      if (saved !== null && saved !== undefined && saved !== "") {
+        state.approvalSoundVolume = clampSoundVolume(saved);
+      }
+    } catch {}
+  }
+  if (typeof transport.onApprovalSoundVolumeChange === "function") {
+    unsubApprovalSoundVolumeStorage = transport.onApprovalSoundVolumeChange((nextVal) => {
+      if (destroyed) return;
+      const clamped = clampSoundVolume(nextVal);
+      if (clamped === state.approvalSoundVolume) return;
+      state.approvalSoundVolume = clamped;
+      renderTop();
+    });
+  }
+
+  let unsubCookieSyncMetaStorage = null;
+  if (typeof transport.onBrowserCookiesMetaChange === "function") {
+    unsubCookieSyncMetaStorage = transport.onBrowserCookiesMetaChange((meta) => {
+      if (destroyed || !meta || typeof meta !== "object") return;
+      state.cookieSync = {
+        loaded: true,
+        busy: false,
+        hasSynced: Boolean(meta.hasSynced),
+        count: Number(meta.count || 0),
+        syncedAt: Number(meta.syncedAt || 0),
+      };
+      renderTop();
+    });
+  }
+
+  function refreshCookieSyncStatus() {
+    if (typeof transport.getBrowserCookiesStatus !== "function") return;
+    Promise.resolve(transport.getBrowserCookiesStatus())
+      .then((res) => {
+        if (destroyed || !res) return;
+        state.cookieSync = {
+          loaded: true,
+          busy: false,
+          hasSynced: Boolean(res.hasSynced),
+          count: Number(res.count || 0),
+          syncedAt: Number(res.syncedAt || 0),
+        };
+        renderTop();
+      })
+      .catch(() => {});
+  }
+
+  async function runSyncBrowserCookies() {
+    if (state.cookieSync.busy || typeof transport.syncBrowserCookies !== "function") return;
+    state.cookieSync = { ...state.cookieSync, busy: true };
+    renderTop();
+    try {
+      const res = await transport.syncBrowserCookies();
+      if (destroyed) return;
+      if (res?.openedWindow) {
+        state.cookieSync = { ...state.cookieSync, busy: false };
+        showToast("已弹出授权窗口，点「授权并同步全部 Cookies」即可完成", "info");
+      } else if (res?.synced) {
+        state.cookieSync = {
+          loaded: true,
+          busy: false,
+          hasSynced: true,
+          count: Number(res.count || 0),
+          syncedAt: Number(res.syncedAt || Date.now() / 1000),
+        };
+        showToast(`已为内置浏览器同步 ${state.cookieSync.count} 条 Cookies`, "ok");
+      } else {
+        state.cookieSync = { ...state.cookieSync, busy: false };
+        showToast("未完成 Cookies 同步，请重试", "error");
+      }
+      renderTop();
+    } catch (err) {
+      if (!destroyed) {
+        state.cookieSync = { ...state.cookieSync, busy: false };
+        showToast(`同步失败：${err?.message || "未知错误"}`, "error");
+        renderTop();
+      }
+    }
+  }
+
+  async function runClearBrowserCookies() {
+    if (state.cookieSync.busy || typeof transport.clearBrowserCookies !== "function") return;
+    state.cookieSync = { ...state.cookieSync, busy: true };
+    renderTop();
+    try {
+      await transport.clearBrowserCookies();
+      if (destroyed) return;
+      state.cookieSync = {
+        loaded: true,
+        busy: false,
+        hasSynced: false,
+        count: 0,
+        syncedAt: 0,
+      };
+      showToast("已清空内置浏览器继承的 Cookies", "ok");
+      renderTop();
+    } catch (err) {
+      if (!destroyed) {
+        state.cookieSync = { ...state.cookieSync, busy: false };
+        showToast(`清空失败：${err?.message || "未知错误"}`, "error");
+        renderTop();
+      }
+    }
+  }
+
+  function setApprovalSoundVolume(val) {
+    const clamped = clampSoundVolume(val);
+    state.approvalSoundVolume = clamped;
+    if (typeof transport.setApprovalSoundVolume === "function") {
+      Promise.resolve(transport.setApprovalSoundVolume(clamped)).catch(() => {});
+    } else {
+      try {
+        globalThis.localStorage?.setItem(APPROVAL_SOUND_VOLUME_KEY, String(clamped));
+      } catch {}
+    }
   }
 
   let unsubApprovalPopupStorage = null;
@@ -5575,8 +5722,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           message: detail,
           dedupKey,
           level,
-          sound: withSound,
-          silent: !withSound,
+          sound: withSound && state.approvalSoundVolume > 0,
+          volume: state.approvalSoundVolume,
+          silent: !(withSound && state.approvalSoundVolume > 0),
           force,
         })
       ).catch(() => {});
@@ -5616,6 +5764,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function playApprovalChime(level = "normal", options = {}) {
     const force = Boolean(options?.force);
     if (!force && !state.approvalSound) return false;
+    const volPct = clampSoundVolume(options?.volume ?? state.approvalSoundVolume);
+    if (volPct <= 0) return true;
     const now = Date.now();
     if (!force && now - lastSoundPlayedAt < 1200) return false;
     const dedupKey = typeof options?.dedupKey === "string" ? options.dedupKey : "";
@@ -5631,13 +5781,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (!force && dedupKey) {
         try { globalThis.localStorage?.setItem(SOUND_STAMP_KEY, JSON.stringify({ key: dedupKey, at: now })); } catch {}
       }
-      Promise.resolve(transport.playNativeSound(level === "high" ? "high" : "normal")).catch(() => {});
+      Promise.resolve(transport.playNativeSound(level === "high" ? "high" : "normal", volPct)).catch(() => {});
       return true;
     }
     const ctx = ensureApprovalAudioContext();
     if (!ctx || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
       return false;
     }
+    const volScale = volPct / 100;
     const scheduleNotes = () => {
       const at = Date.now();
       if (destroyed || ctx !== approvalAudioCtx || ctx.state !== "running" || at - now > 3000 ||
@@ -5653,13 +5804,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const notes =
           level === "high"
             ? [
-                { freq: 698.46, offset: 0, dur: 0.17, gain: 0.36, type: "triangle" },
-                { freq: 880.0, offset: 0.13, dur: 0.17, gain: 0.38, type: "triangle" },
-                { freq: 1046.5, offset: 0.26, dur: 0.32, gain: 0.4, type: "sine" },
+                { freq: 698.46, offset: 0, dur: 0.17, gain: Math.max(0.002, 0.42 * volScale), type: "triangle" },
+                { freq: 880.0, offset: 0.13, dur: 0.17, gain: Math.max(0.002, 0.45 * volScale), type: "triangle" },
+                { freq: 1046.5, offset: 0.26, dur: 0.32, gain: Math.max(0.002, 0.48 * volScale), type: "sine" },
               ]
             : [
-                { freq: 659.25, offset: 0, dur: 0.18, gain: 0.34, type: "triangle" },
-                { freq: 880.0, offset: 0.14, dur: 0.34, gain: 0.38, type: "sine" },
+                { freq: 659.25, offset: 0, dur: 0.18, gain: Math.max(0.002, 0.40 * volScale), type: "triangle" },
+                { freq: 880.0, offset: 0.14, dur: 0.34, gain: Math.max(0.002, 0.45 * volScale), type: "sine" },
               ];
         for (const n of notes) {
           const osc = ctx.createOscillator();
@@ -9757,6 +9908,35 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const ok = playApprovalChime("normal", { force: true });
           showToast(ok ? "已播放授权提示音" : "当前环境暂不支持播放提示音", ok ? "info" : "error");
         });
+        const soundVolLabel = el("span", {
+          "data-role": "approval-sound-volume-value",
+          style: "min-width:34px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--ink-muted);",
+          text: `${state.approvalSoundVolume}%`,
+        });
+        const soundVolSlider = el("input", {
+          type: "range",
+          min: "0",
+          max: "100",
+          step: "5",
+          value: String(state.approvalSoundVolume),
+          "data-action": "approval-sound-volume",
+          "aria-label": "提示音音量",
+          disabled: !state.approvalSound,
+          style: "flex:1 1 auto;height:4px;accent-color:#3367e8;cursor:pointer;",
+        });
+        soundVolSlider.addEventListener("input", () => {
+          const nextVol = clampSoundVolume(soundVolSlider.value);
+          state.approvalSoundVolume = nextVol;
+          soundVolLabel.textContent = `${nextVol}%`;
+        });
+        soundVolSlider.addEventListener("change", () => {
+          const nextVol = clampSoundVolume(soundVolSlider.value);
+          setApprovalSoundVolume(nextVol);
+          soundVolLabel.textContent = `${nextVol}%`;
+          if (state.approvalSound && nextVol > 0) {
+            playApprovalChime("normal", { force: true, volume: nextVol });
+          }
+        });
         body.append(
           el("div", { class: "gb-switch-row", "data-on": String(state.approvalSound) }, [
             el("div", { class: "gb-switch-left" }, [
@@ -9769,6 +9949,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
                   text: "走 Windows 本机音频发声，切去别的软件也能听到（若后台不响请看下方「后台设置」）",
                 }),
+                el(
+                  "div",
+                  {
+                    style: `display:flex;align-items:center;gap:8px;margin-top:7px;max-width:260px;opacity:${state.approvalSound ? "1" : "0.45"};`,
+                  },
+                  [
+                    el("span", { style: "font-size:11px;color:var(--ink-muted);white-space:nowrap;", text: "音量" }),
+                    soundVolSlider,
+                    soundVolLabel,
+                  ]
+                ),
               ]),
             ]),
             el("div", { class: "gb-switch-actions" }, [soundTestBtn, soundToggle]),
@@ -10091,11 +10282,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
           adv.append(el("div", { class: "gb-perm-cols" }, [leftBox, rightBox]));
 
-          // 仅当后端加载了可选插件（如 Godot 扩展包）时才动态渲染插件权限分组
+          // 仅当后端加载了可选插件（如 Godot / Web 扩展包）时才动态渲染插件权限分组
           if (installedPlugins.length > 0) {
-            const pluginBox = el("div", { class: "gb-box" }, [
-              el("h4", { class: "gb-box-title", text: `已安装可选插件 · ${installedPlugins.length}` }),
-              ...installedPlugins.map((pl) =>
+            if (!state.cookieSync.loaded && installedPlugins.some((pl) => pl?.permissionKey === "web")) {
+              refreshCookieSyncStatus();
+            }
+            const pluginNodes = [];
+            for (const pl of installedPlugins) {
+              pluginNodes.push(
                 makeRow(
                   pl.name || pl.id,
                   pl.description || `插件权限组：${pl.permissionKey}`,
@@ -10103,7 +10297,66 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                   (v) => setPlugin(pl.permissionKey, v),
                   pl.risk === "high"
                 )
-              ),
+              );
+              if (
+                pl?.permissionKey === "web" &&
+                (typeof transport.syncBrowserCookies === "function" || typeof transport.clearBrowserCookies === "function")
+              ) {
+                const cs = state.cookieSync;
+                const timeStr =
+                  cs.syncedAt > 0
+                    ? new Date(cs.syncedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                    : "";
+                const statusText = cs.hasSynced
+                  ? `已同步 ${cs.count} 条 Cookies${timeStr ? `（${timeStr}）` : ""}（已自动排除 Google 域名防风控）`
+                  : "默认独立隔离；点击可将其他网站 Cookies 同步给内置浏览器（自动排除 Google 域名防风控）";
+                const syncCookiesBtn = el("button", {
+                  type: "button",
+                  class: "gb-btn-ghost",
+                  "data-action": "sync-browser-cookies",
+                  disabled: cs.busy,
+                  text: cs.busy ? "同步中…" : cs.hasSynced ? "重新同步 Cookies" : "继承当前 Cookies",
+                });
+                syncCookiesBtn.addEventListener("click", () => runSyncBrowserCookies());
+                const clearCookiesBtn = el("button", {
+                  type: "button",
+                  class: "gb-btn-ghost",
+                  "data-action": "clear-browser-cookies",
+                  disabled: cs.busy || !cs.hasSynced,
+                  text: "清空",
+                });
+                clearCookiesBtn.addEventListener("click", () => runClearBrowserCookies());
+                pluginNodes.push(
+                  el(
+                    "div",
+                    {
+                      "data-section": "web-cookie-sync",
+                      style:
+                        "display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 8px;padding:7px 10px;border-radius:10px;background:var(--surface-soft, rgba(127,127,127,0.06));border:1px solid var(--hairline);",
+                    },
+                    [
+                      el("div", { style: "min-width:0;flex:1 1 auto;" }, [
+                        el("div", {
+                          style: "font-size:11.5px;font-weight:600;color:var(--ink);",
+                          text: "内置浏览器 · 继承当前浏览器 Cookies",
+                        }),
+                        el("div", {
+                          style: "font-size:11px;color:var(--ink-muted);margin-top:2px;line-height:1.4;",
+                          text: statusText,
+                        }),
+                      ]),
+                      el("div", { style: "display:flex;align-items:center;gap:6px;flex:0 0 auto;" }, [
+                        syncCookiesBtn,
+                        clearCookiesBtn,
+                      ]),
+                    ]
+                  )
+                );
+              }
+            }
+            const pluginBox = el("div", { class: "gb-box" }, [
+              el("h4", { class: "gb-box-title", text: `已安装可选插件 · ${installedPlugins.length}` }),
+              ...pluginNodes,
             ]);
             adv.append(pluginBox);
           }
@@ -12911,7 +13164,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
     unsubSkipStorage?.();
     unsubApprovalSoundStorage?.();
+    unsubApprovalSoundVolumeStorage?.();
     unsubApprovalPopupStorage?.();
+    unsubCookieSyncMetaStorage?.();
     unsubConnectorStorage?.();
     dismissApprovalPopup(false);
     bottomRoot.removeEventListener("mouseenter", onIslandMouseEnter);

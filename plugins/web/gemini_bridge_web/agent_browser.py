@@ -14,6 +14,7 @@ import asyncio
 from collections import deque
 from contextlib import suppress
 from io import BytesIO
+import json
 import logging
 import os
 from pathlib import Path
@@ -93,6 +94,7 @@ SNAPSHOT_JS = r"""(opts) => {
     'a[href]',
     'button',
     'input:not([type="hidden"])',
+    'label[for]',
     'textarea',
     'select',
     '[role="button"]',
@@ -137,8 +139,20 @@ SNAPSHOT_JS = r"""(opts) => {
     const inner = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
     const label = (aria || (!editable ? inner : '') || placeholder || title || alt || inner).slice(0, 90);
 
+    // For <label for="...">, only keep labels that act as clickable controls (submit/button/checkbox/radio) or have explicit aria-label/title
+    if (tag === 'label') {
+      const targetId = el.getAttribute('for') || '';
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      const targetType = (targetEl?.getAttribute?.('type') || '').toLowerCase();
+      const clickableTarget = targetEl && (
+        targetEl.tagName === 'BUTTON' ||
+        (targetEl.tagName === 'INPUT' && ['submit', 'button', 'checkbox', 'radio', 'file'].includes(targetType))
+      );
+      if (!clickableTarget) continue;
+    }
+
     // Skip empty non-editable decorative anchors/divs without meaningful label
-    if (!editable && !label && tag !== 'input') continue;
+    if (!editable && !label && tag !== 'input' && tag !== 'label') continue;
 
     let valuePreview = '';
     if (isPassword) {
@@ -289,12 +303,21 @@ def validate_public_url(raw_url: str) -> str:
         raise ValueError("URL 不能为空。")
     if len(url) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in url):
         raise ValueError("URL 包含非法控制字符或过长。")
+    # Auto-prepend https:// for bare domains like "github.com/trending" while keeping explicit schemes strict
+    if "://" not in url and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+        url = "https://" + url
     parsed = urlsplit(url)
     scheme = parsed.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
         raise ValueError(f"内置浏览器仅允许访问 http:// 或 https:// 网址，已拒绝协议：{scheme or '(空)'}")
     if not parsed.netloc:
         raise ValueError("URL 缺少有效域名或主机地址。")
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    if host == "169.254.169.254":
+        raise ValueError("已禁止访问云元数据地址。")
+    if host in ("127.0.0.1", "localhost", "::1") and port == 47645:
+        raise ValueError("已禁止内置浏览器访问 Gemini Bridge 自身服务端口。")
     return url
 
 
@@ -403,6 +426,95 @@ class BuiltinBrowserManager:
         self._page_errors: deque[str] = deque(maxlen=20)
         self._failed_requests: deque[dict] = deque(maxlen=20)
         self._hooked_pages: set[int] = set()
+        self._applied_cookie_mtime: float = 0.0
+        self._applied_clear_mtime: float = 0.0
+
+    async def _sync_imported_cookies(self) -> int:
+        """Apply user-synced browser cookies (or clear marker) into the isolated built-in browser context."""
+        if self._context is None:
+            return 0
+        clear_marker = self.profile_dir / "cookies_clear_marker.json"
+        sync_file = self.profile_dir / "synced_cookies.json"
+
+        # 1. Handle explicit user clear request first
+        if clear_marker.is_file():
+            try:
+                cmtime = clear_marker.stat().st_mtime
+            except OSError:
+                cmtime = 0.0
+            if cmtime > self._applied_clear_mtime:
+                with suppress(Exception):
+                    await self._context.clear_cookies()
+                self._applied_clear_mtime = cmtime
+                self._applied_cookie_mtime = 0.0
+                with suppress(OSError):
+                    clear_marker.unlink(missing_ok=True)
+
+        # 2. Import newly synced cookies once per synced file update
+        if not sync_file.is_file():
+            return 0
+        try:
+            smtime = sync_file.stat().st_mtime
+        except OSError:
+            return 0
+        if smtime <= self._applied_cookie_mtime:
+            return 0
+
+        try:
+            payload = json.loads(sync_file.read_text(encoding="utf-8"))
+            raw_list = payload.get("cookies") if isinstance(payload, dict) else []
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(raw_list, list):
+            return 0
+
+        valid = []
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            value = item.get("value")
+            domain = item.get("domain")
+            if not isinstance(name, str) or not name or not isinstance(value, str) or not isinstance(domain, str) or not domain:
+                continue
+            cookie = {
+                "name": name,
+                "value": value,
+                "domain": domain,
+                "path": str(item.get("path") or "/"),
+                "httpOnly": bool(item.get("httpOnly", False)),
+                "secure": bool(item.get("secure", False)),
+            }
+            exp = item.get("expires")
+            if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp > 0:
+                cookie["expires"] = float(exp)
+            ss = item.get("sameSite")
+            if ss in ("Strict", "Lax", "None"):
+                if ss == "None" and not cookie["secure"]:
+                    ss = "Lax"
+                cookie["sameSite"] = ss
+            valid.append(cookie)
+
+        imported = 0
+        # Batch insert for speed, fall back to per-cookie insert if a batch contains an edge-case cookie
+        for i in range(0, len(valid), 100):
+            batch = valid[i : i + 100]
+            try:
+                await self._context.add_cookies(batch)
+                imported += len(batch)
+            except Exception:
+                for single in batch:
+                    try:
+                        await self._context.add_cookies([single])
+                        imported += 1
+                    except Exception:
+                        continue
+
+        self._applied_cookie_mtime = smtime
+        # Burn-after-reading: once imported into Chrome's encrypted cookie store, remove plaintext JSON from disk
+        with suppress(OSError):
+            sync_file.unlink(missing_ok=True)
+        return imported
 
     def _is_alive(self) -> bool:
         if self._context is None:
@@ -500,17 +612,11 @@ class BuiltinBrowserManager:
                     await pw.stop()
                 raise
 
-            # Block dangerous local/internal schemes on navigation
-            async def guard_route(route):
-                url = route.request.url
-                scheme = urlsplit(url).scheme.lower()
-                if scheme in ("http", "https", "about", "blob", "data", "ws", "wss"):
-                    await route.continue_()
-                else:
-                    await route.abort("blockedbyclient")
-
-            with suppress(Exception):
-                await context.route("**/*", guard_route)
+            # Only intercept dangerous local/internal schemes (do NOT intercept **/* http/https traffic,
+            # which disrupts HTTP/2/proxy connections on heavy sites)
+            for blocked_pattern in ("file://**/*", "chrome://**/*", "chrome-extension://**/*"):
+                with suppress(Exception):
+                    await context.route(blocked_pattern, lambda route: route.abort("blockedbyclient"))
 
             def on_new_page(page):
                 self._hook_page(page)
@@ -531,6 +637,7 @@ class BuiltinBrowserManager:
 
         self._owner_cid = cid
         self._touched = time.monotonic()
+        await self._sync_imported_cookies()
         if self._reaper is None or self._reaper.done():
             self._reaper = asyncio.create_task(self._reap_loop())
         return self._active_page
@@ -681,6 +788,37 @@ class BuiltinBrowserManager:
         with suppress(Exception):
             await page.evaluate(HIGHLIGHT_JS, {"selector": css, "label": label})
 
+    async def _wait_after_possible_navigation(self, page, prev_url: str, timeout_ms: int = 4000) -> bool:
+        """Wait briefly for navigation if an action triggered a URL change or page reload."""
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        navigated = False
+        while time.monotonic() < deadline:
+            if page.url != prev_url:
+                navigated = True
+                break
+            await asyncio.sleep(0.12)
+        if navigated:
+            with suppress(Exception):
+                await page.wait_for_load_state("domcontentloaded", timeout=min(6000, timeout_ms + 2000))
+            with suppress(Exception):
+                await page.wait_for_load_state("networkidle", timeout=1500)
+        return navigated
+
+    async def _safe_click(self, loc, *, double: bool = False) -> None:
+        with suppress(Exception):
+            await loc.scroll_into_view_if_needed(timeout=2000)
+        try:
+            if double:
+                await loc.dblclick(timeout=4500)
+            else:
+                await loc.click(timeout=4500)
+        except Exception:
+            # Fallback for custom overlays / styled labels wrapping hidden submit inputs
+            if double:
+                await loc.dblclick(timeout=3000, force=True)
+            else:
+                await loc.click(timeout=3000, force=True)
+
     async def open_url(
         self,
         *,
@@ -721,6 +859,7 @@ class BuiltinBrowserManager:
             page = self._active_page if self._active_page in pages else pages[-1]
             self._active_page = page
             self._owner_cid = cid
+            await self._sync_imported_cookies()
             return await self._snapshot_page(
                 page,
                 include_screenshot=include_screenshot,
@@ -750,6 +889,7 @@ class BuiltinBrowserManager:
                 page = self._active_page if self._active_page in pages else pages[-1]
                 self._active_page = page
                 self._owner_cid = cid
+                await self._sync_imported_cookies()
 
             if not self._headless:
                 with suppress(Exception):
@@ -769,12 +909,10 @@ class BuiltinBrowserManager:
                     executed.append({"step": idx, "action": "goto", "url": page.url})
                 elif act == "click":
                     loc, css, lbl = await self._resolve_locator(page, step)
+                    prev_url = page.url
                     await self._flash_highlight(page, css, f"点击 {lbl}")
-                    if step.get("double"):
-                        await loc.dblclick(timeout=8000)
-                    else:
-                        await loc.click(timeout=8000)
-                    await asyncio.sleep(0.25)
+                    await self._safe_click(loc, double=bool(step.get("double")))
+                    await self._wait_after_possible_navigation(page, prev_url, timeout_ms=2500)
                     # Follow newly opened tab if click opened a new page
                     latest_pages = self._live_pages()
                     if latest_pages and self._active_page in latest_pages:
@@ -783,11 +921,28 @@ class BuiltinBrowserManager:
                 elif act == "fill":
                     loc, css, lbl = await self._resolve_locator(page, step)
                     val = str(step.get("value") if "value" in step else step.get("text", ""))
+                    prev_url = page.url
                     await self._flash_highlight(page, css, f"输入 {lbl}")
-                    await loc.fill(val, timeout=8000)
+                    with suppress(Exception):
+                        await loc.scroll_into_view_if_needed(timeout=2000)
+                    await loc.fill(val, timeout=6000)
                     if step.get("submit"):
-                        await loc.press("Enter")
-                        await asyncio.sleep(0.35)
+                        await loc.press("Enter", timeout=4000)
+                        navigated = await self._wait_after_possible_navigation(page, prev_url, timeout_ms=1400)
+                        if not navigated:
+                            # Fallback: trigger native HTML form submission when site JS fails to bind Enter
+                            with suppress(Exception):
+                                submitted = await loc.evaluate(
+                                    """(el) => {
+                                        const form = el.form || (el.closest && el.closest('form'));
+                                        if (!form) return false;
+                                        if (typeof form.requestSubmit === 'function') { form.requestSubmit(); return true; }
+                                        if (typeof form.submit === 'function') { form.submit(); return true; }
+                                        return false;
+                                    }"""
+                                )
+                                if submitted:
+                                    await self._wait_after_possible_navigation(page, prev_url, timeout_ms=3500)
                     executed.append({"step": idx, "action": "fill", "target": lbl, "submit": bool(step.get("submit"))})
                 elif act == "type":
                     loc, css, lbl = await self._resolve_locator(page, step)

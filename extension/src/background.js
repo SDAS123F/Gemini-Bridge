@@ -23,12 +23,94 @@ import {
   setBridgePreferences,
   setSessionMode,
   stopCall,
+  syncBrowserCookiesPhase,
   triggerDesktopAlert,
+  uploadCookiesToNative,
 } from "./api.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 const CHANNEL = "gemini-bridge-v1";
 const ALLOWED_ORIGIN = "https://gemini.google.com";
+
+const COOKIE_SYNC_META_KEY = "gemini_bridge_cookie_sync_meta_v1";
+
+function hasAllCookiesPermission() {
+  const perms = ext?.permissions;
+  if (!perms || typeof perms.contains !== "function") return Promise.resolve(false);
+  const query = { permissions: ["cookies"], origins: ["<all_urls>"] };
+  if (globalThis.browser?.permissions?.contains) {
+    return perms.contains(query).catch(() => false);
+  }
+  return new Promise((resolve) => {
+    try {
+      perms.contains(query, (ok) => resolve(Boolean(ok) && !globalThis.chrome?.runtime?.lastError));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function getAllBrowserCookies() {
+  const api = ext?.cookies;
+  if (!api || typeof api.getAll !== "function") {
+    return Promise.reject(new Error("当前浏览器未授予 cookies 权限。"));
+  }
+  if (globalThis.browser?.cookies?.getAll) {
+    return api.getAll({});
+  }
+  return new Promise((resolve, reject) => {
+    try {
+      api.getAll({}, (list) => {
+        const lastErr = globalThis.chrome?.runtime?.lastError;
+        if (lastErr) reject(new Error(lastErr.message || "读取浏览器 Cookies 失败"));
+        else resolve(Array.isArray(list) ? list : []);
+      });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function saveCookieSyncMeta(meta) {
+  const area = ext?.storage?.local;
+  if (!area) return Promise.resolve();
+  const payload = { [COOKIE_SYNC_META_KEY]: meta };
+  if (globalThis.browser?.storage?.local?.set) {
+    return area.set(payload).catch(() => {});
+  }
+  return new Promise((resolve) => {
+    try {
+      area.set(payload, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function openCookieSyncWindow() {
+  const url = ext?.runtime?.getURL ? ext.runtime.getURL("cookie_sync.html") : "cookie_sync.html";
+  if (ext?.windows?.create) {
+    if (globalThis.browser?.windows?.create) {
+      return ext.windows.create({ url, type: "popup", width: 440, height: 320 }).then(() => true).catch(() => false);
+    }
+    return new Promise((resolve) => {
+      try {
+        ext.windows.create({ url, type: "popup", width: 440, height: 320 }, () => {
+          resolve(!globalThis.chrome?.runtime?.lastError);
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+  if (ext?.tabs?.create) {
+    try {
+      ext.tabs.create({ url });
+      return Promise.resolve(true);
+    } catch {}
+  }
+  return Promise.resolve(false);
+}
 
 // Chrome / Edge：点击工具栏扩展图标时直接打开侧栏面板
 try {
@@ -293,6 +375,7 @@ async function handleOperation(message, sender) {
       const body = String(message.message || "有待确认的操作，点击此弹窗切回 Gemini 页面").trim().slice(0, 200);
       const level = message.level === "high" ? "high" : "normal";
       const playSound = message.silent === undefined ? Boolean(message.sound) : !Boolean(message.silent);
+      const volume = Math.max(0, Math.min(100, Math.round(Number(message.volume ?? 80))));
       const tabId = typeof sender?.tab?.id === "number" ? sender.tab.id : null;
       const windowId = typeof sender?.tab?.windowId === "number" ? sender.tab.windowId : null;
 
@@ -303,6 +386,7 @@ async function handleOperation(message, sender) {
           message: body,
           level,
           sound: playSound,
+          volume,
           duration: 12,
         });
         if (nativeRes?.shown) {
@@ -333,12 +417,34 @@ async function handleOperation(message, sender) {
     }
     case "notify.sound": {
       const level = message.level === "high" ? "high" : "normal";
+      const volume = Math.max(0, Math.min(100, Math.round(Number(message.volume ?? 80))));
       try {
-        const res = await playNativeAlertSound(level);
+        const res = await playNativeAlertSound(level, volume);
         return { played: Boolean(res?.played) };
       } catch {
         return { played: false };
       }
+    }
+    case "browser.cookies_sync": {
+      const granted = await hasAllCookiesPermission();
+      if (!granted) {
+        const opened = await openCookieSyncWindow();
+        return { synced: false, openedWindow: opened };
+      }
+      const rawCookies = await getAllBrowserCookies();
+      const res = await uploadCookiesToNative(rawCookies);
+      const meta = { hasSynced: true, count: Number(res?.count || 0), syncedAt: Number(res?.syncedAt || Date.now() / 1000) };
+      await saveCookieSyncMeta(meta);
+      return { synced: true, ...meta };
+    }
+    case "browser.cookies_clear": {
+      const res = await syncBrowserCookiesPhase({ phase: "clear" });
+      const meta = { hasSynced: false, count: 0, syncedAt: 0 };
+      await saveCookieSyncMeta(meta);
+      return { cleared: Boolean(res?.cleared), ...meta };
+    }
+    case "browser.cookies_status": {
+      return syncBrowserCookiesPhase({ phase: "status" });
     }
     case "notify.clear": {
       stopDesktopFocusWatcher();
