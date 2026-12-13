@@ -5319,6 +5319,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     drawerTab: null, // null | "settings" | "records" | "notes" | "setup"
     moreSettingsOpen: false, // 每次打开设置卡片强制回到 false（默认只显示摘要）
+    bgAlertHelpOpen: false, // 后台不响/不弹的 Chrome 防遮挡冻结教程折叠态
     projectMenuOpen: false,
     islandExpanded: false, // 首页顶部灵动岛默认收拢，悬停/点击时展开
 
@@ -9760,7 +9761,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("div", { class: "gb-switch-title", text: "需要授权时发出提示音" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "走 Windows 本机音频发声，切到后台标签页、最小化浏览器或用别的软件也能听到",
+                  text: "走 Windows 本机音频发声，切去别的软件也能听到（若后台不响请看下方「后台设置」）",
                 }),
               ]),
             ]),
@@ -9805,6 +9806,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             force: true,
           });
         });
+        const bgHelpBtn = el("button", {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "toggle-bg-alert-help",
+          "aria-expanded": String(Boolean(state.bgAlertHelpOpen)),
+          title: "查看如何避免 Chrome 切到后台时冻结 Gemini 提醒",
+          text: state.bgAlertHelpOpen ? "收起教程" : "后台设置",
+        });
+        bgHelpBtn.addEventListener("click", () => {
+          state.bgAlertHelpOpen = !state.bgAlertHelpOpen;
+          renderTop();
+        });
         body.append(
           el("div", { class: "gb-switch-row", "data-on": String(state.approvalPopup) }, [
             el("div", { class: "gb-switch-left" }, [
@@ -9815,13 +9828,94 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("div", { class: "gb-switch-title", text: "需要授权时弹出桌面提醒" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "在屏幕右下角弹出浏览器外原生置顶小窗（不抢焦点、不受勿扰屏蔽），点「切回 Gemini」立刻跳回对话",
+                  text: "在屏幕右下角弹出浏览器外原生置顶小窗（不抢焦点），点「切回 Gemini」直接跳回对话",
                 }),
               ]),
             ]),
-            el("div", { class: "gb-switch-actions" }, [popupTestBtn, popupToggle]),
+            el("div", { class: "gb-switch-actions" }, [bgHelpBtn, popupTestBtn, popupToggle]),
           ])
         );
+
+        if (state.bgAlertHelpOpen) {
+          const CHROME_PERF_URL = "chrome://settings/performance";
+          const CHROME_OCCLUSION_FLAGS =
+            "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows";
+          const makeCopyBtn = (textToCopy, label) => {
+            const btn = el("button", {
+              type: "button",
+              class: "gb-btn-ghost",
+              style: "padding:2px 8px;font-size:11px;flex:0 0 auto;",
+              text: label,
+            });
+            btn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(textToCopy);
+                showToast("已复制到剪贴板", "ok");
+              } catch {
+                showToast("复制失败，请手动选中复制", "error");
+              }
+            });
+            return btn;
+          };
+          body.append(
+            el(
+              "div",
+              {
+                "data-section": "bg-alert-help",
+                style:
+                  "margin:-2px 0 8px;padding:10px 12px;border-radius:12px;border:1px solid var(--hairline);background:var(--surface-soft, rgba(127,127,127,0.06));font-size:11.5px;line-height:1.55;color:var(--ink-soft, var(--ink));",
+              },
+              [
+                el("div", {
+                  style: "font-weight:600;margin-bottom:6px;color:var(--ink);",
+                  text: "切到别的软件不响 / 不弹窗？2 步关闭 Chrome 后台遮挡冻结：",
+                }),
+                el("div", { style: "margin-bottom:6px;" }, [
+                  el("div", {
+                    text: "1. 地址栏打开下面设置，在「始终让这些网站保持活跃状态」里添加 gemini.google.com：",
+                  }),
+                  el(
+                    "div",
+                    {
+                      style:
+                        "display:flex;align-items:center;gap:6px;margin-top:4px;padding:4px 8px;border-radius:8px;background:var(--surface, rgba(127,127,127,0.08));border:1px solid var(--hairline);",
+                    },
+                    [
+                      el("code", {
+                        style: "flex:1 1 auto;font-size:11px;word-break:break-all;user-select:all;",
+                        text: CHROME_PERF_URL,
+                      }),
+                      makeCopyBtn(CHROME_PERF_URL, "复制地址"),
+                    ]
+                  ),
+                ]),
+                el("div", { style: "margin-bottom:6px;" }, [
+                  el("div", {
+                    text: "2. 右键桌面 Chrome 快捷方式 → 属性 →「目标」末尾空一格后追加参数，彻底退出 Chrome 后用该快捷方式重开：",
+                  }),
+                  el(
+                    "div",
+                    {
+                      style:
+                        "display:flex;align-items:center;gap:6px;margin-top:4px;padding:4px 8px;border-radius:8px;background:var(--surface, rgba(127,127,127,0.08));border:1px solid var(--hairline);",
+                    },
+                    [
+                      el("code", {
+                        style: "flex:1 1 auto;font-size:11px;word-break:break-all;user-select:all;",
+                        text: CHROME_OCCLUSION_FLAGS,
+                      }),
+                      makeCopyBtn(CHROME_OCCLUSION_FLAGS, "复制参数"),
+                    ]
+                  ),
+                ]),
+                el("div", {
+                  style: "font-size:11px;color:var(--ink-muted);",
+                  text: "提示：切去别的软件时直接 Alt+Tab 或全屏盖住即可，不要点 Chrome 最小化；若要在浏览器里切其他标签页，把 Gemini 拖成独立窗口放背后即可。",
+                }),
+              ]
+            )
+          );
+        }
 
         const mainTicketRow = renderSessionTicketsToggleRow();
         if (mainTicketRow) body.append(mainTicketRow);

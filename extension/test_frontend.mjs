@@ -4363,8 +4363,16 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     const topShadow22 = doc22.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
     const popupToggle = topShadow22?.querySelector('[data-action="toggle-approval-popup"]');
     const popupTestBtn = topShadow22?.querySelector('[data-action="test-approval-popup"]');
+    const bgHelpBtn = topShadow22?.querySelector('[data-action="toggle-bg-alert-help"]');
     assert.ok(popupToggle, "设置抽屉应渲染授权弹出提醒开关");
     assert.ok(popupTestBtn, "设置抽屉应渲染弹窗测试按钮");
+    assert.ok(bgHelpBtn, "设置抽屉应渲染 Chrome 后台设置教程按钮");
+    assert.equal(topShadow22?.querySelector('[data-section="bg-alert-help"]'), null, "后台教程默认应折叠");
+    bgHelpBtn.click();
+    assert.ok(
+      topShadow22?.querySelector('[data-section="bg-alert-help"]')?.textContent?.includes("CalculateNativeWinOcclusion"),
+      "点击后台设置按钮应展开 Chrome 防遮挡冻结教程与启动参数"
+    );
     assert.equal(popupToggle.getAttribute("aria-checked"), "true", "弹出提醒默认应开启");
 
     popupTestBtn.click();
