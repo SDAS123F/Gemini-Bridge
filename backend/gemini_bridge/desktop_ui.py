@@ -338,12 +338,12 @@ class ServiceController:
 
     def start(self, config: dict | None = None) -> dict:
         with self._lock:
+            if self._worker is not None and self._worker.is_alive():
+                return {**self.status(), "ok": False, "error": "服务正在运行或启动中，请先停止或点击重启。"}
             if config is not None:
                 self._prefs = save_desktop_prefs(self.directory, {**self._prefs, **config})
             else:
                 self._prefs = save_desktop_prefs(self.directory, self._prefs)
-            if self._worker is not None and self._worker.is_alive():
-                return {"ok": False, "error": "服务正在运行或启动中，请先停止或点击重启。", **self.status()}
             prefs = dict(self._prefs)
             self._run_seq += 1
             seq = self._run_seq
@@ -452,6 +452,12 @@ class ServiceController:
                         if self._run_seq == seq and not stop_event.is_set() and not isinstance(exc, KeyboardInterrupt):
                             self._error = str(exc)
                             self._lifecycle = "error"
+                            if use_managed_tunnel and self._tunnel_proc is not None:
+                                failed_proc = self._tunnel_proc
+                                self._tunnel_proc = None
+                                self._tunnel_key = None
+                                self._tunnel_origin = ""
+                                stop_tunnel_process(failed_proc)
                             self._origin = ""
                             self._mcp_path = ""
                             self._service = None

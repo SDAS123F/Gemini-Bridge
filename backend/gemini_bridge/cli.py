@@ -315,24 +315,24 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
                 "port": port, "origin": origin, "nonce": nonce,
                 "authMode": auth_mode, "mcpPath": mcp_path,
             })
-            if on_ready is not None:
-                on_ready(origin, service, mcp_path, auth_mode)
-            if cloudflared:
-                def watch():
-                    cloudflared.wait()
-                    service.should_exit = True
-
-                threading.Thread(target=watch, daemon=True).start()
-            if stop_event is not None:
-                def watch_stop():
-                    stop_event.wait()
-                    service.should_exit = True
-
-                threading.Thread(target=watch_stop, daemon=True).start()
+            finished = threading.Event()
             try:
+                if on_ready is not None:
+                    on_ready(origin, service, mcp_path, auth_mode)
+                if cloudflared is not None or stop_event is not None:
+                    # A desktop restart can keep the tunnel alive beyond this server.
+                    def watch():
+                        while not finished.wait(0.1):
+                            if ((stop_event is not None and stop_event.is_set())
+                                    or (cloudflared is not None and cloudflared.poll() is not None)):
+                                service.should_exit = True
+                                return
+
+                    threading.Thread(target=watch, daemon=True).start()
                 print(f"MCP endpoint: {origin}{mcp_path}", flush=True)
                 service.run(sockets=[listener])
             finally:
+                finished.set()
                 runtime.unlink(missing_ok=True)
 
 
@@ -345,21 +345,23 @@ def run_app(directory, args):
         guard.signal_existing()
         return
 
-    saved = load_desktop_prefs(directory)
-    initial_config = {
-        "mode": args.mode if args.mode is not None else saved["mode"],
-        "authMode": args.auth if args.auth is not None else saved["authMode"],
-        "origin": args.origin if args.origin is not None else saved["origin"],
-        "tunnelToken": args.tunnel_token if args.tunnel_token is not None else saved["tunnelToken"],
-        "port": args.port if args.port is not None else saved["port"],
-        "noPlugins": bool(args.no_plugins),
-        "plugins": list(args.plugin or []),
-        "enablePower": bool(args.enable_power),
-    }
-    controller = ServiceController(directory, initial_config)
-    if not args.no_autostart:
-        controller.start(initial_config)
-    try:
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(guard.release)
+        saved = load_desktop_prefs(directory)
+        initial_config = {
+            "mode": args.mode if args.mode is not None else saved["mode"],
+            "authMode": args.auth if args.auth is not None else saved["authMode"],
+            "origin": args.origin if args.origin is not None else saved["origin"],
+            "tunnelToken": args.tunnel_token if args.tunnel_token is not None else saved["tunnelToken"],
+            "port": args.port if args.port is not None else saved["port"],
+            "noPlugins": bool(args.no_plugins),
+            "plugins": list(args.plugin or []),
+            "enablePower": bool(args.enable_power),
+        }
+        controller = ServiceController(directory, initial_config)
+        cleanup.callback(controller.stop)
+        if not args.no_autostart:
+            controller.start(initial_config)
         run_desktop_companion(
             directory,
             controller=controller,
@@ -367,9 +369,6 @@ def run_app(directory, args):
             start_hidden=args.start_hidden,
             on_shutdown=controller.stop,
         )
-    finally:
-        controller.stop()
-        guard.release()
 
 
 def approve(directory, ticket):

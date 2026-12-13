@@ -1,21 +1,54 @@
 ﻿$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$pkgRoot = if (Test-Path (Join-Path (Split-Path $PSScriptRoot -Parent) 'source')) { Split-Path $PSScriptRoot -Parent } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
-$baseDir = Join-Path $env:LOCALAPPDATA 'GeminiBridge'
+$parent = Split-Path $PSScriptRoot -Parent
+$pkgRoot = if (Test-Path -LiteralPath (Join-Path $parent 'source\backend')) { $parent } else { Split-Path $parent -Parent }
+$defaultBaseDir = Join-Path $env:LOCALAPPDATA 'GeminiBridge'
+$previous = [Environment]::GetEnvironmentVariable('GEMINI_BRIDGE_STATE_DIR', 'User')
+
+function Resolve-InstallRoot([string]$Value) {
+    $path = [Environment]::ExpandEnvironmentVariables($Value.Trim().Trim('"')).Replace('/', '\')
+    if ($path -match '^[a-z]:\\*$') { $path = $path.Substring(0,2) + '\GeminiBridge' }
+    if ($path -notmatch '^[a-z]:\\' -or $path.Substring(2) -match '[<>:"|?*%;\x00-\x1f]') {
+        throw '请使用本地绝对路径，如 D:\GeminiBridge。请检查环境变量和非法字符。'
+    }
+    foreach ($part in $path.Substring(3).Split('\')) {
+        if ($part -match '[. ]$|^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)') {
+            throw "无效目录名：$part"
+        }
+    }
+    return [IO.Path]::GetFullPath($path).TrimEnd('\')
+}
+
+Write-Host '==============================================================' -ForegroundColor Cyan
+Write-Host '   Gemini Bridge（Antigravity 全机增强版）一键安装器          ' -ForegroundColor Cyan
+Write-Host '==============================================================' -ForegroundColor Cyan
+Write-Host ''
+Write-Host '  请选择专用安装目录。更换目录不会迁移旧数据。' -ForegroundColor Gray
+Write-Host "  默认安装位置：$defaultBaseDir" -ForegroundColor Gray
+Write-Host '  提示：如不想放在 C 盘，可直接输入其他盘路径（如 D:\GeminiBridge）。' -ForegroundColor Gray
+Write-Host ''
+$customDir = (Read-Host "请输入安装根目录（直接回车使用默认 $defaultBaseDir）").Trim().Trim('"')
+if (-not $customDir) { $customDir = $defaultBaseDir }
+$baseDir = Resolve-InstallRoot $customDir
+
 $installDir = Join-Path $baseDir 'install'
 $venvDir = Join-Path $installDir 'venv'
 $venvPy = Join-Path $venvDir 'Scripts\python.exe'
 $bridgeSrc = Join-Path $baseDir 'source\Gemini-Bridge-Antigravity'
 $extDest = Join-Path $baseDir 'extension-chromium'
+$checkpointsDir = Join-Path $baseDir 'checkpoints'
+$memoryDir = Join-Path $baseDir 'memory'
+$defaultWs = Join-Path $baseDir 'workspace'
 
-Write-Host '==============================================================' -ForegroundColor Cyan
-Write-Host '   Gemini Bridge（Antigravity 全机增强版 v0.1.6）一键安装器   ' -ForegroundColor Cyan
-Write-Host '==============================================================' -ForegroundColor Cyan
-Write-Host ''
+# 让本安装进程及后续命令（init / install-host）立即使用统一的集中目录，且不向 C 盘写 pip 缓存
+$env:GEMINI_BRIDGE_STATE_DIR = $baseDir
+$env:GEMINI_BRIDGE_CHECKPOINT_DIR = $checkpointsDir
+$env:GEMINI_BRIDGE_MEMORY_DIR = $memoryDir
+$env:PIP_NO_CACHE_DIR = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 
 function Find-Python311Plus {
-    $candidates = @()
     if (Get-Command py -ErrorAction SilentlyContinue) {
         foreach ($ver in @('-3.12', '-3.13', '-3.11', '-3')) {
             try {
@@ -23,7 +56,7 @@ function Find-Python311Plus {
                 if ($out -and $out.Count -ge 2) {
                     $exe = $out[0].Trim()
                     $parts = $out[1].Trim() -split '\s+'
-                    if ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 11 -and (Test-Path $exe)) {
+                    if ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 11 -and (Test-Path -LiteralPath $exe)) {
                         return $exe
                     }
                 }
@@ -38,7 +71,7 @@ function Find-Python311Plus {
                 if ($out -and $out.Count -ge 2) {
                     $exe = $out[0].Trim()
                     $parts = $out[1].Trim() -split '\s+'
-                    if ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 11 -and (Test-Path $exe)) {
+                    if ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 11 -and (Test-Path -LiteralPath $exe)) {
                         return $exe
                     }
                 }
@@ -49,17 +82,18 @@ function Find-Python311Plus {
 }
 
 function Pip-Install-Smart([string]$PyExe, [string[]]$PipArgs) {
-    # 优先走阿里云镜像（国内快），失败自动回退官方 PyPI
-    & $PyExe -m pip install -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com --default-timeout 90 @PipArgs
+    # 关闭 pip 本地缓存避免占用 C 盘空间；优先走阿里云镜像（国内快），失败自动回退官方 PyPI
+    & $PyExe -m pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com --default-timeout 90 @PipArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Host '[提示] 镜像源重试失败，自动切换官方 PyPI 源...' -ForegroundColor Yellow
-        & $PyExe -m pip install -i https://pypi.org/simple --default-timeout 120 @PipArgs
+        & $PyExe -m pip install --no-cache-dir -i https://pypi.org/simple --default-timeout 120 @PipArgs
         if ($LASTEXITCODE -ne 0) {
             throw "pip install 失败：$($PipArgs -join ' ')"
         }
     }
 }
 
+Write-Host ''
 Write-Host '[1/6] 检测 Python 3.11+ 环境...' -ForegroundColor Cyan
 $pyHost = Find-Python311Plus
 if (-not $pyHost) {
@@ -71,22 +105,42 @@ if (-not $pyHost) {
 }
 Write-Host "  已找到：$pyHost" -ForegroundColor Green
 
-Write-Host '[2/6] 复制增强版源码与预构建 Chromium 扩展到本机固定目录...' -ForegroundColor Cyan
-New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $baseDir 'source') | Out-Null
-if (Test-Path $bridgeSrc) { Remove-Item -Recurse -Force $bridgeSrc }
-$srcDir = if (Test-Path (Join-Path $pkgRoot 'source')) { Join-Path $pkgRoot 'source' } else { $pkgRoot }; Copy-Item -Recurse -Force (Join-Path $srcDir 'backend') (Join-Path $bridgeSrc 'backend'); New-Item -ItemType Directory -Force -Path (Join-Path $bridgeSrc 'plugins') | Out-Null; Copy-Item -Recurse -Force (Join-Path $srcDir 'plugins\machine') (Join-Path $bridgeSrc 'plugins\machine'); Copy-Item -Recurse -Force (Join-Path $srcDir 'plugins\web') (Join-Path $bridgeSrc 'plugins\web'); if (Test-Path (Join-Path $srcDir 'extension\src')) { New-Item -ItemType Directory -Force -Path (Join-Path $bridgeSrc 'extension') | Out-Null; Copy-Item -Recurse -Force (Join-Path $srcDir 'extension\src') (Join-Path $bridgeSrc 'extension\src') }
-
-if (Test-Path $extDest) {
-    Get-ChildItem -Path $extDest -Force | Remove-Item -Recurse -Force
-} else {
-    New-Item -ItemType Directory -Force -Path $extDest | Out-Null
+Write-Host '[2/6] 复制增强版源码与预构建 Chromium 扩展到安装目录...' -ForegroundColor Cyan
+$srcDir = if (Test-Path -LiteralPath (Join-Path $pkgRoot 'source\backend')) { Join-Path $pkgRoot 'source' } else { $pkgRoot }
+$extSrc = if ($srcDir -eq $pkgRoot) { Join-Path $pkgRoot 'dist\chromium' } else { Join-Path $pkgRoot 'extension-chromium' }
+if (-not (Test-Path -LiteralPath (Join-Path $extSrc 'manifest.json'))) {
+    throw '请先运行 node extension/build.mjs --target=chromium 构建扩展，或下载完整整合包。'
 }
-$extSrc = if (Test-Path (Join-Path $pkgRoot 'extension-chromium')) { Join-Path $pkgRoot 'extension-chromium' } else { Join-Path $pkgRoot 'dist\chromium' }; if (-not (Test-Path $extSrc)) { throw '请先运行 node extension/build.mjs --target=chromium 构建扩展，或直接下载 Releases 中的整合压缩包' }; Copy-Item -Recurse -Force (Join-Path $extSrc '*') $extDest
+foreach ($part in 'backend','plugins\machine','plugins\web') {
+    if (-not (Test-Path -LiteralPath (Join-Path $srcDir "$part\pyproject.toml"))) { throw "缺少源码：$part" }
+}
+# 防止在复制源目录内部创建安装目录并递归复制自身。
+foreach ($inputDir in @($extSrc, (Join-Path $srcDir 'backend'), (Join-Path $srcDir 'plugins'), (Join-Path $srcDir 'extension'))) {
+    if (($baseDir + '\').StartsWith($inputDir + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw '安装目录不能位于待复制的源码或扩展目录内。'
+    }
+}
+if ((Test-Path -LiteralPath $baseDir) -and (Get-ChildItem -LiteralPath $baseDir -Force | Select-Object -First 1) -and
+    -not (Test-Path -LiteralPath (Join-Path $venvDir 'pyvenv.cfg'))) {
+    throw '请使用空目录或已有的 Gemini Bridge 安装目录，避免覆盖其他文件。'
+}
+foreach ($dir in $baseDir,$checkpointsDir,$memoryDir,$bridgeSrc,$extDest) {
+    [IO.Directory]::CreateDirectory($dir) | Out-Null
+}
+# 覆盖包内文件，不递归删除用户选择的目录。
+foreach ($part in 'backend','plugins\machine','plugins\web','extension\src') {
+    $from = Join-Path $srcDir $part
+    if (Test-Path -LiteralPath $from) {
+        $target = Split-Path (Join-Path $bridgeSrc $part) -Parent
+        [IO.Directory]::CreateDirectory($target) | Out-Null
+        Copy-Item -LiteralPath $from -Destination $target -Recurse -Force
+    }
+}
+Get-ChildItem -LiteralPath $extSrc -Force | Copy-Item -Destination $extDest -Recurse -Force
 Write-Host "  扩展固定目录（请在浏览器加载这个路径）：$extDest" -ForegroundColor Green
 
-Write-Host '[3/6] 创建独立 Python 虚拟环境并安装核心与 3 大增强插件...' -ForegroundColor Cyan
-if (-not (Test-Path $venvPy)) {
+Write-Host '[3/6] 创建独立 Python 虚拟环境并安装核心与增强插件（无额外缓存）...' -ForegroundColor Cyan
+if (-not (Test-Path -LiteralPath $venvPy)) {
     & $pyHost -m venv $venvDir
     if ($LASTEXITCODE -ne 0) { throw '创建虚拟环境失败' }
 }
@@ -99,18 +153,18 @@ Pip-Install-Smart $venvPy @('--no-build-isolation', '-e', (Join-Path $bridgeSrc 
 $bridgeVenvExe = Join-Path $venvDir 'Scripts\gemini-bridge.exe'
 $cliDir = Join-Path $installDir 'bin'
 New-Item -ItemType Directory -Force -Path $cliDir | Out-Null
-Copy-Item -Force $bridgeVenvExe (Join-Path $cliDir 'gemini-bridge.exe')
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if ($cliDir -notin ($userPath -split ';')) {
-    [Environment]::SetEnvironmentVariable('Path', (($userPath, $cliDir | Where-Object { $_ }) -join ';'), 'User')
-}
+Copy-Item -Force -LiteralPath $bridgeVenvExe -Destination (Join-Path $cliDir 'gemini-bridge.exe')
 
 Write-Host '[4/6] 初始化默认工作区...' -ForegroundColor Cyan
 $bridgeBin = Join-Path $cliDir 'gemini-bridge.exe'
 & $bridgeBin init | Out-Null
-$defaultWs = Join-Path $env:USERPROFILE 'gemini-bridge-workspace'
-New-Item -ItemType Directory -Force -Path $defaultWs | Out-Null
-try { & $bridgeBin add $defaultWs 2>$null | Out-Null } catch {}
+if ($LASTEXITCODE -ne 0) { throw '初始化失败' }
+[IO.Directory]::CreateDirectory($defaultWs) | Out-Null
+$registry = Get-Content -LiteralPath (Join-Path $baseDir 'projects.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($defaultWs -notin @($registry.projects.PSObject.Properties | ForEach-Object { $_.Value.root })) {
+    & $bridgeBin add $defaultWs
+    if ($LASTEXITCODE -ne 0) { throw '工作区注册失败，请检查已有项目名称或路径冲突。' }
+}
 
 Write-Host '[5/6] 绑定浏览器扩展（Native Messaging）...' -ForegroundColor Cyan
 Write-Host ''
@@ -122,28 +176,65 @@ Write-Host '  3. 复制扩展卡片上显示的 32 位「ID」粘贴到下方并
 try { Set-Clipboard -Value $extDest } catch {}
 Write-Host ''
 $extId = (Read-Host '请粘贴浏览器扩展 ID（32位小写字母）').Trim()
+if (-not $extId -and $previous -and $previous -ne $baseDir) {
+    Write-Warning '切换目录后旧的 Chromium 绑定仍可能指向原安装位置，请重新加载扩展并绑定 ID。'
+}
+if ($extId -and $extId -cnotmatch '^[a-p]{32}$') { throw '扩展 ID 格式错误' }
 if ($extId) {
     & $bridgeBin install-host --chrome-id $extId
+    if ($LASTEXITCODE -ne 0) { throw 'Native Host 注册失败' }
     Write-Host "  已成功注册 Chrome/Edge Native Host：$extId" -ForegroundColor Green
 } else {
     & $bridgeBin install-host
+    if ($LASTEXITCODE -ne 0) { throw 'Native Host 注册失败' }
     Write-Host '  已跳过 Chrome ID（后续随时可运行 gemini-bridge install-host --chrome-id <ID> 补绑）' -ForegroundColor Yellow
 }
 
 Write-Host '[6/6] 生成启动脚本与桌面快捷方式...' -ForegroundColor Cyan
-Copy-Item -Force (Join-Path $PSScriptRoot 'start-bridge.ps1') (Join-Path $baseDir 'start-bridge.ps1')
+Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot 'start-bridge.ps1') -Destination (Join-Path $baseDir 'start-bridge.ps1')
 $desktopBat = Join-Path ([Environment]::GetFolderPath('Desktop')) '启动 Gemini Bridge.bat'
-$batSrc = if (Test-Path (Join-Path $PSScriptRoot '启动 Gemini Bridge.bat')) { Join-Path $PSScriptRoot '启动 Gemini Bridge.bat' } else { Join-Path $pkgRoot '启动 Gemini Bridge.bat' }; Copy-Item -Force $batSrc $desktopBat
+$batLines = @(
+    '@echo off',
+    'setlocal DisableDelayedExpansion',
+    'chcp 65001 >nul',
+    'title Gemini Bridge（Antigravity 增强版）',
+    "powershell -NoProfile -ExecutionPolicy Bypass -File `"$baseDir\start-bridge.ps1`""
+)
+[System.IO.File]::WriteAllLines($desktopBat, $batLines, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host ''
 Write-Host '==============================================================' -ForegroundColor Green
-Write-Host '  全部安装完成！已校验挂载的增强插件：' -ForegroundColor Green
 & $venvPy -c "
 import importlib.metadata as md
 for p in sorted(md.entry_points(group='gemini_bridge.plugins'), key=lambda x: x.name):
     pl = p.load()
     print(f'   - {p.name:12s} | {pl.name} ({pl.risk})')
 "
-Write-Host "  桌面快捷方式已创建：$desktopBat" -ForegroundColor White
-Write-Host '  下一步：双击桌面的「启动 Gemini Bridge.bat」，详见「使用说明（先看我）.md」' -ForegroundColor Cyan
+Write-Host ''
+if ($LASTEXITCODE -ne 0) { throw '插件加载失败' }
+# 保留 PATH 中未展开的变量，清理默认位置及上次安装的 CLI。
+$oldBins = @($cliDir, (Join-Path $defaultBaseDir 'install\bin'))
+if ($previous) { $oldBins += $previous.TrimEnd('\') + '\install\bin' }
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+try {
+    $rawPath = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $other = $rawPath -split ';' | Where-Object {
+        $_ -and [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).TrimEnd('\') -notin $oldBins
+    }
+    $key.SetValue('Path', (@($cliDir) + @($other) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+} finally { $key.Dispose() }
+foreach ($name in 'GEMINI_BRIDGE_STATE_DIR','GEMINI_BRIDGE_CHECKPOINT_DIR','GEMINI_BRIDGE_MEMORY_DIR') {
+    [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name), 'User')
+}
+Write-Host '  安装完成。请重新打开终端和浏览器。' -ForegroundColor Green
+Write-Host '  [目录总览]' -ForegroundColor Cyan
+Write-Host "   - 主目录与数据库 : $baseDir" -ForegroundColor White
+Write-Host "   - 程序与虚拟环境 : $installDir" -ForegroundColor White
+Write-Host "   - 源码目录       : $bridgeSrc" -ForegroundColor White
+Write-Host "   - 浏览器扩展路径 : $extDest" -ForegroundColor White
+Write-Host "   - 记忆库与检查点 : $memoryDir  |  $checkpointsDir" -ForegroundColor White
+Write-Host "   - 默认工作区     : $defaultWs" -ForegroundColor White
+Write-Host "   - 桌面启动入口   : $desktopBat" -ForegroundColor White
+Write-Host ''
+Write-Host '  下一步：双击桌面「启动 Gemini Bridge.bat」，详见「使用说明（先看我）.md」' -ForegroundColor Cyan
 Write-Host '==============================================================' -ForegroundColor Green

@@ -93,6 +93,7 @@ class CommandJobs:
     def __init__(self):
         self.jobs = OrderedDict()
         self.starting = 0
+        self.watchers = set()
 
     def lookup(self, job_id, cid):
         job = self.jobs.get(job_id)
@@ -138,7 +139,9 @@ class CommandJobs:
                         raise
                     job = Job(uuid.uuid4().hex, cid, project, cwd, proc, windows_job=handle)
                     self.jobs[job.id] = job
-                    asyncio.create_task(self.watch(job))
+                    watcher = asyncio.create_task(self.watch(job))
+                    self.watchers.add(watcher)
+                    watcher.add_done_callback(self.watchers.discard)
                     if bind_job:
                         try:
                             bind_job(lambda: self.stop(job, "interrupted"), lambda: job.result(1).state)

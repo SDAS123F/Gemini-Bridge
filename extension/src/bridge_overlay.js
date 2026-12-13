@@ -3436,7 +3436,8 @@ export function compareReleaseVersions(a, b) {
     if (va === vb) continue;
     if (va === undefined) return -1;
     if (vb === undefined) return 1;
-    if (typeof va === "number" && typeof vb === "number") return va > vb ? 1 : -1;
+    if (typeof va !== typeof vb) return typeof va === "number" ? -1 : 1;
+    if (typeof va === "number") return va > vb ? 1 : -1;
     return String(va) > String(vb) ? 1 : -1;
   }
   return 0;

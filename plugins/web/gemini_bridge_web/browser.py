@@ -153,11 +153,13 @@ class Session:
                     const rect = el.getBoundingClientRect();
                     if (rect.width <= 0 || rect.height <= 0) continue;
                     const tag = el.tagName.toLowerCase();
-                    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').trim().slice(0, 80);
+                    const editable = el.matches('input, textarea, select') || el.isContentEditable;
+                    const label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+                    const text = (editable ? label : el.innerText || label).trim().slice(0, 80);
                     let hint = tag;
-                    if (el.id) hint = '#' + el.id;
-                    else if (el.getAttribute('data-testid')) hint = `[data-testid="${el.getAttribute('data-testid')}"]`;
-                    else if (text) hint = `${tag}:has-text("${text.replace(/"/g, '\\\\"').slice(0, 40)}")`;
+                    if (el.id) hint = '#' + CSS.escape(el.id);
+                    else if (el.getAttribute('data-testid')) hint = '[data-testid=' + CSS.escape(el.getAttribute('data-testid')) + ']';
+                    else if (text && !editable) hint = tag + ':has-text(' + JSON.stringify(text.slice(0, 40)) + ')';
                     controls.push({
                         tag,
                         type: el.getAttribute('type') || null,

@@ -58,8 +58,9 @@ def parse_plus_version(raw: str | None) -> tuple[int, int, int, int, tuple]:
     suffix = (m.group(4) or "").strip()
     if not suffix:
         return (major, minor, patch, 0, ())
-    parts = [int(p) if p.isdigit() else p.lower() for p in suffix.split(".") if p]
-    if parts and parts[0] == "plus":
+    # Numeric identifiers sort before text, matching the extension comparator.
+    parts = [(0, int(p)) if p.isdigit() else (1, p.lower()) for p in suffix.split(".") if p]
+    if parts and parts[0] == (1, "plus"):
         # 增强版补丁（-plus.N）高于同名上游基础版本号
         return (major, minor, patch, 1, tuple(parts[1:]))
     # alpha / beta / rc 等常规预发布版本低于正式版本号
@@ -133,8 +134,16 @@ def _download_bytes(url: str, dest_file: Path) -> None:
             out.write(chunk)
 
 
+def _metadata(path: Path) -> dict:
+    try:
+        value = read_json(path, {})
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _installed_plus_version(directory: Path) -> str:
-    state_meta = read_json(directory / "plus-version.json", {})
+    state_meta = _metadata(directory / "plus-version.json")
     recorded = str(state_meta.get("version") or "").strip()
     if recorded and compare_plus_versions(recorded, __plus_version__) > 0:
         return recorded
@@ -148,9 +157,12 @@ def check_plus_update(directory: Path, *, force: bool = False, fetcher=None) -> 
     now = time.time()
 
     if not force:
-        cached = read_json(cache_path, {})
-        checked_at = float(cached.get("checkedAt") or 0)
-        if cached.get("repoSlug") == PLUS_REPO_SLUG and (now - checked_at) < CACHE_TTL_SECONDS:
+        cached = _metadata(cache_path)
+        try:
+            checked_at = float(cached.get("checkedAt") or 0)
+        except (TypeError, ValueError, OverflowError):
+            checked_at = 0
+        if cached.get("repoSlug") == PLUS_REPO_SLUG and 0 <= now - checked_at < CACHE_TTL_SECONDS:
             latest_ver = str(cached.get("latestVersion") or "").strip()
             return {
                 **cached,
@@ -381,7 +393,7 @@ def apply_plus_update(
             clean_ver = str(target_version or "").strip().lstrip("vV")
             if clean_ver:
                 journal.write(directory / "plus-version.json", {"version": clean_ver, "repoSlug": PLUS_REPO_SLUG, "updatedAt": time.time()})
-                cached = read_json(directory / "update-cache.json", {})
+                cached = _metadata(directory / "update-cache.json")
                 if cached:
                     cached["currentVersion"] = clean_ver
                     cached["hasUpdate"] = compare_plus_versions(str(cached.get("latestVersion") or ""), clean_ver) > 0

@@ -119,6 +119,17 @@ def build_path_guard(root: Path, bridge_dir: Path):
         sensitive.extend((home / ".mozilla", home / ".local/share/keyrings", home / "Library"))
     blocked = tuple(path.resolve() for path in sensitive)
 
+    # The Windows installer provisions one project inside its private state tree.
+    # Only exempt its enclosing state/AppData paths, never other protected roots.
+    workspace = None
+    if os.name == "nt" and (blocked[0] / "install/venv/pyvenv.cfg").is_file():
+        workspace = blocked[0] / "workspace"
+        containers = {blocked[0]}
+        if os.environ.get("LOCALAPPDATA"):
+            local = Path(os.environ["LOCALAPPDATA"]).resolve()
+            if blocked[0] == local / "GeminiBridge":
+                containers.update((local, (home / "AppData").resolve()))
+
     def get_path(value: str) -> Path:
         if os.name == "nt":
             validate_windows_path(value)
@@ -138,7 +149,10 @@ def build_path_guard(root: Path, bridge_dir: Path):
         bindings = path_bindings.get()
         if bindings is not None and bindings.setdefault(source, p) != p:
             raise PermissionError("A validated path changed during this operation.")
-        if (root is not None and not p.is_relative_to(root)) or any(p.is_relative_to(x) for x in blocked):
+        in_workspace = workspace is not None and p.is_relative_to(workspace)
+        if (root is not None and not p.is_relative_to(root)) or any(
+            p.is_relative_to(x) and not (in_workspace and x in containers) for x in blocked
+        ):
             raise PermissionError("This path is outside the allowed filesystem.")
         return p
 

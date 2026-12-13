@@ -9,6 +9,19 @@ from gemini_bridge import native_host
 
 
 class TunnelRefreshTests(unittest.TestCase):
+    def test_incomplete_runtime_metadata_reports_offline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for data in ("[", "[]", '{"origin":"https://example.org"}', '{"port":99999}'):
+                (Path(tmp) / "runtime.json").write_text(data, encoding="utf8")
+                self.assertEqual(native_host.health(Path(tmp)), (None, {}))
+
+    def test_origin_port_and_authority(self):
+        from gemini_bridge.settings import validate_origin
+        for authority in ("host:bad", "host:65536", "host:0", "host:", "bad host", "@host", "host?"):
+            with self.assertRaises(ValueError):
+                validate_origin("https://" + authority, 47645)
+        self.assertEqual(validate_origin("https://[::1]:443/", 47645), "https://[::1]:443")
+
     def test_is_tailscale_origin(self):
         self.assertTrue(native_host.is_tailscale_origin("https://my-pc.tail12345.ts.net"))
         self.assertTrue(native_host.is_tailscale_origin("https://my-pc.tail12345.ts.net/mcp"))

@@ -2892,6 +2892,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
 
 // 13. SDAS123F 增强版专属更新提醒（清晰标注非原版、仅向 SDAS123F/Gemini-Bridge 检查、支持点击一键自动更新）
 {
+  assert.equal(compareReleaseVersions("1-plus.2", "1-plus.beta"), -1);
+  assert.equal(compareReleaseVersions("1-plus.2", "1-plus.1a"), -1);
   assert.equal(compareReleaseVersions("0.1.3", "0.1.2"), 1);
   assert.equal(compareReleaseVersions("v0.1.2", "0.1.2"), 0);
   assert.equal(compareReleaseVersions("0.1.2-rc1", "0.1.2"), -1);

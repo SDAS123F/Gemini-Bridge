@@ -389,6 +389,11 @@ class DesktopUiTests(unittest.TestCase):
             self.assertTrue(st1["mcpEndpoint"].startswith("https://ctrl.example.com/mcp/"))
             self.assertEqual(load_desktop_prefs(state)["authMode"], "secret-url")
 
+            rejected = ctrl.start({"authMode": "oauth"})
+            self.assertFalse(rejected["ok"])
+            self.assertTrue(rejected["error"])
+            self.assertEqual(load_desktop_prefs(state)["authMode"], "secret-url")
+
             # 重置私密密钥并自动重启切换新网址
             ctrl.rotate_secret()
             for _ in range(40):
@@ -404,6 +409,19 @@ class DesktopUiTests(unittest.TestCase):
             self.assertTrue(stopped["ok"])
             self.assertEqual(ctrl.status()["lifecycle"], "stopped")
             self.assertEqual(len(started_calls), 2)
+
+    def test_server_failure_stops_managed_tunnel(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GEMINI_BRIDGE_TUNNEL_TOKEN=""):
+            ctrl = ServiceController(Path(tmp))
+            proc = MagicMock()
+            proc.poll.return_value = None
+            with patch("gemini_bridge.cli.start_quick_tunnel_process", return_value=("https://example.org", proc)), \
+                    patch("gemini_bridge.cli.run", side_effect=OSError("busy port")):
+                ctrl.start({"mode": "tunnel", "tunnelToken": ""})
+                ctrl._worker.join(3)
+                self.assertEqual(ctrl.status()["lifecycle"], "error")
+                proc.terminate.assert_called_once()
+                self.assertIsNone(ctrl._tunnel_proc)
 
     def test_single_instance_guard_prevents_duplicates(self):
         with tempfile.TemporaryDirectory() as tmp:

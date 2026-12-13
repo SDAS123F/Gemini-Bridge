@@ -64,6 +64,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.application_hits += 1
                 page = f"""<!doctype html><title>Local demo</title>
                 <style>main{{min-height:580px}}</style><main>
+                <input type="password" id="login:field" value="fixture-private-value">
                 <input id="name"><button id="submit">Greet</button><p id="result">idle</p>
                 <img src="/missing"><img src="http://127.0.0.1:{self.server.escape_port}/should-not-hit">
                 <script>
@@ -141,6 +142,13 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         meta = json.loads(meta.text)
         self.assertEqual(meta["screenshot_bytes"], len(data))
         return meta
+
+    async def test_audit_does_not_return_input_values(self):
+        result = await self.tool("web_audit", url=self.url + "/app")
+        audit = json.loads(result.content[0].text)
+        self.assertNotIn("fixture-private-value", str(audit))
+        hints = [control["selector_hint"] for control in audit["dom_audit"]["interactive_controls"]]
+        self.assertIn(r"#login\:field", hints)
 
     async def test_snapshot_diagnostics_and_same_origin_redirect(self):
         result = await self.tool("web_screenshot", url=self.url + "/redirect", width=480, height=320,

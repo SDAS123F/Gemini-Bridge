@@ -3,37 +3,49 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import threading
 import time
 import uuid
 from pathlib import Path
 
+from gemini_bridge.settings import state_lock, write_json
+
+_INDEX_LOCK = threading.Lock()
 MAX_CHECKPOINTS = 100
 MAX_CHECKPOINT_READ_CHARS = 40_000
 
 
 def _checkpoint_dir() -> Path:
     custom = os.environ.get("GEMINI_BRIDGE_CHECKPOINT_DIR", "").strip()
+    state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
+    if not custom and state:
+        custom = str(Path(state) / "checkpoints")
     base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_checkpoints")
     base.mkdir(parents=True, exist_ok=True)
     return base
 
 
 def _load_index(cdir: Path) -> list[dict]:
-    idx_file = cdir / "index.json"
-    if not idx_file.is_file():
-        return []
     try:
-        data = json.loads(idx_file.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (OSError, ValueError):
+        rows = json.loads((cdir / "index.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return []
+    if not isinstance(rows, list):
+        raise ValueError("Invalid checkpoint index.")
+    # A copied index may still point to another installation. Only use local files.
+    for row in rows:
+        if not isinstance(row, dict) or not re.fullmatch(r"CKPT-\d{4}-\d{4}-[A-F0-9]{4,32}", str(row.get("id"))):
+            raise ValueError("Invalid checkpoint entry.")
+        row["path"] = str(cdir.resolve() / f"{row['id']}.md")
+        row.setdefault("title", row["id"])
+    return rows
 
 
-def _save_index(cdir: Path, rows: list[dict]) -> None:
-    idx_file = cdir / "index.json"
-    tmp = cdir / f".index.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, idx_file)
+def _available(cdir: Path) -> list[dict]:
+    with _INDEX_LOCK:
+        return [r for r in _load_index(cdir)
+                if not Path(r["path"]).is_symlink() and Path(r["path"]).is_file()]
 
 
 def save_checkpoint(
@@ -54,7 +66,7 @@ def save_checkpoint(
     cdir = _checkpoint_dir()
     now_ts = time.time()
     stamp = time.strftime("%m%d-%H%M", time.localtime(now_ts))
-    ckpt_id = f"CKPT-{stamp}-{uuid.uuid4().hex[:4].upper()}"
+    ckpt_id = f"CKPT-{stamp}-{uuid.uuid4().hex[:12].upper()}"
     created_iso = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_ts))
 
     files_list = [str(x).strip() for x in (key_files or ()) if str(x).strip()][:40]
@@ -94,29 +106,35 @@ def save_checkpoint(
         md.append("")
 
     content = "\n".join(md)
-    md_path = (cdir / f"{ckpt_id}.md").resolve()
-    md_path.write_text(content, encoding="utf-8")
-
-    rows = _load_index(cdir)
-    entry = {
-        "id": ckpt_id,
-        "title": clean_title,
-        "workspace": ws,
-        "created_at": created_iso,
-        "created_ts": now_ts,
-        "chars": len(content),
-        "path": str(md_path),
-        "preview": clean_summary[:180],
-    }
-    rows.insert(0, entry)
-    if len(rows) > MAX_CHECKPOINTS:
+    md_path = cdir.resolve() / f"{ckpt_id}.md"
+    with _INDEX_LOCK, state_lock(cdir):
+        rows = _load_index(cdir)
+        entry = {
+            "id": ckpt_id,
+            "title": clean_title,
+            "workspace": ws,
+            "created_at": created_iso,
+            "created_ts": now_ts,
+            "chars": len(content),
+            "path": str(md_path),
+            "preview": clean_summary[:180],
+        }
+        rows.insert(0, entry)
+        out = md_path.open("x", encoding="utf-8")
+        try:
+            with out:
+                out.write(content)
+            write_json(cdir / "index.json", rows[:MAX_CHECKPOINTS])
+        except Exception:
+            md_path.unlink(missing_ok=True)
+            raise
+        retained = {r["id"] for r in rows[:MAX_CHECKPOINTS]}
         for stale in rows[MAX_CHECKPOINTS:]:
-            try:
-                Path(stale["path"]).unlink(missing_ok=True)
-            except OSError:
-                pass
-        rows = rows[:MAX_CHECKPOINTS]
-    _save_index(cdir, rows)
+            if stale["id"] not in retained:
+                try:
+                    Path(stale["path"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     return {
         "ok": True,
@@ -132,8 +150,7 @@ def save_checkpoint(
 def list_checkpoints(*, query: str = "", limit: int = 20) -> dict:
     """按时间倒序列出最近保存的上下文检查点。"""
     cdir = _checkpoint_dir()
-    rows = _load_index(cdir)
-    rows = [r for r in rows if Path(r.get("path", "")).is_file()]
+    rows = _available(cdir)
     needle = (query or "").strip().casefold()
     if needle:
         rows = [
@@ -156,7 +173,7 @@ def list_checkpoints(*, query: str = "", limit: int = 20) -> dict:
 def load_checkpoint(*, checkpoint_id: str = "latest") -> dict:
     """加载指定（或最新）上下文检查点的完整无损交接内容。"""
     cdir = _checkpoint_dir()
-    rows = [r for r in _load_index(cdir) if Path(r.get("path", "")).is_file()]
+    rows = _available(cdir)
     if not rows:
         raise FileNotFoundError("尚无已保存的上下文检查点。请先在旧对话输入 /compact 或点「压缩上下文」。")
 

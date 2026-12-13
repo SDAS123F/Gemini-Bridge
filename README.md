@@ -71,10 +71,18 @@ node extension/build.mjs --target=chromium
 .\scripts\windows\一键安装（首次运行）.bat
 ```
 
-安装完成后：
-1. 在 Chrome (`chrome://extensions`) 或 Edge (`edge://extensions`) 开启「开发者模式」，点「加载已解压的扩展程序」选择 `%LOCALAPPDATA%\GeminiBridge\extension-chromium`，将 32 位扩展 ID 贴回安装窗口完成绑定；
-2. 双击桌面生成的 **`启动 Gemini Bridge.bat`**，把自动复制的 `https://.../mcp` 地址填入 [Gemini Connectors](https://gemini.google.com/apps)（`+ Custom`）完成一次配对；
+安装时回车默认装至 `%LOCALAPPDATA%\GeminiBridge`，或输入自定义目录如 `D:\GeminiBridge`。请选择空目录或原安装目录，盘符根会自动追加 `GeminiBridge`。切换目录不会迁移旧数据，请重新加载扩展并绑定 ID，重开浏览器和终端。安装器使用 `--no-cache-dir` 关闭 pip 缓存。
+1. 在 Chrome (`chrome://extensions`) 或 Edge (`edge://extensions`) 开启「开发者模式」，点「加载已解压的扩展程序」选择 `<安装目录>\extension-chromium`（默认 `%LOCALAPPDATA%\GeminiBridge\extension-chromium`），将 32 位扩展 ID 贴回安装窗口完成绑定；
+2. 双击桌面生成的 **`启动 Gemini Bridge.bat`**（若尚未在 Tailscale 后台开启 Funnel，窗口会直接展示 Tailscale 返回的启用链接，按提示完成授权即可），把自动复制的 `https://.../mcp` 地址填入 [Gemini Connectors](https://gemini.google.com/apps)（`+ Custom`）完成一次配对；
 3. 点桥接栏 **小书本图标（用法小百科）** 即可一键体验全部功能！
+
+> **安装与数据目录结构（全部集中于同一个 `<安装目录>`）：**
+> - `<安装目录>\install\`：独立 Python 虚拟环境与 `gemini-bridge.exe`
+> - `<安装目录>\source\`：插件源码（支持面板「检查更新」一键升级）
+> - `<安装目录>\extension-chromium\`：浏览器扩展加载目录
+> - `<安装目录>\workspace\`：安装器注册的工作区
+> - `<安装目录>\memory\` & `<安装目录>\checkpoints\`：本地记忆库与 `/compact` 检查点
+> - `<安装目录>\control.sqlite3` / `owner.sqlite3` / `preferences.json` / `projects.json`：本机数据库、凭据与配置文件
 
 ---
 

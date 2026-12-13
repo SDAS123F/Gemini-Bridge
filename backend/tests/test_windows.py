@@ -51,6 +51,24 @@ class WindowsPolicies(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "requires Windows")
 class WindowsRuntime(unittest.TestCase):
+    def test_installed_workspace_boundary(self):
+        from gemini_bridge.files import build_path_guard
+        from gemini_bridge.workspace_admin import workspace_root
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp):
+            base = Path(tmp).resolve() / "GeminiBridge"
+            project = base / "workspace"
+            project.mkdir(parents=True)
+            cfg = base / "install/venv/pyvenv.cfg"
+            cfg.parent.mkdir(parents=True)
+            cfg.touch()
+            guard, protected = build_path_guard(None, base)
+            self.assertEqual(workspace_root(str(project), guard, protected), project)
+            self.assertEqual(guard(project / "file"), project / "file")
+            for denied in (base, cfg, base / "workspace-old", base / "control.sqlite3", base.parent):
+                with self.assertRaises(PermissionError):
+                    guard(denied)
+
     def test_frame_through_windows_pipes(self):
         payload = json.dumps({"v": 1, "op": "unknown"}).encode().ljust(266)
         with tempfile.TemporaryDirectory() as state:

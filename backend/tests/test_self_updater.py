@@ -22,6 +22,15 @@ class SelfUpdaterTests(unittest.TestCase):
         self.assertEqual(self_updater.compare_plus_versions("0.1.6-rc1", "0.1.6"), -1)
         self.assertEqual(self_updater.compare_plus_versions("v0.1.6-plus.1", "0.1.6-plus.1"), 0)
 
+    def test_mixed_version_and_bad_cache(self):
+        self.assertLess(self_updater.compare_plus_versions("1-plus.2", "1-plus.beta"), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for data in ("[", "[]", '{"checkedAt":"bad"}'):
+                (directory / "update-cache.json").write_text(data, encoding="utf8")
+                result = self_updater.check_plus_update(directory, fetcher=lambda: {"tag_name": "v1.2.3"})
+                self.assertEqual(result["latestVersion"], "1.2.3")
+
     def test_check_update_rejects_upstream_and_uses_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)

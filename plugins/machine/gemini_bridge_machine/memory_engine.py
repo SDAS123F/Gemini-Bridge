@@ -8,7 +8,6 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import closing
 from pathlib import Path
 
 VALID_KINDS = ("pin", "asset", "pitfall", "fact")
@@ -21,6 +20,9 @@ _DB_LOCK = threading.Lock()
 
 def _memory_dir() -> Path:
     custom = os.environ.get("GEMINI_BRIDGE_MEMORY_DIR", "").strip()
+    state = os.environ.get("GEMINI_BRIDGE_STATE_DIR")
+    if not custom and state:
+        custom = str(Path(state) / "memory")
     base = Path(os.path.expanduser(custom)) if custom else (Path.home() / ".gemini" / "bridge_memory")
     base.mkdir(parents=True, exist_ok=True)
     return base
@@ -187,12 +189,10 @@ def save_memory(
     now = time.time()
     target_id = (memory_id or "").strip()
 
-    with _DB_LOCK, closing(_connect()[0]) as _:
-        pass  # 释放探测连接；下面统一复用同一连接保证原子性
-
     with _DB_LOCK:
         conn, fts_ok = _connect()
         try:
+            conn.execute("BEGIN IMMEDIATE")
             existing = None
             if target_id:
                 existing = conn.execute("SELECT * FROM memories WHERE id=?", (target_id,)).fetchone()
@@ -205,7 +205,9 @@ def save_memory(
                     (norm_proj, clean_kind, clean_title),
                 ).fetchone()
 
-            mem_id = existing["id"] if existing else f"MEM-{time.strftime('%m%d', time.localtime(now))}-{uuid.uuid4().hex[:4].upper()}"
+            mem_id = existing["id"] if existing else f"MEM-{time.strftime('%m%d', time.localtime(now))}-{uuid.uuid4().hex[:12].upper()}"
+            while not existing and conn.execute("SELECT 1 FROM memories WHERE id=?", (mem_id,)).fetchone():
+                mem_id = f"MEM-{time.strftime('%m%d', time.localtime(now))}-{uuid.uuid4().hex[:12].upper()}"
             created_at = float(existing["created_at"]) if existing else now
             importance = DEFAULT_IMPORTANCE[clean_kind]
 
@@ -256,8 +258,10 @@ def save_memory(
 
 
 def _scope_matches(row_proj: str, norm_scope: str) -> bool:
-    if not norm_scope or norm_scope == "global":
+    if not norm_scope:
         return True
+    if norm_scope == "global":
+        return row_proj == "global"
     if row_proj == "global" or row_proj == norm_scope:
         return True
     sep = "\\" if os.name == "nt" else "/"
@@ -311,8 +315,8 @@ def recall_memories(
             conn.close()
 
     keywords = [t.casefold() for t in re.split(r"[\s,，。、;；]+", clean_query) if t.strip()]
-    pinned_items: list[tuple[float, dict]] = []
-    matched_items: list[tuple[float, dict]] = []
+    pinned_items: list[tuple[float, sqlite3.Row]] = []
+    matched_items: list[tuple[float, sqlite3.Row]] = []
 
     for r in all_rows:
         r_proj = r["project"]
@@ -330,20 +334,20 @@ def recall_memories(
 
         if is_pin_priority and (not norm_scope or r_proj != "global" or like_hits > 0 or fts_hit > 0 or not clean_query):
             score = 1000.0 + scope_bonus + float(r["importance"]) * 5 + like_hits * 10 + fts_hit
-            pinned_items.append((score, _format_row(r, check_refs=True)))
+            pinned_items.append((score, r))
             continue
 
         if clean_query:
             if like_hits == 0 and fts_hit <= 0:
                 continue
             score = scope_bonus + like_hits * 15.0 + fts_hit * 4.0 + float(r["importance"])
-            matched_items.append((score, _format_row(r, check_refs=True)))
+            matched_items.append((score, r))
         else:
             score = scope_bonus + float(r["importance"]) * 3.0
-            matched_items.append((score, _format_row(r, check_refs=True)))
+            matched_items.append((score, r))
 
-    pinned_items.sort(key=lambda x: (-x[0], x[1]["updated_at"]))
-    matched_items.sort(key=lambda x: (-x[0], x[1]["updated_at"]))
+    pinned_items.sort(key=lambda x: (-x[0], -x[1]["updated_at"]))
+    matched_items.sort(key=lambda x: (-x[0], -x[1]["updated_at"]))
 
     chosen: list[dict] = []
     seen_ids: set[str] = set()
@@ -355,7 +359,7 @@ def recall_memories(
         if chosen and (len(chosen) >= max_items or used_chars + cost > MAX_RECALL_TOTAL_CHARS):
             break
         seen_ids.add(item["id"])
-        chosen.append(item)
+        chosen.append(_format_row(item))
         used_chars += cost
 
     image_refs_found = []

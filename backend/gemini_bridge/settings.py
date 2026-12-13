@@ -110,7 +110,9 @@ def validate_origin(value, port):
     origin = value.rstrip("/") if value else f"http://127.0.0.1:{port}"
     url = urlsplit(origin)
     if (url.scheme != "https" and origin != f"http://127.0.0.1:{port}") or (
-        not url.hostname or url.path or url.query or url.fragment or url.username or url.password
+        not url.hostname or url.path or url.query or url.fragment or url.username is not None
+        or url.port == 0 or url.netloc.endswith(":") or "\\" in origin or "?" in origin or "#" in origin
+        or any(c.isspace() or ord(c) < 32 for c in origin)
     ):
         raise ValueError("Use an HTTPS origin without an additional path, or the local loopback URL.")
     return origin

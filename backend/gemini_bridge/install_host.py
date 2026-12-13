@@ -74,6 +74,8 @@ def install_windows(directory, chrome_ids):
     launcher.write_bytes((
         "@echo off\r\n@chcp 65001 >nul\r\nsetlocal DisableDelayedExpansion\r\n"
         'set "GEMINI_BRIDGE_STATE_DIR=%~dp0."\r\n'
+        'set "GEMINI_BRIDGE_MEMORY_DIR=%~dp0memory"\r\n'
+        'set "GEMINI_BRIDGE_CHECKPOINT_DIR=%~dp0checkpoints"\r\n'
         f'"{python}" -I -m gemini_bridge.native_host\r\n'
     ).encode("utf-8"))
     common = dict(name=HOST, description="Gemini Bridge local approvals", type="stdio", path=str(launcher))

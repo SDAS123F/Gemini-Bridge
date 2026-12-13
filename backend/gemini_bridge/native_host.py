@@ -24,8 +24,13 @@ MAX_REPLY = 1024 * 1024 - 1
 
 
 def health(directory):
-    runtime = read_json(directory / "runtime.json", {})
-    if not runtime:
+    try:
+        runtime = read_json(directory / "runtime.json", {})
+    except (ValueError, RecursionError):
+        return None, {}
+    if (not isinstance(runtime, dict) or type(runtime.get("port")) is not int
+            or not 1 <= runtime["port"] <= 65535 or not isinstance(runtime.get("origin"), str)
+            or not isinstance(runtime.get("nonce"), str) or not runtime["nonce"]):
         return None, {}
     connection = http.client.HTTPConnection("127.0.0.1", runtime["port"], timeout=1.25)
     try:
@@ -36,7 +41,7 @@ def health(directory):
             and reply.getheader("X-Gemini-Bridge-Catalog") == runtime["origin"]):
             return runtime["origin"], {"port": runtime["port"], "version": __version__,
                                        "origin": runtime["origin"]}
-    except (OSError, http.client.HTTPException):
+    except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
         connection.close()

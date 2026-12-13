@@ -1,6 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string[]]$ChromeId = @(), [switch]$Web, [switch]$Desktop, [switch]$Shortcut, [string]$PythonExe = '')
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$env:PYTHONIOENCODING = 'utf-8'
 function Run([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE" }
@@ -23,7 +25,9 @@ function Select-PythonCommand([string]$Preferred) {
     return @{ Exe = 'python'; Args = @() }
 }
 $repo = Split-Path $PSScriptRoot
-$install = if ($env:GEMINI_BRIDGE_INSTALL_DIR) { $env:GEMINI_BRIDGE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'GeminiBridge\install' }
+$install = if ($env:GEMINI_BRIDGE_INSTALL_DIR) { $env:GEMINI_BRIDGE_INSTALL_DIR } elseif ($env:GEMINI_BRIDGE_STATE_DIR) {
+    Join-Path $env:GEMINI_BRIDGE_STATE_DIR 'install'
+} else { Join-Path $env:LOCALAPPDATA 'GeminiBridge\install' }
 $venv = Join-Path $install 'venv'
 $bin = Join-Path $venv 'Scripts'
 $python = Join-Path $bin 'python.exe'
@@ -34,7 +38,7 @@ if (!(Test-Path $python)) {
 $backendSpec = if ($Desktop) { (Join-Path $repo 'backend') + '[desktop]' } else { Join-Path $repo 'backend' }
 $packages = @($backendSpec)
 if ($Web) { $packages += Join-Path $repo 'plugins\web' }
-Run $python (@('-m','pip','install') + $packages)
+Run $python (@('-m','pip','install','--no-cache-dir') + $packages)
 if ($Desktop) {
     # 将独立桌面伴侣所需的只读前端静态资源与内置 Skill 同步进安装后的包目录
     $pkgRoot = (& $python -c "import gemini_bridge, pathlib; print(pathlib.Path(gemini_bridge.__file__).parent)").Trim()
