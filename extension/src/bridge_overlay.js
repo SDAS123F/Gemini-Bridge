@@ -6068,83 +6068,88 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let wikiCategory = "all";
   const WIKI_CATEGORIES = [
     { id: "all", label: "全部" },
-    { id: "magic", label: "效率神技" },
-    { id: "code", label: "极速编程" },
-    { id: "ai", label: "Codex & 技能" },
-    { id: "machine", label: "全机探索" },
-    { id: "tips", label: "续航贴士" },
+    { id: "docs", label: "文档与文件" },
+    { id: "code", label: "代码与前端" },
+    { id: "memory", label: "记忆与续接" },
+    { id: "settings", label: "面板与设置" },
   ];
   const WIKI_ITEMS = [
     {
-      cat: "magic",
-      title: "📋 剪贴板零粘贴魔法（文本 / 截图通用）",
-      desc: "先 Ctrl+C 或 Win+Shift+S 截完图，不用往聊天框粘，直接处理并把结果写回剪贴板。",
-      prompt: "读一下我剪贴板里的内容（如果是截图就看图），帮我解决并把可直接粘贴的最终结果写回我的剪贴板",
+      cat: "docs",
+      title: "剪贴板读写（文本 / 截图）",
+      desc: "先 Ctrl+C 复制报错或 Win+Shift+S 截屏，直接让 Gemini 读取处理，再把结果写回剪贴板。",
+      prompt: "读一下我剪贴板里的内容（如果是截图就看图），帮我定位问题并把可直接使用的结果写回剪贴板",
     },
     {
-      cat: "magic",
-      title: "📄 直读本地 PDF / Word / Excel / PPT",
-      desc: "免写脚本、免手动上传，直接解析电脑任意位置的办公文档并结合联网润色回传。",
-      prompt: "用 machine_parse_doc 读取桌面上的《文档名.docx》，结合最新资料帮我审校整理，并用 machine_write 把修改版存回桌面",
+      cat: "docs",
+      title: "读取本地 PDF / Word / Excel / PPT",
+      desc: "直接解析电脑任意位置的办公文档，不需要手动上传，整理完可直接写回本地。",
+      prompt: "用 machine_parse_doc 读取桌面上的《文档名.docx》，核对并整理后用 machine_write 把修改版存回桌面",
+    },
+    {
+      cat: "docs",
+      title: "全机看图与离线 OCR",
+      desc: "读取桌面或任意磁盘里的图片，自动压缩体积并附带 Windows 离线 OCR 文本识别。",
+      prompt: "用 machine_read_image 查看【填图片路径】，结合画面和 OCR 帮我排查里面的报错或配置",
+    },
+    {
+      cat: "docs",
+      title: "磁盘空间分析与安全清理",
+      desc: "统计指定磁盘的大目录和大文件；批量删除默认移入回收站，并保护系统目录和凭据目录。",
+      prompt: "用 machine_disk_usage 分析一下 D 盘空间占用，列出前 15 个最大的文件夹和大文件，先给清理建议不要直接删除",
     },
     {
       cat: "code",
-      title: "⚡ 超级流水线：2 步改完项目不撞上限",
-      desc: "machine_inspect 1 步摸清代码 + machine_pipeline 原子批量修改并自动语法检查/打包。",
-      prompt: "先用 machine_inspect 一次性摸清【填项目目录】相关代码，再用 machine_pipeline 原子改完功能并自动语法检查与打包",
+      title: "批量看代码与原子修改",
+      desc: "先用 machine_inspect 一次性摸清项目结构，再用 machine_pipeline 原子改文件并跑语法检查或测试。",
+      prompt: "先用 machine_inspect 查看【填项目目录】的结构和相关代码，再用 machine_pipeline 修改功能并跑一遍检查",
     },
     {
       cat: "code",
-      title: "🌐 前端开发自动打开并全面体检",
-      desc: "自动启动本地 dev server 并用无头 Chrome 跑 web_audit 检查报错、白屏、溢出与裂图。",
-      prompt: "帮我启动当前前端项目并用 web_audit 检查有没有 Console 报错、横向溢出或裂图，发现问题直接修完复验",
+      title: "前端页面自动检查（web_audit）",
+      desc: "复用本机 Chrome / Edge 检查页面白屏、Console 报错、请求失败、横向溢出和裂图。",
+      prompt: "启动当前前端项目并用 web_audit 检查有没有 Console 报错、横向溢出或裂图，有问题修完后复测",
     },
     {
-      cat: "ai",
-      title: "🤖 点名调用本机 Codex CLI（不点名绝不偷跑）",
-      desc: "体验对齐 Antigravity：固定走本机 gpt-6.2-sol，支持长任务自动异步接力与续跑。",
-      prompt: "用 Codex 帮我审查并优化【填项目目录】的核心逻辑（需要改文件就 edit，只检查就 readonly）",
+      cat: "code",
+      title: "加载本机 Skills（SKILL.md）",
+      desc: "读取 ~/.agents/skills 或 ~/.gemini/skills 中的规范文件，按已有工作流执行任务。",
+      prompt: "先用 machine_list_skills 看看我本机有哪些可用技能，再按需要加载对应技能执行任务",
     },
     {
-      cat: "ai",
-      title: "🧩 调用本机 Antigravity Skills（/技能）",
-      desc: "直接复用你电脑里的 /tdd、/frontend-design、/grill 等专业 SKILL.md 规范。",
-      prompt: "先用 machine_list_skills 看看我本机有哪些可用技能，再加载 /frontend-design 按规范帮我优化这个页面",
+      cat: "memory",
+      title: "上下文水位与 /compact 检查点",
+      desc: "底栏按工具实际返回体积估算当前对话占用（按对话隔离，刷新不丢失）。占用偏高时可保存检查点，新开对话后一键续接。",
+      prompt: "请执行 /compact：将当前对话的目标、进展、涉及文件路径和下一步保存为本地检查点",
     },
     {
-      cat: "machine",
-      title: "🧹 C / D 盘空间摸底与安全清理",
-      desc: "先盘点大文件夹与大文件，确认后批量移入回收站或永久清理（硬性保护系统核心目录）。",
-      prompt: "用 machine_disk_usage 分析一下 D 盘空间占用，列出前 15 个最大的文件夹和大文件并给出安全清理建议（先别删）",
+      cat: "memory",
+      title: "存入本地项目记忆库",
+      desc: "把项目约定（pin）、关键文件或参考图路径（asset）和避坑记录（pitfall）存进本地 SQLite 记忆库，跨对话可查。",
+      prompt: "请整理当前项目的核心约定（kind=pin）、关键文件或参考图路径（kind=asset，填入 refs）和避坑记录（kind=pitfall），调用 machine_memory_save 存入本地记忆库",
     },
     {
-      cat: "machine",
-      title: "🖼️ 全机看图 + 自动瘦身与离线 OCR 双保险",
-      desc: "可看桌面、D 盘等未登记目录的任意图片，自动高清压缩防丢图并附带微软离线 OCR 核对。",
-      prompt: "用 machine_read_image 查看【填图片路径】，结合画面和 OCR 帮我排查里面的报错或参数配置",
+      cat: "memory",
+      title: "召回或清理本地记忆",
+      desc: "新开对话或模型忘记旧约定时召回记忆；有过期条目时可用 machine_memory_manage 查看、删除或按项目清理。",
+      prompt: "请调用 machine_memory_recall 检索本项目的置顶约定、参考文件路径和避坑记录；如果有参考图路径请顺手用 machine_read_image 确认",
     },
     {
-      cat: "tips",
-      title: "📦 上下文水位与 /compact 无损换新窗",
-      desc: "右上角水位胶囊过半变黄/红时，点「一键压缩」落盘检查点，开新对话点「新对话续接」满血复活。",
-      prompt: "请执行 /compact：将当前对话的目标、进度、涉及路径与下一步保存为本地无损检查点",
+      cat: "settings",
+      title: "自动续挂 @ 与免会话编号",
+      desc: "权限设置里可开启「已激活会话每轮自动续挂 @」，避免聊久后忘记挂载工具；也可直接开关「免会话编号（关闭 GB-... 凭证）」，重启后自动保留。",
+      prompt: "",
     },
     {
-      cat: "tips",
-      title: "🧠 写入内置记忆库（规则 / 参考图永不失忆）",
-      desc: "把画风比例规范、无损参考图路径、已踩坑点永久存进本地 SQLite 记忆库，网页压缩也不丢失。",
-      prompt: "请提炼当前项目的核心画风/技术铁律（kind=pin）、参考图/关键文件绝对路径（kind=asset，填入 refs）和已避坑点（kind=pitfall），调用 machine_memory_save 永久存入本地记忆库",
+      cat: "settings",
+      title: "提示音、隧道恢复与检查更新",
+      desc: "可开启「需要授权时发出提示音」；电脑休眠导致隧道超时时页内会提示一键刷新；设置底部可点「检查更新」升级增强版。",
+      prompt: "",
     },
     {
-      cat: "tips",
-      title: "🔍 从本地记忆库拉回规范与参考图",
-      desc: "感觉 Gemini 失忆、参考图引用过期或新开对话时，一键召回置顶约束并复看参考图。",
-      prompt: "请调用 machine_memory_recall 检索本项目在本地记忆库中的置顶约束、参考图路径与避坑记录；如有存在的图片路径请顺手用 machine_read_image 查看确认",
-    },
-    {
-      cat: "tips",
-      title: "🛡️ 权限模式与防踩坑建议",
-      desc: "写代码开「完全放开」最爽；大范围删文件切「审批模式」更安心；网页端保持关闭自动跳过确认更稳妥。",
+      cat: "settings",
+      title: "权限模式与配对修复",
+      desc: "日常改代码可用「审批」或「自动放行（完全放开）」，批量删文件建议切回「审批」；网页端保持关闭自动跳过确认更稳妥。首次配对或重绑扩展 ID 时，双击安装目录里的「配对与修复.bat」即可。",
       prompt: "",
     },
   ];
@@ -9057,7 +9062,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           : isContext
             ? "上下文窗口与压缩"
             : isGuide
-              ? "用法小百科"
+              ? "用法说明"
               : "最近记录";
     const drawer = el("section", {
       class: "gb-drawer",
@@ -10080,7 +10085,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             title: "自动挂载连接器并将示例口令填入输入框",
           });
           fillBtn.addEventListener("click", () => {
-            fillComposerWithBridgePrompt(item.prompt, `已填入「${item.title.replace(/^[^\s]+\s*/, "")}」模板，按需改两字回车即可`);
+            fillComposerWithBridgePrompt(item.prompt, `已填入「${item.title}」模板，按需修改后回车即可`);
           });
           headChildren.push(fillBtn);
         }
@@ -10099,7 +10104,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         list,
         el("p", {
           class: "gb-ctx-tip",
-          text: "提示：点任意卡片右上角「一键填入」即可自动挂好连接器并写入输入框；Chat 模式单轮约 10–15 步，长任务可切 Task 模式或直接回「继续」。",
+          text: "提示：点右上角「一键填入」会自动挂载连接器并填进输入框；单轮调用步数有限，长任务中途停下时直接回复「继续」即可。",
         })
       );
       body.append(wrap);
@@ -11329,7 +11334,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         right.append(notesBtn);
       }
 
-      // 用法小百科纯图标入口（紧跟插话图标，克制不占地）
+      // 用法说明图标入口
       if (svcState === "ready" && !needsPair) {
         const guideWikiBtn = el(
           "button",
@@ -11338,8 +11343,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             class: "gb-bar-btn",
             "data-action": "open-guide",
             "data-active": String(state.drawerTab === "guide"),
-            title: "用法小百科与一键快捷口令",
-            "aria-label": "打开用法小百科",
+            title: "用法说明与常用模板",
+            "aria-label": "打开用法说明",
           },
           [svgIcon("book", 13)]
         );
