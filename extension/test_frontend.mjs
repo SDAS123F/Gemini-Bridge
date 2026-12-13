@@ -4506,4 +4506,182 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert)");
+// ============================================================
+// 23. 多窗口同时使用：跨窗口 localStorage 合并同步、对话页激活即落盘、切回第二窗口自动续挂 @
+// ============================================================
+{
+  const savedDoc23 = globalThis.document;
+  const savedLoc23 = globalThis.location;
+  const origWin23 = globalThis.window;
+  const origLocStorage23 = globalThis.localStorage;
+  const origSessStorage23 = globalThis.sessionStorage;
+  const origNav23 = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  const sharedStore23 = new Map();
+  const makeStorage23 = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+  globalThis.localStorage = makeStorage23(sharedStore23);
+  globalThis.sessionStorage = makeStorage23(new Map());
+
+  const scene23 = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "");
+  const doc23 = scene23.doc;
+  const editor23 = scene23.editor;
+  const pill23 = scene23.pill;
+
+  const addTurn23 = (tag, txt) => {
+    const node = new MockElement(tag);
+    node.textContent = txt;
+    doc23.body.children[0].append(node);
+    return node;
+  };
+  addTurn23("user-query", "第一轮测试任务");
+  addTurn23("model-response", "已完成第一轮。");
+
+  const winListeners23 = new Map();
+  globalThis.document = doc23;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/win2-chat" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener(type, fn) {
+      if (!winListeners23.has(type)) winListeners23.set(type, new Set());
+      winListeners23.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners23.get(type)?.delete(fn);
+    },
+  };
+
+  let ov23 = null;
+  try {
+    ov23 = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        browserKind: "chromium",
+        defaultConnectorName: "Gemini Bridge",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.1.6", port: 47645 },
+          enforcement: "active",
+          capabilities: { command: true, workspaceAdd: true },
+          connections: [{ id: "conn_1", label: "Gemini Web" }],
+          projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+          plugins: [],
+          policies: [{ projectId: "demo", connectionId: "conn_1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+          pendingCount: 0,
+          activeCalls: [],
+          lastToolCall: null,
+          ownerNotes: [],
+        }),
+        listApprovals: async () => ({ items: [] }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+      },
+      theme: "light",
+      shadowMode: "open",
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 23A. 窗口 1 先写入了自己的激活路径 -> 窗口 2 在具体对话页点「激活」并发出消息（即使发送事件被编辑器拦截），仍能自动落盘并与窗口 1 合并，互不覆盖
+    globalThis.localStorage.setItem("gemini_bridge_activated_paths_v1", JSON.stringify(["/app/win1-chat"]));
+    const actRes23 = await ov23.activateConnector();
+    assert.equal(actRes23.status, "activated", "窗口 2 对话页激活应成功");
+    // 模拟发送时 keydown/click 被编辑器拦截，但输入框被清空且新用户消息已上屏
+    editor23.value = "";
+    addTurn23("user-query", "第二轮问题（发送键被拦截兜底）");
+    addTurn23("model-response", "已完成第二轮。");
+    await ov23.refresh(false);
+    const savedPaths23 = JSON.parse(globalThis.localStorage.getItem("gemini_bridge_activated_paths_v1") || "[]");
+    assert.ok(savedPaths23.includes("/app/win1-chat"), "窗口 2 激活后绝不能覆盖抹掉窗口 1 的激活路径");
+    assert.ok(savedPaths23.includes("/app/win2-chat"), "窗口 2 发出消息上屏后应自动补录当前路径，不因发送事件被拦而失忆");
+
+    // 23B. 点击输入胶囊外侧空白区域（pillEl 而非内层 editor）也能触发下一轮自动续挂 @
+    editor23.value = "";
+    const pickedBeforePillClick = scene23.picked.length;
+    for (const fn of [...(doc23._listeners.get("click") ?? [])]) {
+      fn({ target: pill23, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(scene23.picked.length, pickedBeforePillClick + 1, "点击输入胶囊空白区应自动续挂 @");
+
+    // 23C. 模拟 Alt+Tab / 点击窗口标题栏切回第二窗口：userActivation.isActive=false，且焦点原本就在 editor
+    editor23.value = "";
+    addTurn23("user-query", "第三轮问题");
+    addTurn23("model-response", "已完成第三轮。");
+    doc23.activeElement = editor23;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userActivation: { isActive: false } },
+    });
+    await new Promise((r) => setTimeout(r, 420));
+    const pickedBeforeWinFocus = scene23.picked.length;
+    // 伪造的 window focus 绝不触发
+    for (const fn of [...(winListeners23.get("focus") ?? [])]) {
+      fn({ isTrusted: false });
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(scene23.picked.length, pickedBeforeWinFocus, "伪造 window focus 绝不能触发自动续挂");
+
+    // 真实切回窗口（isTrusted: true）触发自动续挂
+    for (const fn of [...(winListeners23.get("focus") ?? [])]) {
+      fn({ isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(scene23.picked.length, pickedBeforeWinFocus + 1, "切回第二窗口恢复输入框焦点时应自动续挂 @");
+
+    // 23D. 另一窗口写入取消激活并触发 storage 事件 -> 当前窗口实时同步状态
+    globalThis.localStorage.setItem("gemini_bridge_deactivated_paths_v1", JSON.stringify(["/app/win2-chat"]));
+    globalThis.localStorage.setItem("gemini_bridge_activated_paths_v1", JSON.stringify(["/app/win1-chat"]));
+    editor23.value = "";
+    for (const fn of [...(winListeners23.get("storage") ?? [])]) {
+      fn({ key: "gemini_bridge_deactivated_paths_v1" });
+    }
+    const bottomShadow23 = doc23.querySelector('[data-gemini-bridge-host="bottom"]')?. _shadow;
+    const actBtn23 = bottomShadow23?.querySelector('[data-action="activate-connector"]');
+    assert.equal(actBtn23?.getAttribute("data-activated"), "false", "storage 事件应实时同步其他窗口的取消激活状态");
+
+    // 23E. 侧边栏切到另一个已激活对话（/app/win1-chat）后立刻点击空输入框：
+    // 此时 routeWatchTimer 尚未刷新 lastPathname 且历史 user-query 还在异步加载（0 条）-> 仍应自动续挂 @
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userActivation: { isActive: true } },
+    });
+    for (const oldNode of [...doc23.querySelectorAll("user-query, model-response")]) {
+      oldNode.remove();
+    }
+    globalThis.location.pathname = "/app/win1-chat";
+    editor23.value = "";
+    const pickedBeforeSidebarSwitch = scene23.picked.length;
+    for (const fn of [...(doc23._listeners.get("click") ?? [])]) {
+      fn({ target: editor23, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(scene23.picked.length, pickedBeforeSidebarSwitch + 1, "侧边栏刚切入已激活对话且历史 DOM 未加载完时点击空框也应自动续挂 @");
+
+    // 23F. 某对话因建会话时抢切走未写入 activatedChatPaths，但历史消息里带有 @Gemini Bridge -> 切入后自动补录持久化
+    globalThis.location.pathname = "/app/win3-recovered";
+    editor23.value = "";
+    addTurn23("user-query", "Gemini Bridge 帮我看一下日志");
+    await ov23.refresh(false);
+    const recoveredPaths23 = JSON.parse(globalThis.localStorage.getItem("gemini_bridge_activated_paths_v1") || "[]");
+    assert.ok(recoveredPaths23.includes("/app/win3-recovered"), "历史消息已带连接器时应自动补录至 activatedChatPaths");
+
+    ov23.destroy();
+    assert.equal(winListeners23.get("focus")?.size ?? 0, 0, "销毁时应清理 window focus 监听");
+    assert.equal(winListeners23.get("storage")?.size ?? 0, 0, "销毁时应清理 window storage 监听");
+  } finally {
+    ov23?.destroy?.();
+    if (origNav23) Object.defineProperty(globalThis, "navigator", origNav23);
+    else delete globalThis.navigator;
+    globalThis.localStorage = origLocStorage23;
+    globalThis.sessionStorage = origSessStorage23;
+    globalThis.window = origWin23;
+    globalThis.document = savedDoc23;
+    globalThis.location = savedLoc23;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync)");
