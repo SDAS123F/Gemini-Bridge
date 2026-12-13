@@ -563,6 +563,8 @@ function makeDoc(...cards) {
   const cr = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.chromium.json"), "utf8"));
   assert.ok(ff.permissions.includes("storage"), "Firefox manifest 应包含 storage 权限");
   assert.ok(cr.permissions.includes("storage"), "Chromium manifest 应包含 storage 权限");
+  assert.ok(ff.permissions.includes("notifications"), "Firefox manifest 应包含 notifications 权限");
+  assert.ok(cr.permissions.includes("notifications"), "Chromium manifest 应包含 notifications 权限");
 }
 
 // ---------- 测试 4：页内控制台实跑（activeCalls -> lastToolCall 光晕状态机 + 抽屉暂停 + 自定义例外） ----------
@@ -4244,4 +4246,161 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle)");
+// ============================================================
+// 22. 可开关授权提醒小弹窗（桌面通知 + 页内右上角悬浮小弹窗）
+// ============================================================
+{
+  const savedDoc22 = globalThis.document;
+  const savedLoc22 = globalThis.location;
+  const origWin22 = globalThis.window;
+  const origLocStorage22 = globalThis.localStorage;
+  const origSessStorage22 = globalThis.sessionStorage;
+
+  const storeMap22 = new Map();
+  const makeStorage22 = () => ({
+    getItem: (k) => (storeMap22.has(k) ? storeMap22.get(k) : null),
+    setItem: (k, v) => storeMap22.set(k, String(v)),
+    removeItem: (k) => storeMap22.delete(k),
+  });
+  const composer22 = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+  composer22._rect = { left: 320, top: 760, width: 720, height: 64, right: 1040, bottom: 824 };
+  const doc22 = makeDoc(composer22);
+  let savedPopupPref = true;
+  let mockApprovals22 = [];
+  const sentNotifications = [];
+  let clearCalls = 0;
+
+  let ov22 = null;
+  try {
+    globalThis.localStorage = makeStorage22();
+    globalThis.sessionStorage = makeStorage22();
+    globalThis.document = doc22;
+    globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/popup_test_chat", href: "https://gemini.google.com/app/popup_test_chat" };
+    globalThis.window = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      location: globalThis.location,
+      focus() {},
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    ov22 = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        browserKind: "chromium",
+        defaultConnectorName: "Gemini Bridge",
+        getApprovalSound: async () => false,
+        setApprovalSound: async () => {},
+        getApprovalPopup: async () => savedPopupPref,
+        setApprovalPopup: async (v) => {
+          savedPopupPref = Boolean(v);
+        },
+        notifyApproval: async (payload) => {
+          sentNotifications.push(payload);
+          return { shown: true, id: `gb-approval:${sentNotifications.length}` };
+        },
+        clearApprovalNotifications: async () => {
+          clearCalls += 1;
+          return { cleared: 1 };
+        },
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.1.6", port: 47645 },
+          enforcement: "active",
+          capabilities: { command: true },
+          connections: [{ id: "conn_1", label: "Gemini Web" }],
+          projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+          plugins: [],
+          policies: [{
+            projectId: "demo",
+            connectionId: "conn_1",
+            revision: 1,
+            policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+          }],
+          pendingCount: mockApprovals22.filter((a) => a.status === "pending").length,
+          activeCalls: [],
+          lastToolCall: null,
+          ownerNotes: [],
+        }),
+        listApprovals: async () => ({ items: mockApprovals22 }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+      },
+      theme: "light",
+      shadowMode: "open",
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sentNotifications.length, 0, "初始无待审批任务不应弹出提醒");
+    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null);
+
+    // 22A. 新到达待审批任务 -> 同时触发桌面通知与页内右上角小弹窗
+    mockApprovals22 = [
+      {
+        id: "app_popup_1",
+        projectId: "demo",
+        action: "machine_write",
+        status: "pending",
+        summary: "写入配置文件",
+        targets: ["D:\\demo\\cfg.json"],
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ];
+    await ov22.refresh(false);
+    assert.equal(sentNotifications.length, 1, "新审批卡应触发系统通知");
+    assert.equal(sentNotifications[0].silent, true, "提示音关闭时通知应为静音");
+    assert.ok(doc22.body.querySelector('[data-gb-approval-popup="1"]'), "新审批卡应弹出页内小弹窗");
+
+    // 22B. 审批清空后 -> 自动收起页内弹窗并清理系统通知
+    mockApprovals22 = [];
+    await ov22.refresh(false);
+    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "无待审批后应自动收起页内小弹窗");
+    assert.ok(clearCalls >= 1, "无待审批后应调用 clearApprovalNotifications");
+
+    // 22C. 设置面板包含开关与测试按钮，关闭后不再弹出任何审批提醒
+    ov22.openDrawer("settings");
+    await new Promise((r) => setTimeout(r, 20));
+    const topShadow22 = doc22.querySelector('[data-gemini-bridge-host="top"]')?. _shadow;
+    const popupToggle = topShadow22?.querySelector('[data-action="toggle-approval-popup"]');
+    const popupTestBtn = topShadow22?.querySelector('[data-action="test-approval-popup"]');
+    assert.ok(popupToggle, "设置抽屉应渲染授权弹出提醒开关");
+    assert.ok(popupTestBtn, "设置抽屉应渲染弹窗测试按钮");
+    assert.equal(popupToggle.getAttribute("aria-checked"), "true", "弹出提醒默认应开启");
+
+    popupTestBtn.click();
+    assert.equal(sentNotifications.length, 2, "点击测试按钮应立即触发测试弹窗");
+    assert.ok(doc22.body.querySelector('[data-gb-approval-popup="1"]'), "点击测试按钮应显示页内测试小弹窗");
+
+    popupToggle.click();
+    assert.equal(savedPopupPref, false, "关闭弹出提醒应持久化为 false");
+    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "关闭开关应立即收起已有弹窗");
+
+    await new Promise((r) => setTimeout(r, 1250));
+    mockApprovals22 = [
+      {
+        id: "app_popup_2",
+        projectId: "demo",
+        action: "machine_delete",
+        status: "pending",
+        summary: "删除缓存",
+        targets: ["D:\\demo\\cache"],
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ];
+    await ov22.refresh(false);
+    assert.equal(sentNotifications.length, 2, "关闭弹出提醒后新审批卡不应再触发系统通知");
+    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "关闭弹出提醒后不应显示页内小弹窗");
+
+    ov22.destroy();
+  } finally {
+    ov22?.destroy?.();
+    globalThis.localStorage = origLocStorage22;
+    globalThis.sessionStorage = origSessStorage22;
+    globalThis.window = origWin22;
+    globalThis.document = savedDoc22;
+    globalThis.location = savedLoc22;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert)");

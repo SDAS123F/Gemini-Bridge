@@ -44,6 +44,7 @@
   const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
   const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
+  const APPROVAL_POPUP_KEY = "gemini_bridge_approval_popup_v1";
 
   function storageGetRaw(key, fallback) {
     const area = ext?.storage?.local;
@@ -191,6 +192,12 @@
     getApprovalSound: () => storageGetRaw(APPROVAL_SOUND_KEY, true).then((v) => v !== false),
     setApprovalSound: (value) => storageSetRaw(APPROVAL_SOUND_KEY, Boolean(value)),
     onApprovalSoundChange: (listener) => storageOnChangeRaw(APPROVAL_SOUND_KEY, (v) => listener(v !== false)),
+    getApprovalPopup: () => storageGetRaw(APPROVAL_POPUP_KEY, true).then((v) => v !== false),
+    setApprovalPopup: (value) => storageSetRaw(APPROVAL_POPUP_KEY, Boolean(value)),
+    onApprovalPopupChange: (listener) => storageOnChangeRaw(APPROVAL_POPUP_KEY, (v) => listener(v !== false)),
+    notifyApproval: (payload = {}) => sendOp("notify.approval", payload).catch(() => ({ shown: false })),
+    clearApprovalNotifications: (id = "") =>
+      sendOp("notify.clear", id ? { id } : {}).catch(() => ({ cleared: 0 })),
   };
 
   try {

@@ -155,6 +155,11 @@ const ICON_PATHS = {
     ["path", { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }],
     ["path", { d: "M13.73 21a2 2 0 0 1-3.46 0" }],
   ],
+  popup: [
+    ["rect", { x: "3", y: "4", width: "18", height: "14", rx: "2.5" }],
+    ["path", { d: "M3 9h18" }],
+    ["path", { d: "M8 14h5" }],
+  ],
 };
 
 function svgIcon(name, size = 14, extraClass = "") {
@@ -5356,6 +5361,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     skipWebConsent: false,
     // 需要授权时（本机审批卡 / 网页端确认卡）发出提示音
     approvalSound: true,
+    // 需要授权时弹出提醒（桌面右下角系统通知 + 页面右上角悬浮小弹窗）
+    approvalPopup: true,
     // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
     autoRemention: true,
     autoRementionTurnKey: null,
@@ -5431,9 +5438,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
+  const APPROVAL_POPUP_KEY = "gemini_bridge_approval_popup_v1";
   const SOUND_STAMP_KEY = "gemini_bridge_sound_stamp_v1";
+  const POPUP_STAMP_KEY = "gemini_bridge_popup_stamp_v1";
   let approvalAudioCtx = null;
   let lastSoundPlayedAt = 0;
+  let lastPopupShownAt = 0;
+  let approvalPopupEl = null;
+  let approvalPopupTimer = null;
+  let approvalPopupActiveReal = false;
   let approvalsAlertSeeded = false;
   let webConsentAlertSeeded = false;
   const seenAlertApprovalIds = new Set();
@@ -5467,6 +5480,34 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     });
   }
 
+  let unsubApprovalPopupStorage = null;
+  if (typeof transport.getApprovalPopup === "function") {
+    Promise.resolve(transport.getApprovalPopup())
+      .then((enabled) => {
+        if (destroyed) return;
+        const nextVal = enabled !== false;
+        if (nextVal !== state.approvalPopup) {
+          state.approvalPopup = nextVal;
+          renderTop();
+        }
+      })
+      .catch(() => {});
+  } else {
+    try {
+      state.approvalPopup = globalThis.localStorage?.getItem(APPROVAL_POPUP_KEY) !== "0";
+    } catch {}
+  }
+  if (typeof transport.onApprovalPopupChange === "function") {
+    unsubApprovalPopupStorage = transport.onApprovalPopupChange((nextVal) => {
+      if (destroyed) return;
+      const enabled = nextVal !== false;
+      if (enabled === state.approvalPopup) return;
+      state.approvalPopup = enabled;
+      if (!enabled) dismissApprovalPopup(true);
+      renderTop();
+    });
+  }
+
   function setApprovalSound(enabled) {
     state.approvalSound = Boolean(enabled);
     if (typeof transport.setApprovalSound === "function") {
@@ -5475,6 +5516,142 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       try {
         globalThis.localStorage?.setItem(APPROVAL_SOUND_KEY, state.approvalSound ? "1" : "0");
       } catch {}
+    }
+  }
+
+  function setApprovalPopup(enabled) {
+    state.approvalPopup = Boolean(enabled);
+    if (!state.approvalPopup) dismissApprovalPopup(true);
+    if (typeof transport.setApprovalPopup === "function") {
+      Promise.resolve(transport.setApprovalPopup(state.approvalPopup)).catch(() => {});
+    } else {
+      try {
+        globalThis.localStorage?.setItem(APPROVAL_POPUP_KEY, state.approvalPopup ? "1" : "0");
+      } catch {}
+    }
+  }
+
+  function dismissApprovalPopup(clearSystem = false) {
+    clearTimeout(approvalPopupTimer);
+    approvalPopupTimer = null;
+    approvalPopupEl?.remove?.();
+    approvalPopupEl = null;
+    if (clearSystem) {
+      approvalPopupActiveReal = false;
+      if (typeof transport.clearApprovalNotifications === "function") {
+        Promise.resolve(transport.clearApprovalNotifications()).catch(() => {});
+      }
+    }
+  }
+
+  function focusPendingApprovalFromPopup() {
+    state.cardMinimized = false;
+    state.webCardMinimized = false;
+    state.drawerTab = null;
+    dismissApprovalPopup(false);
+    renderAll();
+    try {
+      window.focus?.();
+      const target = cachedFound?.pill || findComposerPill(document)?.pill || topHost;
+      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    } catch {}
+  }
+
+  function renderInPageApprovalPopup({ title, detail, level = "normal" }) {
+    if (destroyed || !document.body) return false;
+    dismissApprovalPopup(false);
+    const popup = el("div", {
+      class: "gb-approval-popup",
+      role: "alert",
+      "data-gb-approval-popup": "1",
+      "data-level": level === "high" ? "high" : "normal",
+      "data-theme": state.theme === "dark" ? "dark" : "light",
+    });
+    const dot = el("span", { class: "gb-approval-popup-dot", "aria-hidden": "true" });
+    const textWrap = el("div", { class: "gb-approval-popup-body" }, [
+      el("div", { class: "gb-approval-popup-title", text: title || "Gemini Bridge 等待授权" }),
+      el("div", { class: "gb-approval-popup-desc", text: detail || "有待确认的操作，请查看并决定是否放行。" }),
+    ]);
+    const goBtn = el("button", {
+      type: "button",
+      class: "gb-approval-popup-go",
+      "data-action": "focus-approval-popup",
+      text: "去查看",
+    });
+    goBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      focusPendingApprovalFromPopup();
+    });
+    const closeBtn = el("button", {
+      type: "button",
+      class: "gb-approval-popup-close",
+      "data-action": "close-approval-popup",
+      "aria-label": "关闭提醒",
+      text: "×",
+    });
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      dismissApprovalPopup(false);
+    });
+    popup.append(dot, textWrap, el("div", { class: "gb-approval-popup-acts" }, [goBtn, closeBtn]));
+    document.body.append(popup);
+    approvalPopupEl = popup;
+    approvalPopupTimer = setTimeout(() => {
+      if (approvalPopupEl === popup) dismissApprovalPopup(false);
+    }, 10000);
+    return true;
+  }
+
+  function showApprovalPopup(options = {}) {
+    const force = Boolean(options?.force);
+    if (!force && !state.approvalPopup) return false;
+    const now = Date.now();
+    if (!force && now - lastPopupShownAt < 1200) return false;
+    const dedupKey = typeof options?.dedupKey === "string" ? options.dedupKey : "";
+    if (!force && dedupKey) {
+      try {
+        const stamp = JSON.parse(globalThis.localStorage?.getItem(POPUP_STAMP_KEY) || "null");
+        if (stamp?.key === dedupKey && now >= stamp.at && now - stamp.at < 15000) return false;
+      } catch {}
+    }
+    const level = options?.level === "high" ? "high" : "normal";
+    const title = String(
+      options?.title || (level === "high" ? "高危操作等待授权" : "Gemini Bridge 等待授权")
+    ).trim();
+    const detail = String(
+      options?.detail || "有待确认的权限请求，点击即可回到当前对话处理。"
+    ).trim();
+    lastPopupShownAt = now;
+    if (!force) {
+      approvalPopupActiveReal = true;
+      if (dedupKey) {
+        try {
+          globalThis.localStorage?.setItem(POPUP_STAMP_KEY, JSON.stringify({ key: dedupKey, at: now }));
+        } catch {}
+      }
+    }
+    if (typeof transport.notifyApproval === "function") {
+      Promise.resolve(
+        transport.notifyApproval({
+          title,
+          message: detail,
+          dedupKey,
+          level,
+          silent: !state.approvalSound,
+          force,
+        })
+      ).catch(() => {});
+    }
+    if (!document.hidden || force) {
+      renderInPageApprovalPopup({ title, detail, level });
+    }
+    return true;
+  }
+
+  function clearApprovalPopupIfIdle() {
+    if (!approvalPopupActiveReal) return;
+    if (activeApprovals().length === 0 && state.detectedConsentCards.length === 0) {
+      dismissApprovalPopup(true);
     }
   }
 
@@ -5524,13 +5701,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const notes =
           level === "high"
             ? [
-                { freq: 698.46, offset: 0, dur: 0.14, gain: 0.15, type: "triangle" },
-                { freq: 880.0, offset: 0.11, dur: 0.14, gain: 0.15, type: "triangle" },
-                { freq: 1046.5, offset: 0.22, dur: 0.24, gain: 0.16, type: "sine" },
+                { freq: 698.46, offset: 0, dur: 0.17, gain: 0.36, type: "triangle" },
+                { freq: 880.0, offset: 0.13, dur: 0.17, gain: 0.38, type: "triangle" },
+                { freq: 1046.5, offset: 0.26, dur: 0.32, gain: 0.4, type: "sine" },
               ]
             : [
-                { freq: 659.25, offset: 0, dur: 0.15, gain: 0.14, type: "sine" },
-                { freq: 880.0, offset: 0.12, dur: 0.26, gain: 0.15, type: "sine" },
+                { freq: 659.25, offset: 0, dur: 0.18, gain: 0.34, type: "triangle" },
+                { freq: 880.0, offset: 0.14, dur: 0.34, gain: 0.38, type: "sine" },
               ];
         for (const n of notes) {
           const osc = ctx.createOscillator();
@@ -5571,7 +5748,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return scheduleNotes();
     };
     if (ctx.state === "running") return play();
-    if (document.hidden || typeof ctx.resume !== "function") return false;
+    if (typeof ctx.resume !== "function") return false;
     try {
       Promise.resolve(ctx.resume()).then(play).catch(() => {});
       return true;
@@ -5659,7 +5836,23 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       '.gb-path-reveal-btn[data-state="ok"]{opacity:1;color:#1ea362;border-color:rgba(30,163,98,.48);background:rgba(30,163,98,.14);}' +
       '.gb-path-reveal-btn[data-state="error"]{opacity:1;color:#d93829;border-color:rgba(217,56,41,.48);background:rgba(217,56,41,.14);}' +
       '.gb-path-reveal-toast{position:fixed;z-index:2147483645;max-width:340px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:1.4;font-family:system-ui,-apple-system,sans-serif;color:#fff;background:rgba(20,24,33,.92);border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;}' +
-      '.gb-path-reveal-toast[data-tone="error"]{background:rgba(166,34,26,.95);border-color:rgba(255,180,170,.3);}';
+      '.gb-path-reveal-toast[data-tone="error"]{background:rgba(166,34,26,.95);border-color:rgba(255,180,170,.3);}' +
+      '@keyframes gbPopupIn{from{opacity:0;transform:translateY(-8px) scale(.97);}to{opacity:1;transform:translateY(0) scale(1);}}' +
+      '@keyframes gbPopupPulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.35);opacity:.55;}}' +
+      '.gb-approval-popup{position:fixed;top:18px;right:20px;z-index:2147483646;display:flex;align-items:center;gap:10px;max-width:360px;padding:11px 13px;border-radius:14px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:rgba(255,255,255,.97);color:#181d27;border:1px solid rgba(51,103,232,.28);box-shadow:0 12px 32px rgba(15,23,42,.18);animation:gbPopupIn .18s ease-out;backdrop-filter:blur(10px);}' +
+      '.gb-approval-popup[data-theme="dark"]{background:rgba(24,28,38,.96);color:#f1f5f9;border-color:rgba(99,145,255,.35);box-shadow:0 14px 36px rgba(0,0,0,.45);}' +
+      '.gb-approval-popup[data-level="high"]{border-color:rgba(217,56,41,.48);}' +
+      '.gb-approval-popup-dot{width:9px;height:9px;border-radius:999px;flex:0 0 auto;background:#3367e8;box-shadow:0 0 0 3px rgba(51,103,232,.2);animation:gbPopupPulse 1.4s ease-in-out infinite;}' +
+      '.gb-approval-popup[data-level="high"] .gb-approval-popup-dot{background:#d93829;box-shadow:0 0 0 3px rgba(217,56,41,.22);}' +
+      '.gb-approval-popup-body{min-width:0;flex:1 1 auto;}' +
+      '.gb-approval-popup-title{font-size:13px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+      '.gb-approval-popup-desc{font-size:11.5px;line-height:1.4;margin-top:2px;opacity:.76;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}' +
+      '.gb-approval-popup-acts{display:flex;align-items:center;gap:4px;flex:0 0 auto;}' +
+      '.gb-approval-popup-go{border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;background:#3367e8;color:#fff;white-space:nowrap;}' +
+      '.gb-approval-popup[data-level="high"] .gb-approval-popup-go{background:#d93829;}' +
+      '.gb-approval-popup-go:hover{filter:brightness(1.06);}' +
+      '.gb-approval-popup-close{border:0;background:transparent;color:inherit;opacity:.55;cursor:pointer;font-size:16px;line-height:1;padding:2px 5px;border-radius:6px;}' +
+      '.gb-approval-popup-close:hover{opacity:1;background:rgba(128,128,128,.16);}';
     (document.head || document.documentElement).append(hijackStyle);
   }
 
@@ -6142,8 +6335,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     {
       cat: "settings",
-      title: "提示音、隧道恢复与检查更新",
-      desc: "可开启「需要授权时发出提示音」；电脑休眠导致隧道超时时页内会提示一键刷新；设置底部可点「检查更新」升级增强版。",
+      title: "提示音、弹窗提醒与检查更新",
+      desc: "可开启「需要授权时发出提示音」和「需要授权时弹出提醒」（桌面与页内双提醒）；休眠后隧道超时页内会提示一键刷新；设置底部可点「检查更新」升级增强版。",
       prompt: "",
     },
     {
@@ -9632,11 +9825,64 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("div", { class: "gb-switch-title", text: "需要授权时发出提示音" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "本机审批卡或网页端「允许」确认弹出时响铃提醒（切到后台标签页也能听到）",
+                  text: "本机审批卡或网页端「允许」确认弹出时响铃提醒（配合下方弹出提醒，切到别的软件也能听到系统提示音）",
                 }),
               ]),
             ]),
             el("div", { class: "gb-switch-actions" }, [soundTestBtn, soundToggle]),
+          ])
+        );
+
+        const popupToggle = el("button", {
+          type: "button",
+          class: "gb-toggle-pill",
+          role: "switch",
+          "data-action": "toggle-approval-popup",
+          "aria-checked": String(state.approvalPopup),
+          "aria-label": "需要授权时弹出提醒",
+        });
+        popupToggle.addEventListener("click", () => {
+          const next = !state.approvalPopup;
+          setApprovalPopup(next);
+          if (next) {
+            showApprovalPopup({
+              title: "授权提醒弹窗已开启",
+              detail: "需要确认权限时会弹出此提醒，点桌面通知可直接切回当前对话。",
+              force: true,
+            });
+          }
+          showToast(next ? "已开启授权弹窗提醒" : "已关闭授权弹窗提醒", "info");
+          renderTop();
+        });
+        const popupTestBtn = el("button", {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "test-approval-popup",
+          title: "测试授权弹窗提醒",
+          text: "测试",
+        });
+        popupTestBtn.addEventListener("click", () => {
+          showApprovalPopup({
+            title: "Gemini Bridge 等待授权（测试）",
+            detail: "需要授权时会像这样在页面右上角和系统右下角弹出提醒。",
+            force: true,
+          });
+        });
+        body.append(
+          el("div", { class: "gb-switch-row", "data-on": String(state.approvalPopup) }, [
+            el("div", { class: "gb-switch-left" }, [
+              el("span", { class: "gb-icon-badge", "data-tone": state.approvalPopup ? "cobalt" : "neutral" }, [
+                svgIcon("popup", 13),
+              ]),
+              el("div", { class: "gb-switch-info" }, [
+                el("div", { class: "gb-switch-title", text: "需要授权时弹出提醒" }),
+                el("div", {
+                  style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
+                  text: "在系统右下角与页面右上角弹出小弹窗提醒，切去别的软件也能看到，点一下直接切回当前对话",
+                }),
+              ]),
+            ]),
+            el("div", { class: "gb-switch-actions" }, [popupTestBtn, popupToggle]),
           ])
         );
 
@@ -11682,10 +11928,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       webConsentAlertSeeded = true;
     } else if (newlyAlertableCards.length > 0) {
       const hasRisky = newlyAlertableCards.some((c) => Boolean(c.risky));
-      playApprovalChime(hasRisky ? "high" : "normal", {
-        dedupKey: `web:${newlyAlertableCards[0].fingerprint}`,
+      const firstCard = newlyAlertableCards[0];
+      const dedupKey = `web:${firstCard.fingerprint}`;
+      const detail = firstCard.summary || firstCard.action || firstCard.appName || "Gemini 网页端请求确认工具调用";
+      playApprovalChime(hasRisky ? "high" : "normal", { dedupKey });
+      showApprovalPopup({
+        level: hasRisky ? "high" : "normal",
+        title: hasRisky ? "高危网页操作等待确认" : "Gemini 网页端等待授权",
+        detail: newlyAlertableCards.length > 1 ? `${detail}（共 ${newlyAlertableCards.length} 项待确认）` : detail,
+        dedupKey,
       });
     }
+    clearApprovalPopupIfIdle();
     if (nextSig !== prevSig) {
       renderTop();
       renderBottom();
@@ -12114,11 +12368,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
         if (newlyPending.length > 0) {
           const hasHigh = newlyPending.some((a) => isHighRiskItem(a));
-          playApprovalChime(hasHigh ? "high" : "normal", {
-            dedupKey: `app:${newlyPending[0].id}`,
+          const firstItem = newlyPending[0];
+          const dedupKey = `app:${firstItem.id}`;
+          const detail = firstItem.summary || firstItem.action || "本机操作等待审批";
+          playApprovalChime(hasHigh ? "high" : "normal", { dedupKey });
+          showApprovalPopup({
+            level: hasHigh ? "high" : "normal",
+            title: hasHigh ? "高危本机操作等待审批" : "Gemini Bridge 等待审批",
+            detail: newlyPending.length > 1 ? `${detail}（共 ${newlyPending.length} 项待处理）` : detail,
+            dedupKey,
           });
         }
       }
+      clearApprovalPopupIfIdle();
 
       if (hasDashSummary) {
         const lt = isCurrentSessionItem(dash?.lastToolCall) ? dash?.lastToolCall : null;
@@ -12335,6 +12597,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let pointerDownResetTimer = null;
   const onPointerDown = (event) => {
     if (destroyed || event?.isTrusted !== true) return;
+    unlockApprovalAudio();
     const target = event?.target;
     if (!target || topHost.contains(target) || bottomHost.contains(target)) return;
     const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
@@ -12425,10 +12688,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const observer = new MutationObserver((records) => {
     if (document.hidden) {
       pendingVisibleRescan = true;
-      if (state.approvalSound) {
+      if (state.approvalSound || state.approvalPopup) {
         clearTimeout(hiddenConsentTimer);
         hiddenConsentTimer = setTimeout(() => {
-          if (!destroyed && document.hidden && state.approvalSound) {
+          if (!destroyed && document.hidden && (state.approvalSound || state.approvalPopup)) {
             scanWebConsent();
           }
         }, 450);
@@ -12446,7 +12709,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         t instanceof Element &&
         (t.hasAttribute("data-gb-bridge-mode-btn") ||
           t.hasAttribute("data-gb-path-reveal") ||
-          t.hasAttribute("data-gb-path-toast"))
+          t.hasAttribute("data-gb-path-toast") ||
+          t.hasAttribute("data-gb-approval-popup"))
       ) {
         continue;
       }
@@ -12457,7 +12721,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const n = addedNodes[i];
           if (
             !(n instanceof Element) ||
-            (!n.hasAttribute("data-gb-path-reveal") && !n.hasAttribute("data-gb-path-toast"))
+            (!n.hasAttribute("data-gb-path-reveal") &&
+              !n.hasAttribute("data-gb-path-toast") &&
+              !n.hasAttribute("data-gb-approval-popup"))
           ) {
             allBridgeNodes = false;
             break;
@@ -12557,7 +12823,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               "电脑休眠或网络切换后，Tailscale Funnel 公网隧道偶尔会半僵死导致 Gemini 连接超时。若待会儿提示连不上，可点下方一键重连。",
           });
         }
-        const allowPoll = !document.hidden || state.approvalSound;
+        const allowPoll = !document.hidden || state.approvalSound || state.approvalPopup;
         if (allowPoll && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
         }
@@ -12580,7 +12846,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
     unsubSkipStorage?.();
     unsubApprovalSoundStorage?.();
+    unsubApprovalPopupStorage?.();
     unsubConnectorStorage?.();
+    dismissApprovalPopup(false);
     bottomRoot.removeEventListener("mouseenter", onIslandMouseEnter);
     bottomRoot.removeEventListener("mouseleave", onIslandMouseLeave);
     document.removeEventListener("keydown", onKeyDown);

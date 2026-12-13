@@ -31,6 +31,89 @@ try {
   ext?.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => {});
 } catch {}
 
+// 系统桌面审批弹窗映射：点击通知后直接切回对应 Gemini 标签页并聚焦窗口
+const APPROVAL_NOTIF_PREFIX = "gb-approval:";
+const approvalNotifTargets = new Map(); // notifId -> { tabId, windowId, createdAt }
+const approvalNotifDedup = new Map(); // dedupKey -> timestamp
+
+function pruneNotificationMaps(now = Date.now()) {
+  for (const [k, ts] of approvalNotifDedup.entries()) {
+    if (now - ts > 15000) approvalNotifDedup.delete(k);
+  }
+  while (approvalNotifTargets.size > 32) {
+    const oldest = approvalNotifTargets.keys().next().value;
+    if (!oldest) break;
+    approvalNotifTargets.delete(oldest);
+  }
+}
+
+function createSystemNotification(notifId, options) {
+  const api = ext?.notifications;
+  if (!api || typeof api.create !== "function") return Promise.resolve(false);
+  const tryCreate = (opts) => {
+    if (globalThis.browser?.notifications?.create) {
+      return Promise.resolve(api.create(notifId, opts)).then(() => true);
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        api.create(notifId, opts, () => {
+          const lastErr = globalThis.chrome?.runtime?.lastError;
+          if (lastErr) reject(new Error(lastErr.message || "notifications.create failed"));
+          else resolve(true);
+        });
+      } catch (err) {
+        reject(err);
+      }
+    });
+  };
+  return tryCreate(options).catch(() =>
+    // Firefox 等浏览器不支持 silent / priority 字段，自动降级为基础字段重试
+    tryCreate({
+      type: "basic",
+      iconUrl: options.iconUrl,
+      title: options.title,
+      message: options.message,
+    }).catch(() => false)
+  );
+}
+
+function clearSystemNotification(notifId) {
+  const api = ext?.notifications;
+  if (!api || typeof api.clear !== "function" || !notifId) return Promise.resolve(false);
+  if (globalThis.browser?.notifications?.clear) {
+    return Promise.resolve(api.clear(notifId)).then(() => true).catch(() => false);
+  }
+  return new Promise((resolve) => {
+    try {
+      api.clear(notifId, () => resolve(!globalThis.chrome?.runtime?.lastError));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+try {
+  ext?.notifications?.onClicked?.addListener?.((notifId) => {
+    const target = approvalNotifTargets.get(notifId);
+    approvalNotifTargets.delete(notifId);
+    clearSystemNotification(notifId);
+    if (!target) return;
+    if (typeof target.windowId === "number" && ext?.windows?.update) {
+      try {
+        Promise.resolve(ext.windows.update(target.windowId, { focused: true })).catch?.(() => {});
+      } catch {}
+    }
+    if (typeof target.tabId === "number" && ext?.tabs?.update) {
+      try {
+        Promise.resolve(ext.tabs.update(target.tabId, { active: true })).catch?.(() => {});
+      } catch {}
+    }
+  });
+  ext?.notifications?.onClosed?.addListener?.((notifId) => {
+    approvalNotifTargets.delete(notifId);
+  });
+} catch {}
+
 function isAllowedSender(sender) {
   if (!sender || sender.id !== ext?.runtime?.id) return false;
   if (sender.frameId !== 0) return false;
@@ -140,6 +223,59 @@ async function handleOperation(message, sender) {
     case "session.mode":
       invalidateDashboardCache();
       return setSessionMode(message.cid, message.path, message.mode);
+    case "notify.approval": {
+      const now = Date.now();
+      pruneNotificationMaps(now);
+      const force = Boolean(message.force);
+      const dedupKey = typeof message.dedupKey === "string" ? message.dedupKey.slice(0, 120) : "";
+      if (!force && dedupKey) {
+        const prevAt = approvalNotifDedup.get(dedupKey) ?? 0;
+        if (now >= prevAt && now - prevAt < 15000) {
+          return { shown: false, deduped: true };
+        }
+      }
+      const title = String(message.title || "Gemini Bridge 等待授权").trim().slice(0, 80);
+      const body = String(message.message || "有待确认的操作，点击此弹窗切回 Gemini 页面").trim().slice(0, 200);
+      const safeKey = dedupKey ? dedupKey.replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0, 72) : String(now);
+      const notifId = `${APPROVAL_NOTIF_PREFIX}${force ? `test:${now}` : safeKey}`;
+      const iconUrl = ext?.runtime?.getURL ? ext.runtime.getURL("icons/icon-128.png") : "icons/icon-128.png";
+      const shown = await createSystemNotification(notifId, {
+        type: "basic",
+        iconUrl,
+        title,
+        message: body,
+        priority: 2,
+        silent: Boolean(message.silent),
+      });
+      if (shown) {
+        if (dedupKey) approvalNotifDedup.set(dedupKey, now);
+        approvalNotifTargets.set(notifId, {
+          tabId: typeof sender?.tab?.id === "number" ? sender.tab.id : null,
+          windowId: typeof sender?.tab?.windowId === "number" ? sender.tab.windowId : null,
+          createdAt: now,
+        });
+        pruneNotificationMaps(now);
+      }
+      return { shown, id: shown ? notifId : null };
+    }
+    case "notify.clear": {
+      const specificId = typeof message.id === "string" ? message.id : "";
+      if (specificId && specificId.startsWith(APPROVAL_NOTIF_PREFIX)) {
+        approvalNotifTargets.delete(specificId);
+        await clearSystemNotification(specificId);
+        return { cleared: 1 };
+      }
+      const tabId = typeof sender?.tab?.id === "number" ? sender.tab.id : null;
+      let cleared = 0;
+      for (const [id, info] of [...approvalNotifTargets.entries()]) {
+        if (tabId === null || info.tabId === tabId) {
+          approvalNotifTargets.delete(id);
+          await clearSystemNotification(id);
+          cleared += 1;
+        }
+      }
+      return { cleared };
+    }
     case "sidebar.open":
       if (ext?.sidebarAction?.open) {
         await ext.sidebarAction.open();
