@@ -219,7 +219,7 @@ class MachineSearchPlugin:
             timeout_seconds: Annotated[float, Field(ge=2.0, le=25.0)] = 15.0,
             project: str | None = None,
         ) -> dict:
-            """Fast whole-machine file/folder name search across drives, Desktop/Documents/Downloads, and all projects using Windows Search Index + ripgrep (全机极速搜索文件名/路径，支持按盘符、扩展名过滤和按最近修改时间排序)."""
+            """Fast whole-machine file/folder name search across drives, Desktop/Documents/Downloads, and all projects. NOTE: if you also need dir listing, grep, or file reading in the same turn, pack them into ONE `machine_inspect` call to avoid hitting the per-turn tool cap (全机搜索文件名；若同时需列目录/搜正文/读文件，优先用 machine_inspect 一次完成省步数)."""
             return await asyncio.to_thread(
                 search_machine_files,
                 query,
@@ -251,7 +251,7 @@ class MachineSearchPlugin:
             timeout_seconds: Annotated[float, Field(ge=2.0, le=25.0)] = 18.0,
             project: str | None = None,
         ) -> dict:
-            """Fast full-text content search (single or batch up to 6 queries) across any local directories, registered projects, or all drives via ripgrep (全机/任意目录极速正文内容搜索，支持单条或一次最多 6 条批量关键词/正则检索，传入 roots=[\"all\"] 可扫描全盘)."""
+            """Fast full-text content search (single or batch up to 6 queries) via ripgrep. NOTE: if you also need dir listing, outlines, or file reading, combine them into ONE `machine_inspect` call to save per-turn tool calls (全机/任意目录正文搜索；若同时需列目录/读文件，优先用 machine_inspect 一次完成)."""
             return await asyncio.to_thread(
                 grep_machine,
                 query=query,
@@ -279,7 +279,7 @@ class MachineSearchPlugin:
             limit: Annotated[int, Field(ge=1, le=200)] = 120,
             project: str | None = None,
         ) -> dict:
-            """List files and subdirectories of any local path on the computer (列举电脑任意路径的目录内容，按最近修改时间或名称排序)."""
+            """List files and subdirectories of ONE local path. IMPORTANT: to inspect 2+ directories OR combine dir listing + grep/search/read in the same turn, ALWAYS use `machine_inspect(list_dirs=...)` in ONE call to avoid hitting the per-turn tool limit (列举单个目录；查 2 个及以上目录或同时搜索/读文件务必用 machine_inspect 一次完成)."""
             return await asyncio.to_thread(
                 list_machine_dir,
                 path,
@@ -346,11 +346,11 @@ class MachineSearchPlugin:
 
         @mcp.tool(annotations=read_only)
         async def machine_inspect(
-            list_dirs: Annotated[list[str], Field(max_length=4)] = (),
+            list_dirs: Annotated[list[str], Field(max_length=8)] = (),
             list_depth: Annotated[int, Field(ge=1, le=2)] = 2,
             search_query: Annotated[str, Field(max_length=256)] = "",
             search_roots: list[str] = (),
-            grep_queries: Annotated[list[str], Field(max_length=6)] = (),
+            grep_queries: Annotated[list[str], Field(max_length=8)] = (),
             grep_roots: list[str] = (),
             grep_glob: str = "",
             outline_paths: Annotated[list[str], Field(max_length=12)] = (),

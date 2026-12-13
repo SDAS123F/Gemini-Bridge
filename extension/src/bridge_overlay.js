@@ -5706,9 +5706,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       options?.detail || "有待确认的权限请求，点击即可切回当前对话处理。"
     ).trim();
     const withSound = options?.sound !== undefined ? Boolean(options.sound) : (!force && state.approvalSound);
+    const isApprovalKind = options?.kind !== "notice";
     lastPopupShownAt = now;
     if (!force) {
-      approvalPopupActiveReal = true;
+      approvalPopupActiveReal = isApprovalKind;
       if (dedupKey) {
         try {
           globalThis.localStorage?.setItem(POPUP_STAMP_KEY, JSON.stringify({ key: dedupKey, at: now }));
@@ -6915,6 +6916,83 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     renderTop();
     return true;
+  }
+
+  const TOOL_LIMIT_RE =
+    /(?:本轮工具调用次数已用完|工具调用次数已(?:用完|达上限|达到上限)|(?:reached|exceeded|hit)\s+(?:the\s+)?(?:maximum\s+)?tool\s*calls?\s*limit|maximum\s+number\s+of\s+tool\s+calls)/i;
+  let toolLimitAlertSeeded = false;
+  const seenToolLimitKeys = new Set();
+
+  function queryModelResponseNodes() {
+    if (!document?.querySelectorAll) return [];
+    const primary = document.querySelectorAll("model-response, [data-message-author-role='model']");
+    if (primary && primary.length > 0) return primary;
+    return document.querySelectorAll("message-content");
+  }
+
+  function seedToolLimitAlerts() {
+    if (destroyed) return;
+    toolLimitAlertSeeded = true;
+    const curPath = location.pathname || "/";
+    if (isHomeUrlPath(curPath)) return;
+    try {
+      const responses = queryModelResponseNodes();
+      if (!responses || responses.length === 0) return;
+      const last = responses[responses.length - 1];
+      const tail = String(last?.textContent ?? "").trim().slice(-400);
+      if (tail && TOOL_LIMIT_RE.test(tail)) {
+        seenToolLimitKeys.add(`tool_limit:${curPath}#${responses.length}`);
+      }
+    } catch {}
+  }
+
+  function scanToolLimitInReply() {
+    if (destroyed) return false;
+    const curPath = location.pathname || "/";
+    if (isHomeUrlPath(curPath)) {
+      toolLimitAlertSeeded = true;
+      return false;
+    }
+    if (!state.approvalSound && !state.approvalPopup) return false;
+    const dash = state.dashboard;
+    if (!dash || dash?.service?.state !== "ready") return false;
+    try {
+      const responses = queryModelResponseNodes();
+      if (!responses || responses.length === 0) {
+        toolLimitAlertSeeded = true;
+        return false;
+      }
+      const last = responses[responses.length - 1];
+      const txt = String(last?.textContent ?? "").trim();
+      const tail = txt.slice(-400);
+      const matched = Boolean(tail && TOOL_LIMIT_RE.test(tail));
+      const key = `tool_limit:${curPath}#${responses.length}`;
+      if (!toolLimitAlertSeeded) {
+        toolLimitAlertSeeded = true;
+        if (matched) seenToolLimitKeys.add(key);
+        return false;
+      }
+      if (!matched || seenToolLimitKeys.has(key)) return false;
+      seenToolLimitKeys.add(key);
+      if (seenToolLimitKeys.size > 48) {
+        const oldest = seenToolLimitKeys.values().next().value;
+        if (oldest) seenToolLimitKeys.delete(oldest);
+      }
+      const popupTriggered = showApprovalPopup({
+        kind: "notice",
+        level: "normal",
+        title: "Gemini 本轮工具次数已用完",
+        detail: "本轮工具调用次数已达上限，点此切回页面回复「继续」即可接着执行。",
+        sound: state.approvalSound,
+        dedupKey: key,
+      });
+      if (!popupTriggered || typeof transport.playNativeSound !== "function") {
+        playApprovalChime("normal", { dedupKey: key });
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function scanTunnelTimeoutInReply() {
@@ -12967,6 +13045,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     scanWebConsent();
     scanRevealablePaths();
     scanTunnelTimeoutInReply();
+    scanToolLimitInReply();
     scanDomMcpActivity();
     syncConnectorActiveState(true);
     if (transport.mode === "extension" && !state.loading) {
@@ -12995,12 +13074,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           clearTimeout(hiddenConsentTimer);
           hiddenConsentTimer = null;
           scanWebConsent();
+          scanToolLimitInReply();
         } else if (!hiddenConsentTimer) {
           hiddenConsentTimer = setTimeout(() => {
             hiddenConsentTimer = null;
             if (!destroyed && document.hidden && (state.approvalSound || state.approvalPopup)) {
               lastHiddenScanAt = Date.now();
               scanWebConsent();
+              scanToolLimitInReply();
             }
           }, 320);
         }
@@ -13090,6 +13171,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       scanWebConsent();
       scanRevealablePaths();
       scanTunnelTimeoutInReply();
+      scanToolLimitInReply();
       scanDomMcpActivity();
       syncConnectorActiveState(true);
     }, 260);
@@ -13141,6 +13223,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const allowPoll = !document.hidden || state.approvalSound || state.approvalPopup;
         if (document.hidden && allowPoll) {
           scanWebConsent();
+          scanToolLimitInReply();
         }
         if (allowPoll && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
@@ -13156,6 +13239,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   scheduleTrack(600);
   refreshAll(true, false);
   scanWebConsent();
+  seedToolLimitAlerts();
 
   function destroyOverlay() {
     if (destroyed) return;
@@ -13237,6 +13321,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     rescanConsent: () => scanWebConsent(),
     rescanPaths: () => scanRevealablePaths(),
     rescanTunnelAlert: () => scanTunnelTimeoutInReply(),
+    rescanToolLimit: () => scanToolLimitInReply(),
     activateConnector: (overrideName = "") => triggerActivateConnector(overrideName),
     deactivateConnector: () => triggerDeactivateConnector(),
     destroy: destroyOverlay,

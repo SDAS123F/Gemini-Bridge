@@ -1,10 +1,27 @@
 # Gemini Bridge Plus
 
-基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.9`。
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.10`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
 本项目为个人开源工具，与 Google、Gemini 或 Antigravity 官方无关。使用前建议看一下文末的 [安全与使用须知](#安全与使用须知)。
+
+---
+
+## 更新记录
+
+### `v0.1.6-plus.10`
+- **单轮工具调用上限提醒**：检测到 Gemini 提示本轮工具调用次数已用完（需要回复「继续」）时，自动弹出右下角桌面置顶小窗并播放提示音，切到后台也能及时收到。
+- **批量调用引导优化**：在 MCP 服务端指令与工具说明中强化单轮批量打包规划（优先合并使用 `machine_inspect`、`machine_pipeline`、`machine_edit_batch`、`machine_exec_batch` 与多步 `browser_act`），同时把 `machine_inspect` 的单次目录/搜索打包上限提高到 `8`，减少撞上限的概率。
+
+### `v0.1.6-plus.9`
+- **内置可视化浏览器**：新增 `browser_open`、`browser_snapshot`、`browser_act`、`browser_tabs`、`browser_close`，使用独立隔离 Profile、`@e1/@e2` 元素编号操控、操作蓝框高亮，遇到验证码/登录/支付页自动暂停等待人工接管。
+- **可选 Cookie 继承**：可在设置面板按需将当前浏览器登录态同步到内置浏览器（自动排除 Google 相关域名，导入加密存储后立即销毁明文）。
+- **提示音音量滑块**：在「需要授权时发出提示音」下方新增 `0–100%` 音量调节。
+
+### `v0.1.6-plus.8`
+- **Windows 桌面置顶弹窗与原生提示音**：等待审批或网页确认时改走本机原生音频与浏览器外置顶小窗，点击「切回 Gemini」直接切回对应标签页，解决浏览器切后台无声的问题。
+- **后台提醒引导与文档整理**：设置面板新增 Chrome 后台保活指引，精简重写 README 与页内用法说明。
 
 ---
 
@@ -25,13 +42,13 @@
 - **看图与 OCR**：支持读取本机任意图片，自动压缩尺寸以减少上下文开销，并附带 Windows 离线 OCR 文本提取。
 - **办公文档解析**：支持通过 `machine_parse_doc` 直接读取 `.pdf`、`.docx`、`.xlsx`、`.pptx` 内容。
 - **剪贴板互通**：可直接读取 Windows 剪贴板里的文字或截图，也能把整理好的结果写回剪贴板。
-- **内置浏览器与前端检查**：新增独立可视化的内置浏览器（`browser_open`、`browser_snapshot`、`browser_act`、`browser_tabs`、`browser_close`），复用本机 Chrome/Edge 并使用完全隔离的持久化 Profile（`<安装目录>\browser-profile\`），支持 `@e1/@e2` 元素编号操控、操作蓝框高亮、多标签页、验证码/登录/支付页人工接管检测；原有 `web_audit` 继续支持本机开发页面体检。
+- **内置浏览器与前端检查**：新增独立可视化的内置浏览器（`browser_open`、`browser_snapshot`、`browser_act`、`browser_tabs`、`browser_close`），复用本机 Chrome/Edge 并使用完全隔离的持久化 Profile（`<安装目录>\browser-profile\`），支持 `@e1/@e2` 元素编号操控、操作蓝框高亮、多标签页、可选继承当前浏览器登录态（自动排除 Google 域名）以及验证码/登录/支付页人工接管检测；原有 `web_audit` 继续支持本机开发页面体检。
 - **Skills 与 Codex**：可读取 `~/.agents/skills` 或 `~/.gemini/skills` 里的 `SKILL.md`；本机装了 OpenAI Codex CLI 的话，也可以通过环境变量按需开启 `codex_run`。
 
 ### 4. 页内体验与稳定性
 - **连接与超时处理**：无状态 `GET /mcp` 直接返回 `405`，避免挂起；审批队列支持 4 并发，默认同轮等待 15 秒，避免触发网页端 60 秒超时；Native Messaging 改为复用长连接。
 - **长对话自动续挂 `@`**：可选开启，在已激活 Bridge 的会话里自动补挂连接器，减少聊久了之后模型忘记挂载工具的情况。
-- **授权提示音与桌面弹窗提醒**：等待本机审批或网页确认时，走 Windows 本机原生音频发声，并在屏幕右下角弹出浏览器外置顶小窗（不抢焦点，点一下直接切回对应 Gemini 标签页），可在面板里独立开关与测试。
+- **授权与上限桌面提醒**：等待本机审批、网页确认，或触发单轮工具调用上限提示回复「继续」时，走 Windows 本机原生音频发声（支持 `0–100%` 音量调节），并在屏幕右下角弹出浏览器外置顶小窗（不抢焦点，点一下直接切回对应 Gemini 标签页），可在面板里独立开关与测试。
 - **隧道断连提醒**：检测到电脑休眠或 Tailscale 隧道超时断开时，页内会弹出提醒并支持一键刷新隧道。
 - **面板开关与检查更新**：在网页设置、扩展侧边栏和桌面端设置里都可以直接开关「免会话编号（关闭 `GB-...` 凭证）」；内置「检查更新」功能，仅从 `SDAS123F/Gemini-Bridge` 拉取发布包并支持失败回滚。
 - **安全精简**：移除了云端沙箱 `curl` 双向大文件传输接口（`machine_transfer_download` / `machine_transfer_upload` 及 `/machine-download`、`/machine-upload` 路由），仅保留标准 MCP 工具。

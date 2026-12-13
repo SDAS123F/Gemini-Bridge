@@ -1228,7 +1228,7 @@ def inspect_machine_bundle(
 
     if list_dirs:
         dirs_res = []
-        for d in list_dirs[:4]:
+        for d in list_dirs[:8]:
             try:
                 dirs_res.append(
                     {
@@ -1262,7 +1262,7 @@ def inspect_machine_bundle(
     if grep_queries:
         try:
             out["grep"] = grep_machine(
-                queries=[q for q in grep_queries[:6] if q and str(q).strip()],
+                queries=[q for q in grep_queries[:8] if q and str(q).strip()],
                 roots=grep_roots,
                 glob=grep_glob,
                 max_matches=50,

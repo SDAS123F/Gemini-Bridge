@@ -4438,6 +4438,22 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(clearCookieCalls, 1, "点击清空应调用 clearBrowserCookies");
 
+    // 22E. 本轮工具调用次数用完时复用桌面弹窗提醒（首扫历史不误报、新对话首条即触发、同一回复不重复）
+    const popupToggle22Re = topShadow22?.querySelector('[data-action="toggle-approval-popup"]');
+    if (popupToggle22Re?.getAttribute("aria-checked") !== "true") popupToggle22Re.click();
+    await new Promise((r) => setTimeout(r, 1250));
+    const beforeLimitCount = sentNotifications.length;
+    const limitReply = new MockElement("model-response", {}, "本轮工具调用次数已用完，请回复“继续”。");
+    doc22.body.append(limitReply);
+    assert.equal(ov22.rescanToolLimit(), true, "新出现工具调用上限提示应立即触发桌面提醒（无需先手工 seed）");
+    assert.equal(sentNotifications.length, beforeLimitCount + 1, "应复用 notifyApproval 弹出桌面提醒");
+    assert.ok(sentNotifications.at(-1).title.includes("工具次数已用完"));
+    const clearBeforeIdle = clearCalls;
+    ov22.rescanConsent();
+    await ov22.refresh(false);
+    assert.equal(clearCalls, clearBeforeIdle, "工具次数上限通知弹窗不应被无审批轮询立刻误关闭");
+    assert.equal(ov22.rescanToolLimit(), false, "同一条上限回复不应重复提醒");
+
     ov22.destroy();
   } finally {
     ov22?.destroy?.();

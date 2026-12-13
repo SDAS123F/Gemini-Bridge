@@ -250,7 +250,7 @@ class MachineOpsPlugin:
             encoding: Literal["utf-8", "gb18030"] = "utf-8",
             project: str | None = None,
         ) -> dict:
-            """Create or overwrite a text file anywhere on the machine outside protected system folders (在电脑任意非系统位置创建或覆写文本文件，不受已登记项目限制)."""
+            """Create or overwrite ONE text file anywhere outside protected system folders. IMPORTANT: to write/edit 2+ files or write+test in one turn, ALWAYS prefer `machine_pipeline` in ONE call to save per-turn tool calls (单文件写入；改多文件或写完顺手跑测试务必优先用 machine_pipeline 一次完成)."""
             return await asyncio.to_thread(
                 write_machine_file,
                 path,
@@ -355,7 +355,7 @@ class MachineOpsPlugin:
             background: bool = False,
             project: str | None = None,
         ) -> CommandResult:
-            """Run a PowerShell/shell command in ANY working directory on the machine. Defaults to 25s synchronous wait to prevent web client HTTP timeouts; longer tasks automatically continue in background—poll via machine_exec_status(job_id, wait_seconds=20) (在电脑任意目录执行 PowerShell/终端命令；默认同步等待 25 秒防网页端断连，超时自动转后台用 machine_exec_status 接力查看)."""
+            """Run ONE PowerShell/shell command in any directory (defaults to 25s sync wait; longer tasks continue in background via `machine_exec_status`). IMPORTANT: for 2+ independent commands or edit+test workflows, ALWAYS prefer `machine_exec_batch` or `machine_pipeline` in ONE call to avoid hitting per-turn tool limits (执行单条终端命令；多条命令或改完即测务必优先用 machine_exec_batch / machine_pipeline 一次完成)."""
             cid, scope, _ = ctx.current_call()
             target_cwd = resolve_cwd(cwd)
             return await jobs.run(
