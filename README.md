@@ -1,186 +1,174 @@
-# Gemini Bridge Plus（全机工作区增强版）
+# Gemini Bridge Plus
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#快速安装windows-一键安装)
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.7`。
 
-> **致谢与开源声明**：本项目基于开源项目 [**Sword-New-New/Gemini-Bridge**](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT License）进行深度二次开发与功能增强。衷心感谢原作者构建了出色的本地 MCP 桥接底座与页内审批体验！
->
-> **独立开源声明**：本项目为社区个人免费开源工具，与 Google、Gemini 或 Antigravity 官方无任何隶属、合作或授权关系；所有功能均在用户自有账号与平台服务条款及官方配额范围内运行。使用前请务必完整阅读文末的 [**安全、防风控建议与免责声明**](#安全防风控建议与免责声明)。
+核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
-把 **Gemini 网页端（`gemini.google.com`）** 升级为类 Antigravity 体验的全机本地协作工作区——既拥有接近桌面 IDE 的全盘操控、超级流水线、办公文档直读、前端自动验页与上下文续航，又保留网页端原生的 **Google 实时搜索、Deep Research 与多模态交互** 优势。
-
-> **安全精简说明**：为降低触发平台沙箱外连审计与风控的概率，本版已**移除**「Task 云端沙箱 `curl` 双向大文件直传（`machine_transfer_download` / `machine_transfer_upload`）」及对应的 `/machine-download`、`/machine-upload` 路由，仅保留标准本机 MCP 协作能力。
+本项目为个人开源工具，与 Google、Gemini 或 Antigravity 官方无关。使用前建议看一下文末的 [安全与使用须知](#安全与使用须知)。
 
 ---
 
-## 与原版对比：本增强版新增了什么？
+## 和原版的主要区别
 
-| 维度 | 原版 Gemini Bridge | 本增强版（SDAS123F Fork） |
-| :--- | :--- | :--- |
-| **作用范围** | 仅限已手动登记的项目目录 | 新增 **`machine` + `machine_ops`** 插件，突破目录限制支持全机搜索、磁盘摸底、跨盘整理与任意目录 PowerShell（硬性锁死系统核心目录与凭据目录） |
-| **速度与单轮步数** | 单文件逐次读写，易撞网页端单轮 ~10–15 步上限 | 新增 **`machine_inspect`**（1 步摸底）+ **`machine_pipeline`**（1 步原子修改 + 语法检查/打包）+ `read/edit/exec_batch`，吞吐提升 **5–8 倍** |
-| **防半修改烂尾** | 单次替换失败可能残留半修改文件 | **`machine_edit_batch` 默认 `atomic=True`** 内存预检全过才落盘，失败自动附带最接近代码的**带行号上下文**实现零额外 `read` 自愈 |
-| **防卡死与断连** | 无状态 `GET /mcp` 易挂起 300s；审批串行易堵车 | 按 MCP 规范对无状态 `GET /mcp` **0 ms 秒回 `405`** 彻底消灭 300s 幽灵连接；审批队列改为 **4 并发**；默认 15s 审批 + 25s 执行超时永不撞 Google 60s 断连墙 |
-| **上下文续航** | 网页端看不到上下文消耗，长聊易变钝 | 页内桥接栏实时显示 **上下文窗口水位（`128K / 256K / 1M`）** + 一键 **`/compact`** 落盘本地无损检查点 + **新对话一键续接** |
-| **本机协同工具** | 仅支持已登记项目纯文本与图片 | 新增 **全机智能看图（自动 WebP 瘦身 + Windows 离线 OCR 双保险）**、**PDF/Word/Excel/PPT 直读**、**Windows 剪贴板双向互通** |
-| **前端项目自检** | 基础网页打开与截图 | 新增 **`web_audit`** 一键检查白屏、Console/网络报错、横向溢出元素与裂图；自动复用本机 Chrome / Edge（零额外 C 盘下载） |
-| **页内引导体验** | 需自行记忆工具名 | 桥接栏新增交互式 **「用法小百科」**（5 大分类、10 套现成模板，点右上角 **一键填入** 自动挂载连接器） |
-| **Skills & Codex** | 无 | 支持读取本机 `~/.agents/skills` / `~/.gemini/skills` 中的 `SKILL.md`（网页端输入 `/tdd` 等直接加载）；支持通过环境变量可选启用本机 Codex CLI 桥接 |
+### 1. 全机读写、批量操作与系统保护
+- 新增 `machine` 和 `machine_ops` 插件，可以跨目录检索代码、读写任意位置的文本、整理文件或在指定目录执行 PowerShell 命令，不再局限于预先登记的单个项目目录。
+- 新增 `machine_inspect`、`machine_read_batch`、`machine_edit_batch`、`machine_exec_batch` 和 `machine_pipeline`，把多步读写和语法/构建校验合并成更少的工具调用，减少撞上网页端单轮调用步数上限的概率。
+- `machine_edit_batch` 默认开启 `atomic=True`：先在内存中校验所有替换项，全部通过再落盘，中途出错按原字节回滚，并在报错里带出最接近的代码上下文方便直接修正。
+- 做了基础的系统目录保护，拒绝修改或删除盘符根目录、`C:\Windows`、`Program Files`、`ProgramData`、`C:\Users`、用户主目录根以及 Bridge 自己的凭据目录；批量删除默认进回收站。
+
+### 2. 上下文水位、本地检查点与记忆库
+- 网页底栏会估算当前对话的上下文占用（支持 `128K / 256K / 1M` 三档警戒线）。后端会按工具实际返回内容估算 token 写入活动记录，前端按当前对话路径与访问时间做统计隔离，刷新页面后也不会归零。
+- 支持一键 `/compact`：把当前进度整理成检查点存到本地 `checkpoints/` 目录，新开空白对话后点一下即可续接。
+- 内置基于 SQLite FTS5 的本地记忆库（`memory/`），跨对话可以保存和检索项目背景、约定与历史结论。
+
+### 3. 本地协同能力
+- **看图与 OCR**：支持读取本机任意图片，自动压缩尺寸以减少上下文开销，并附带 Windows 离线 OCR 文本提取。
+- **办公文档解析**：支持通过 `machine_parse_doc` 直接读取 `.pdf`、`.docx`、`.xlsx`、`.pptx` 内容。
+- **剪贴板互通**：可直接读取 Windows 剪贴板里的文字或截图，也能把整理好的结果写回剪贴板。
+- **前端检查**：`web_audit` 复用本机已安装的 Chrome 或 Edge（不额外下载浏览器），检查白屏、Console 报错、网络失败请求、横向溢出和裂图。
+- **Skills 与 Codex**：可读取 `~/.agents/skills` 或 `~/.gemini/skills` 里的 `SKILL.md`；本机装了 OpenAI Codex CLI 的话，也可以通过环境变量按需开启 `codex_run`。
+
+### 4. 页内体验与稳定性
+- **连接与超时处理**：无状态 `GET /mcp` 直接返回 `405`，避免挂起；审批队列支持 4 并发，默认同轮等待 15 秒，避免触发网页端 60 秒超时；Native Messaging 改为复用长连接。
+- **长对话自动续挂 `@`**：可选开启，在已激活 Bridge 的会话里自动补挂连接器，减少聊久了之后模型忘记挂载工具的情况。
+- **授权提示音与隧道提醒**：等待本机审批时可播放提示音；检测到电脑休眠或 Tailscale 隧道超时断开时，页内会弹出提醒并支持一键刷新隧道。
+- **面板开关与检查更新**：在网页设置、扩展侧边栏和桌面端设置里都可以直接开关「免会话编号（关闭 `GB-...` 凭证）」；内置「检查更新」功能，仅从 `SDAS123F/Gemini-Bridge` 拉取发布包并支持失败回滚。
+- **安全精简**：移除了云端沙箱 `curl` 双向大文件传输接口（`machine_transfer_download` / `machine_transfer_upload` 及 `/machine-download`、`/machine-upload` 路由），仅保留标准 MCP 工具。
 
 ---
 
-## 5 个立竿见影的实战玩法
+## 安装与首次配对（Windows）
 
-1. **剪贴板「零粘贴」魔法**：在任意软件里 `Ctrl+C` 一段报错/表格，或 `Win+Shift+S` 截完图，不用往聊天框粘，直接发：
-   > 读一下我剪贴板里的内容（如果是截图就看图），帮我解决并把最终可直接用的结果写回我剪贴板
-2. **本地办公文档直读与润色写回**：
-   > 用 `machine_parse_doc` 读取桌面上的《报告.docx》（或 `.pdf`/`.xlsx`/`.pptx`），结合 Google 最新联网资料审校润色，并用 `machine_write` 把整理好的版本写回桌面
-3. **2 步改完项目并自动编译打包**：
-   > 先用 `machine_inspect` 一次性摸清项目代码，再用 `machine_pipeline` 原子改完功能并自动跑语法检查与打包
-4. **前端页面一键体检与自愈**：
-   > 启动当前前端项目并用 `web_audit` 检查 Console 报错、白屏、横向溢出和裂图，发现问题直接修完复验
-5. **无限续航 `/compact`**：当桥接栏上下文水位变黄/变红时，点水位胶囊 → **一键压缩 (`/compact`)** → 新开空白对话 → 点 **新对话续接最新检查点**。
+### 环境要求
+- Windows 10 / 11
+- Python 3.11 或 3.12（安装时勾选 `Add python.exe to PATH`）
+- 公网隧道工具（二选一）：
+  - **Tailscale Funnel（推荐）**：免费固定 HTTPS 域名，配对一次后重启电脑不用重新改地址，配置见下一节。
+  - **cloudflared（备选）**：`winget install Cloudflare.cloudflared`。每次重启域名会变，需要重新在 Gemini 里改连接器地址。
+- *仅源码构建需要*：Node.js 18+
+- *可选*：`winget install BurntSushi.ripgrep.MSVC`（装完后全机文本搜索会快很多）
 
----
+### 方式一：下载 Release 整合包（推荐）
+1. 去 [Releases 页面](https://github.com/SDAS123F/Gemini-Bridge/releases/latest) 下载最新的 `Gemini-Bridge-Antigravity-*.zip` 并解压。
+2. 双击解压目录里的 `一键安装（首次运行）.bat`。
+   - 安装路径回车默认使用 `%LOCALAPPDATA%\GeminiBridge`，也可以输入自定义目录（如 `D:\GeminiBridge`）。安装器使用 `--no-cache-dir`，不会在 C 盘堆 pip 缓存。
+3. 打开 Chrome（`chrome://extensions`）或 Edge（`edge://extensions`），打开右上角「开发者模式」，点击「加载已解压的扩展程序」，选中 `<安装目录>\extension-chromium`。
+4. 把浏览器里显示的 32 位扩展 ID 粘贴回安装窗口完成绑定。
 
-## 快速安装（Windows 一键安装）
-
-### 前置准备
-- **Windows 10 / 11** + **Python 3.11 / 3.12**（安装时请勾选 `Add python.exe to PATH`）
-- **Node.js 18+**（源码构建浏览器扩展用；若直接下载 Releases 中的整合压缩包则无需 Node）
-- **公网隧道工具（强烈推荐方案 A）**：
-  - **方案 A（强烈推荐·永久固定域名，重启不重绑，更稳更低风控）**：安装 [Tailscale](https://tailscale.com/download) 并开启 Funnel（见下方 [**Tailscale Funnel 保姆级配置教程**](#tailscale-funnel-配置教程推荐永久固定域名)）
-  - **方案 B（临时体验备选）**：终端运行 `winget install Cloudflare.cloudflared`（每次重启域名会变化，需反复重绑连接器，不建议长期主力使用）
-- *（可选加速）* `winget install BurntSushi.ripgrep.MSVC` 让全机全文检索提速 10 倍
-
-### 方式一：小白直接下载整合包（推荐，免装 Node.js）
-1. 前往 [**Releases 最新版**](https://github.com/SDAS123F/Gemini-Bridge/releases/latest) 下载最新整合压缩包并解压到任意英文/常规路径；
-2. 双击解压目录里的 **`一键安装（首次运行）.bat`**，按窗口提示自动建环境并绑定浏览器扩展；
-3. 按下方教程完成 Tailscale Funnel 配置后，双击桌面生成的 **`启动 Gemini Bridge.bat`** 完成一次配对即可使用。
-
-### 方式二：开发者源码构建安装
+### 方式二：从源码安装
 ```powershell
 git clone https://github.com/SDAS123F/Gemini-Bridge.git
 cd Gemini-Bridge
 
-# 1. 构建 Chromium 扩展（产出 dist/chromium/）
+# 构建 Chromium 扩展到 dist/chromium/
 node extension/build.mjs --target=chromium
 
-# 2. 双击或运行 Windows 一键安装脚本（自动建 venv、装依赖与 3 大插件、引导绑定扩展、生成桌面启动器）
+# 运行 Windows 安装脚本
 .\scripts\windows\一键安装（首次运行）.bat
 ```
 
-安装时回车默认装至 `%LOCALAPPDATA%\GeminiBridge`，或输入自定义目录如 `D:\GeminiBridge`。请选择空目录或原安装目录，盘符根会自动追加 `GeminiBridge`。切换目录不会迁移旧数据，请重新加载扩展并绑定 ID，重开浏览器和终端。安装器使用 `--no-cache-dir` 关闭 pip 缓存。
-1. 在 Chrome (`chrome://extensions`) 或 Edge (`edge://extensions`) 开启「开发者模式」，点「加载已解压的扩展程序」选择 `<安装目录>\extension-chromium`（默认 `%LOCALAPPDATA%\GeminiBridge\extension-chromium`），将 32 位扩展 ID 贴回安装窗口完成绑定；
-2. 双击桌面生成的 **`启动 Gemini Bridge.bat`**（若尚未在 Tailscale 后台开启 Funnel，窗口会直接展示 Tailscale 返回的启用链接，按提示完成授权即可），把自动复制的 `https://.../mcp` 地址填入 [Gemini Connectors](https://gemini.google.com/apps)（`+ Custom`）完成一次配对；
-3. 点桥接栏 **小书本图标（用法小百科）** 即可一键体验全部功能！
+### 启动与首次配对
+1. 双击桌面生成的 `启动 Gemini Bridge.bat`。
+   - 如果还没开启 Tailscale Funnel，窗口会直接输出 Tailscale 返回的启用链接，浏览器打开点启用后重跑即可。
+   - 启动成功后，固定地址 `https://<机器名>.<你的tailnet>.ts.net/mcp` 会自动复制到剪贴板。
+2. 打开 [Gemini Apps / Connectors](https://gemini.google.com/apps)，点 `+ Custom` 添加连接器，名称填 `Gemini Bridge`，地址粘贴刚复制的 `https://.../mcp`。
+3. 跳转到本机 OAuth 授权确认页时，页面会给出一个 **48 位配对码**：
+   - 双击安装目录（或整合包目录）里的 **`配对与修复.bat`**，选择配对确认，把 48 位配对码粘贴进去回车即可完成授权，不需要自己切 PowerShell 敲命令。
+   - 以后如果重装扩展、换浏览器导致扩展连不上本机，同样双击 `配对与修复.bat` 可以直接重新绑定 32 位扩展 ID。
 
-> **安装与数据目录结构（全部集中于同一个 `<安装目录>`）：**
-> - `<安装目录>\install\`：独立 Python 虚拟环境与 `gemini-bridge.exe`
-> - `<安装目录>\source\`：插件源码（支持面板「检查更新」一键升级）
-> - `<安装目录>\extension-chromium\`：浏览器扩展加载目录
-> - `<安装目录>\workspace\`：安装器注册的工作区
-> - `<安装目录>\memory\` & `<安装目录>\checkpoints\`：本地记忆库与 `/compact` 检查点
-> - `<安装目录>\control.sqlite3` / `owner.sqlite3` / `preferences.json` / `projects.json`：本机数据库、凭据与配置文件
+### 目录结构
+所有程序文件和数据都放在你选定的同一个 `<安装目录>` 下，不会散落在别处：
+- `install\`：独立 Python 虚拟环境与 `gemini-bridge.exe`
+- `source\`：后端与插件源码（面板点「检查更新」时原地升级这里）
+- `extension-chromium\`：浏览器扩展目录
+- `workspace\`：默认注册的工作区目录
+- `memory\`、`checkpoints\`：本地记忆库与 `/compact` 检查点
+- `control.sqlite3`、`owner.sqlite3`、`preferences.json`、`projects.json`：本地数据库与配置
 
 ---
 
-## Tailscale Funnel 配置教程（推荐·永久固定域名）
+## Tailscale Funnel 配置
 
-> **为什么推荐 Tailscale Funnel 而不是 `cloudflared` 临时隧道？**
-> - `cloudflared` 免费临时隧道每次重启都会生成新的 `*.trycloudflare.com` 随机域名，需要频繁在 Gemini 网页端重新添加连接器、反复走 OAuth 授权，且公共临时域名更容易被服务端安全策略限流或拦截。
-> - **Tailscale Funnel 完全免费**，会为你分配专属固定 HTTPS 域名（`https://<机器名>.<你的tailnet>.ts.net`），**只需配对一次，以后重启电脑双击 `启动 Gemini Bridge.bat` 即可直接连上**，省心且稳定性高得多。
+比起 `cloudflared` 每次重启换随机域名，Tailscale Funnel 会给本机分一个固定的 `*.ts.net` HTTPS 地址，日常用起来更省事，也不容易因为频繁更换连接器地址触发异常校验。
 
-### 第 1 步：安装并登录 Tailscale（Windows）
-1. 前往官网 [https://tailscale.com/download/windows](https://tailscale.com/download/windows) 下载安装包（或打开 PowerShell 运行 `winget install Tailscale.Tailscale`）。
-2. 安装后双击启动右下角托盘里的 Tailscale 图标，点击 **Log in**，用 GitHub / Google / Microsoft 任意账号完成登录。
-3. 打开 PowerShell 验证是否已连入网络：
-   ```powershell
-   tailscale status
-   ```
-   能看到本机名称与 `100.x.x.x` 内网 IP 即表示登录成功。
-
-### 第 2 步：在 Tailscale 网页后台开启 MagicDNS 与 HTTPS 证书
-1. 浏览器打开 Tailscale 管理台 DNS 页面：[https://login.tailscale.com/admin/dns](https://login.tailscale.com/admin/dns)
-2. 确认 **MagicDNS** 已开启（默认通常为开启状态）。
-3. 向下滚动找到 **HTTPS Certificates**，点击 **Enable HTTPS** 启用自动 HTTPS 证书签发。
-
-### 第 3 步：首次授权开启 Funnel
-1. 打开 PowerShell 运行以下命令，把本地 `47645` 端口映射到你的 Tailscale 固定 HTTPS 域名：
+1. **安装并登录 Tailscale**：去 [tailscale.com/download/windows](https://tailscale.com/download/windows) 下载安装（或运行 `winget install Tailscale.Tailscale`），托盘登录账号。终端跑 `tailscale status` 能看到本机名和 `100.x.x.x` IP 就说明连上了。
+2. **开启 MagicDNS 和 HTTPS**：打开 [Tailscale DNS 设置页](https://login.tailscale.com/admin/dns)，确认 MagicDNS 已开启，在页面下方点击 **Enable HTTPS**。
+3. **开启 Funnel 转发**：在 PowerShell 里执行：
    ```powershell
    tailscale funnel --bg 47645
    ```
-2. **如果是第一次使用 Funnel**，终端会打印一条类似 `https://login.tailscale.com/f/funnel?node=...` 的授权链接：
-   - 复制该链接在浏览器打开，点击 **Enable Funnel** 确认开启；
-   - 回到终端再执行一次 `tailscale funnel --bg 47645`。
-3. 检查是否生效：
-   ```powershell
-   tailscale funnel status
-   ```
-   如果看到类似下面的输出（带有 `(Funnel on)`），说明公网 HTTPS 固定域名已经就绪：
+   首次运行会打印一条 `https://login.tailscale.com/f/funnel?node=...` 的确认链接，在浏览器打开点 **Enable Funnel**，然后把上面命令再执行一遍。
+4. **确认生效**：运行 `tailscale funnel status`，看到类似下面带 `(Funnel on)` 的输出就可以了：
    ```text
-   https://<你的机器名>.<你的tailnet>.ts.net (Funnel on)
+   https://<机器名>.<你的tailnet>.ts.net (Funnel on)
    |-- / proxy http://127.0.0.1:47645
    ```
 
-### 第 4 步：一键启动并绑定到 Gemini 网页端
-1. 双击桌面上的 **`启动 Gemini Bridge.bat`**。脚本会自动检测到你的 `*.ts.net` 域名、确认 Funnel 转发在线，并把固定 MCP 地址 `https://<你的机器名>.<你的tailnet>.ts.net/mcp` 自动复制到剪贴板。
-2. 打开 [https://gemini.google.com/apps](https://gemini.google.com/apps)，点击 **`+ Custom`**（添加自定义连接器）：
-   - 名称可填 `Gemini Bridge`（与扩展设置保持一致）；
-   - 地址粘贴剪贴板里的 `https://<你的机器名>.<你的tailnet>.ts.net/mcp`；
-   - 点击连接并完成一次本机 OAuth 授权页面确认。
-3. 以后每次使用只需双击 **`启动 Gemini Bridge.bat`**（不用时直接关闭黑框即可，本机端口关闭后外部无法访问）。
-
-### 常用维护与排查命令
-- **查看当前 Funnel 转发状态**：`tailscale funnel status`
-- **彻底关闭 Funnel 暴露**（长期不用时可选）：`tailscale funnel off`
-- **提示 `Funnel is not enabled` / `ACL` 权限不足**：前往 [https://login.tailscale.com/admin/acls](https://login.tailscale.com/admin/acls)，确认 `nodeAttrs` 中包含 Funnel 权限（新账号按第 3 步终端给出的链接点击开启时，Tailscale 会自动帮你写入 ACL）。
-- **国内网络登录/连通提示**：Tailscale 节点连接本身通常可直连，但首次打开 `login.tailscale.com` 管理台或让 Google 服务器回调连接器时，请确保本机网络能稳定连通 Tailscale 协调服务器（通常无需将 `*.ts.net` 流量绕行高延迟节点）。
+日常排查命令：
+- 查看状态：`tailscale funnel status`
+- 长期不用时关闭公网转发：`tailscale funnel off`
+- 如果提示 ACL 权限不足，去 [Tailscale ACL 页面](https://login.tailscale.com/admin/acls) 检查 `nodeAttrs` 是否有 Funnel 权限（通过第 3 步链接开启的一般会自动写好）。
 
 ---
 
-## 可选高级环境变量（在 `start-bridge.ps1` 中配置）
+## 常见用法示例
+
+装好后点网页底栏的「小书本」图标可以看到内置模板，也可以直接用自然语言让 Gemini 调用：
+
+- **读剪贴板**：复制一段报错日志或 `Win+Shift+S` 截完图后直接发：`读一下我剪贴板里的内容，帮我定位原因，把修复后的代码写回剪贴板`。
+- **读本地办公文档**：`用 machine_parse_doc 读一下桌面上的 报告.docx，帮我核对数据并整理一份修改版写回桌面`。
+- **改代码并验证**：`先用 machine_inspect 看一下这个项目的结构，再用 machine_pipeline 把需求改完并跑一遍测试`。
+- **前端页面检查**：`启动本地前端服务，用 web_audit 检查一下有没有白屏、Console 报错、横向溢出或裂图，有问题直接修完复测`。
+- **长对话压缩续接**：上下文占用高的时候点底栏水位条 -> 保存检查点（`/compact`），新开一个对话再点「新对话续接最新检查点」。
+
+---
+
+## 常用设置与环境变量
+
+大部分常用开关（例如 **免会话编号 / 关闭 `GB-...` 凭证**、**自动续挂 `@`**、**授权提示音**、**Gemini 连接名称**、**权限模式**）都可以直接在网页桥接面板或扩展设置里改，重启后自动保留。
+
+如果需要细调启动行为，可以编辑安装目录下的 `start-bridge.ps1`：
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :---: | :--- |
-| `GEMINI_BRIDGE_APPROVAL_WAIT_SECONDS` | `15` | 点击「允许一次」的同轮等待秒数（建议 ≤ 15s 以防触发网页端 60s 超时） |
-| `GEMINI_BRIDGE_DISABLE_SESSION_TICKETS` | `1` | 设为 `1` 关闭输入框自动注入「会话编号：GB-...」，使用清爽全局权限模式 |
-| `GEMINI_BRIDGE_WEB_BROWSER_BIN` | 自动探测 | 指定本机 Chrome / Edge 路径供 `web_audit` 复用（零额外下载 Chromium） |
-| `GEMINI_BRIDGE_ENABLE_CODEX` | 未开启 | 若本机装有 OpenAI Codex CLI 并希望点名调用（`codex_run`），设为 `1` 即可启用 |
+| `GEMINI_BRIDGE_APPROVAL_WAIT_SECONDS` | `15` | 点击「允许一次」后的同轮等待秒数，不建议超过 15 秒 |
+| `GEMINI_BRIDGE_DISABLE_SESSION_TICKETS` | `1` | 默认关闭输入框的「会话编号：GB-...」注入；若已在 UI 设置里切过开关，以 UI 保存的设置为准 |
+| `GEMINI_BRIDGE_WEB_BROWSER_BIN` | 自动探测 | 指定供 `web_audit` 复用的 Chrome / Edge 路径 |
+| `GEMINI_BRIDGE_ENABLE_CODEX` | 未开启 | 设为 `1` 后暴露本机 OpenAI Codex CLI 工具（`codex_run`） |
 
 ---
 
-## 安全、防风控建议与免责声明
+## 安全与使用须知
 
-### 1. 降低平台风控风险的推荐用法
-- **走标准协议，不启用自动点击**：后端严格采用标准远程 MCP over Streamable HTTP + OAuth 2.0，不抓包、不劫持接口、不绕过官方配额；**请保持扩展设置中的「自动跳过网页权限确认（`skipWebConsent`）」处于关闭状态**，避免产生非人工触发的合成点击行为。
-- **使用固定域名与稳定干净的代理 IP**：优先使用 Tailscale Funnel 固定域名，避免频繁更换 `*.trycloudflare.com` 临时地址反复触发连接器 OAuth 绑定；同时保持代理节点稳定、低复用，避免短时间频繁跨地区切换 IP。
-- **控制调用节奏与重要账号隔离**：请按正常开发节奏使用，避免多窗口高并发或长时间无人值守高频连续调用；如主力谷歌账号绑定了关键个人/商业资产（核心 Gmail、Drive、GCP、Google Pay 等），建议谨慎评估或使用独立工作账号隔离使用。
-- **妥善保管个人端点**：**本工具仅限个人本机自用，严禁将个人固定 MCP 地址、Tailscale 域名或 OAuth 授权链接分享给他人**；不使用时建议关闭启动窗口。
-
-### 2. 本地系统硬性保护
-- `machine_ops` 物理拒绝修改/移动/删除盘符根目录（`C:\`、`D:\` 等）、`C:\Windows`、`Program Files`、`ProgramData`、`C:\Users`、用户家目录根与 Bridge 自身凭据目录；批量删除默认进入 Windows 回收站。
-- 涉及文件写入、覆盖、删除或本机命令执行前，请务必在审批卡片中仔细核对路径与命令内容；大范围清理文件时建议切换至「审批模式」。
-
-### 3. 免责声明（Disclaimer）
-1. **非官方独立项目**：本项目为开源社区个人维护的第三方工具，与 Google LLC、Gemini 或 Antigravity 官方不存在任何隶属、合作、认可或授权关系。
-2. **合规与账号风险自担**：任何第三方浏览器扩展或自定义连接器均可能受到目标平台前端改版、服务条款调整或风控策略变化的影响。使用者应自行确保其使用方式符合所在地区法律法规以及 Google / Gemini、Tailscale 等相关平台的服务条款（ToS）。**严禁将本项目用于批量自动化刷请求、绕过配额、账号滥用或任何违规用途。因使用本项目引发的任何账号限流、功能受限、人机校验或封禁等后果，均由使用者自行承担，作者与贡献者不承担任何责任。**
-3. **本机数据与操作风险自担**：本工具具备本机文件读写、编辑及终端命令执行能力，所有高权限操作均依赖使用者在本机主动授权放行。因使用者误授权、配置不当、暴露隧道地址或模型输出偏差导致的本机文件丢失、数据损坏、隐私泄露或系统异常，均由使用者自行承担全部责任。
-4. **按「现状」提供**：本项目依据 [MIT License](LICENSE) 按「现状（AS-IS）」免费开源提供，不附带任何明示或暗示的适用性、稳定性、安全性或持续可用性担保。下载、安装或使用本项目即视为您已完整阅读、理解并同意上述全部条款。
+1. **为什么首次配对必须本机确认**：Tailscale Funnel 会把本地端口映射到公网 HTTPS 地址。OAuth 授权页绝不能做成自动放行，必须由机主在本机用 `配对与修复.bat` 输入配对码确认，避免公网扫描或他人误触发授权。
+2. **关于网页端风控**：
+   - 后端只走标准远程 MCP + OAuth 2.0，不抓包也不绕过官方配额。
+   - 建议保持设置里的「自动跳过网页权限确认（`skipWebConsent`）」为**关闭**状态，由人工点击确认。
+   - 尽量使用固定的 Tailscale 域名和稳定的网络节点，不要高并发刷请求，也不要把个人的 MCP 地址或授权链接发给别人。不用时关掉黑框窗口即可。
+3. **本机操作风险**：高权限的文件写入、删除和终端命令都需要你在本机授权。清理文件或跑陌生脚本前请看清审批卡片里的路径和命令。
+4. **免责声明**：本工具按 [MIT License](LICENSE) 按现状（AS-IS）提供。因违反目标平台服务条款、误授权、暴露个人端点或模型输出错误导致的账号限制、数据丢失或其他损失，需由使用者自行承担。
 
 ---
 
-## 测试验证
+## 本地测试
+
+在仓库根目录执行：
 
 ```powershell
-# 前端扩展回归测试
+# 前端扩展测试
 node extension/test_frontend.mjs
 
-# 后端全机插件与 Google Schema 兼容性守卫测试
+# 后端测试
+python -m unittest discover -s backend/tests -p "test_*.py" -v
+
+# 全机插件与 MCP Schema 兼容性测试
 python -m unittest discover -s plugins/machine/tests -p "test_*.py" -v
 ```
 
+---
+
 ## License
 
-基于 [MIT License](LICENSE) 开源。原项目版权归 [Sword-New-New](https://github.com/Sword-New-New/Gemini-Bridge) 所有，增强模块与文档版权归 SDAS123F 所有。
+[MIT License](LICENSE)
+
+原项目版权归 [Sword-New-New](https://github.com/Sword-New-New/Gemini-Bridge) 所有，增强部分版权归 SDAS123F 所有。
