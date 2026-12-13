@@ -6235,6 +6235,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     {
       cat: "code",
+      title: "内置浏览器可视化操控网页",
+      desc: "弹出独立隔离的内置浏览器窗口（保留独立登录态，不碰主 Chrome），按 @e1/@e2 编号批量点击、填表、切标签页并高亮反馈；遇验证码或登录自动暂停交由你手动操作。",
+      prompt: "用 browser_open 打开 https://github.com/trending，查看页面上的热门项目并整理前 5 个的简介和链接；需要点进详情页时用 browser_act 操作",
+    },
+    {
+      cat: "code",
       title: "前端页面自动检查（web_audit）",
       desc: "复用本机 Chrome / Edge 检查页面白屏、Console 报错、请求失败、横向溢出和裂图。",
       prompt: "启动当前前端项目并用 web_audit 检查有没有 Console 报错、横向溢出或裂图，有问题修完后复测",

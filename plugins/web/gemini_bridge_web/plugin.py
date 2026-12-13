@@ -15,12 +15,14 @@ from pydantic import BaseModel, Field, model_validator
 
 from gemini_bridge.permission_scope import Scope
 
+from .agent_browser import BuiltinBrowserManager, summarize_actions, validate_public_url
 from .browser import BrowserPool
 from .network import Origin
 
 RIGHT = "plugin:web"
 NEW_SESSION = {"web_screenshot", "web_open"}
-TOOLS = NEW_SESSION | {"web_interact", "web_audit", "web_close"}
+BUILTIN_TOOLS = {"browser_open", "browser_snapshot", "browser_act", "browser_tabs", "browser_close"}
+TOOLS = NEW_SESSION | {"web_interact", "web_audit", "web_close"} | BUILTIN_TOOLS
 WIDTH = Annotated[int, Field(ge=240, le=1920)]
 HEIGHT = Annotated[int, Field(ge=200, le=1600)]
 URL = Annotated[str, Field(min_length=1, max_length=4096)]
@@ -138,17 +140,56 @@ def cleanup_captures(output):
 @dataclass(frozen=True)
 class WebPlugin:
     id: str = "web"
-    name: str = "Web 预览与截图"
-    description: str = "在独立无头浏览器中查看本机开发网页、操作界面和读取错误。"
+    name: str = "内置浏览器与 Web 预览"
+    description: str = "提供独立可视化内置浏览器（隔离 Profile、@e1 元素操控、多标签页）以及本机前端开发验页与截图。"
     permission_key: str = "web"
     risk: str = "normal"
 
     def register_tools(self, ctx):
         mcp = ctx.mcp
         pool = BrowserPool()
+        builtin_browser = BuiltinBrowserManager(ctx.state)
         output = ctx.state / "web-captures"
 
+        def parse_actions_json(raw: str) -> list[dict]:
+            try:
+                parsed = json.loads(raw)
+            except Exception as exc:
+                raise ValueError(f"actions_json 不是合法 JSON：{exc}") from exc
+            if not isinstance(parsed, list) or not (1 <= len(parsed) <= 15):
+                raise ValueError("actions_json 必须是包含 1–15 个动作对象的 JSON 数组。")
+            for item in parsed:
+                if not isinstance(item, dict) or not str(item.get("action") or "").strip():
+                    raise ValueError("每个动作项必须是包含 `action` 字段的 JSON 对象。")
+                act = str(item["action"]).strip().lower()
+                if act in ("goto", "new_tab") and str(item.get("url") or "").strip():
+                    validate_public_url(str(item["url"]))
+            return parsed
+
         def resolve(resolver, cid, action, args):
+            if action in BUILTIN_TOOLS:
+                requested_project = args.get("project")
+                project, _, checkout = resolver.projects.select(requested_project)
+                if resolver.owner(checkout) != project:
+                    raise PermissionError("Built-in browser requires one registered project.")
+                if action == "browser_open":
+                    raw_url = str(args.get("url") or "").strip()
+                    detail = validate_public_url(raw_url) if raw_url else "内置浏览器起始页"
+                elif action == "browser_act":
+                    steps = parse_actions_json(str(args.get("actions_json") or ""))
+                    detail = summarize_actions(steps)
+                elif action == "browser_tabs":
+                    tab_act = str(args.get("action") or "list")
+                    raw_url = str(args.get("url") or "").strip()
+                    if raw_url:
+                        validate_public_url(raw_url)
+                    detail = f"标签页 {tab_act}" + (f" {raw_url}" if raw_url else "")
+                elif action == "browser_close":
+                    detail = "关闭内置浏览器" + ("（清空缓存）" if args.get("clear_profile") else "")
+                else:
+                    detail = "读取内置浏览器当前页面快照"
+                return Scope(project, (RIGHT,), [], f"{action} {detail}"[:1800])
+
             if action in NEW_SESSION or (action == "web_audit" and not args.get("browser_session_id")):
                 url = args.get("url")
                 if not url:
@@ -289,10 +330,104 @@ class WebPlugin:
             await pool.close(session)
             return {"browser_session_id": browser_session_id, "closed": True}
 
-        ctx.register_tools(TOOLS, resolve, protects_publish=TOOLS - {"web_close", "web_audit"})
+        # ---------- Antigravity-style Built-in Visible Browser Tools (flat Gemini-safe schema) ----------
+        agent_browser_write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+        agent_browser_read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+
+        async def format_builtin_reply(summary: dict, webp: bytes | None) -> list:
+            if webp is not None:
+                return [json.dumps(summary, ensure_ascii=False), Image(data=webp, format="webp")]
+            return [json.dumps(summary, ensure_ascii=False)]
+
+        @mcp.tool(annotations=agent_browser_write)
+        async def browser_open(
+            url: Annotated[str, Field(max_length=4096)] = "",
+            headless: bool = False,
+            width: WIDTH = 1280,
+            height: HEIGHT = 860,
+            include_screenshot: bool = True,
+            project: str | None = None,
+        ) -> list:
+            """Open or reuse the dedicated built-in visible browser window (isolated persistent profile, never touches the user's main Chrome). Navigate to any http/https URL (or leave empty for the welcome page), and return numbered interactive elements (@e1, @e2...), readable text preview, tab list, and a WebP screenshot (打开专属内置浏览器窗口并访问任意网页，返回 @e1/@e2 编号元素清单、正文摘要与实时截图)."""
+            cid, _, _ = ctx.current_call()
+            async with asyncio.timeout(35):
+                summary, webp = await builtin_browser.open_url(
+                    cid=cid,
+                    url=url,
+                    headless=headless,
+                    width=width,
+                    height=height,
+                    include_screenshot=include_screenshot,
+                )
+            return await format_builtin_reply(summary, webp)
+
+        @mcp.tool(annotations=agent_browser_read)
+        async def browser_snapshot(
+            include_screenshot: bool = True,
+            max_elements: Annotated[int, Field(ge=10, le=200)] = 100,
+            text_chars: Annotated[int, Field(ge=200, le=12000)] = 2500,
+            full_page: bool = False,
+            project: str | None = None,
+        ) -> list:
+            """Inspect the active tab of the built-in browser without performing actions. Returns fresh @e1/@e2 element refs, page text preview, tab list, human-handoff gate status (CAPTCHA/login/payment), and optional WebP screenshot (查看内置浏览器当前页面最新状态，适合用户手动登录或过完验证码后继续接力)."""
+            cid, _, _ = ctx.current_call()
+            async with asyncio.timeout(25):
+                summary, webp = await builtin_browser.snapshot(
+                    cid=cid,
+                    include_screenshot=include_screenshot,
+                    max_elements=max_elements,
+                    text_chars=text_chars,
+                    full_page=full_page,
+                )
+            return await format_builtin_reply(summary, webp)
+
+        @mcp.tool(annotations=agent_browser_write)
+        async def browser_act(
+            actions_json: Annotated[str, Field(min_length=2, max_length=24000)],
+            include_screenshot: bool = True,
+            project: str | None = None,
+        ) -> list:
+            """Execute 1 to 15 batched actions in the built-in browser and return fresh @e1/@e2 refs + screenshot. Pass a JSON array string in `actions_json`, e.g. `[{"action":"fill","ref":"e3","value":"hello","submit":true},{"action":"wait","ms":1000}]`. Supported actions: goto(url), click(ref|selector|text, double?), fill(ref|selector|text, value, submit?), type(ref|selector|text, value, submit?), press(key, ref?), select(ref|selector, value), hover(ref|selector|text), scroll(direction=down|up|top|bottom, amount?), wait(ms|text), back, forward, reload, new_tab(url?), switch_tab(index), close_tab(index?), extract(selector?, max_chars?). Pause and ask the user if `needs_human_action` is true (内置浏览器批量动作流水线，一次调用完成多步点击/填表/滚动/切页并高亮反馈)."""
+            cid, _, _ = ctx.current_call()
+            steps = parse_actions_json(actions_json)
+            async with asyncio.timeout(45):
+                summary, webp = await builtin_browser.run_actions(
+                    cid=cid,
+                    steps=steps,
+                    include_screenshot=include_screenshot,
+                )
+            return await format_builtin_reply(summary, webp)
+
+        @mcp.tool(annotations=agent_browser_write)
+        async def browser_tabs(
+            action: Literal["list", "switch", "new", "close"] = "list",
+            index: Annotated[int, Field(ge=0, le=50)] = 0,
+            url: Annotated[str, Field(max_length=4096)] = "",
+            project: str | None = None,
+        ) -> dict:
+            """List, switch, open, or close tabs in the built-in browser (管理内置浏览器多标签页)."""
+            cid, _, _ = ctx.current_call()
+            async with asyncio.timeout(25):
+                return await builtin_browser.manage_tabs(cid=cid, action=action, index=index, url=url)
+
+        @mcp.tool(annotations=agent_browser_write)
+        async def browser_close(
+            clear_profile: bool = False,
+            project: str | None = None,
+        ) -> dict:
+            """Close the built-in browser window. Keeps the isolated persistent profile (logins/cookies) by default; pass clear_profile=true to wipe it (关闭内置浏览器窗口，默认保留独立登录态)."""
+            async with asyncio.timeout(20):
+                return await builtin_browser.close(clear_profile=clear_profile)
+
+        ctx.register_tools(
+            TOOLS,
+            resolve,
+            protects_publish=TOOLS - {"web_close", "web_audit", "browser_tabs", "browser_close"},
+        )
         ctx.generated_downloads(self.permission_key, output)
         ctx.cleanup.append(partial(cleanup_captures, output))
         ctx.shutdown.append(pool.shutdown)
+        ctx.shutdown.append(builtin_browser.shutdown)
 
 
 plugin = WebPlugin()

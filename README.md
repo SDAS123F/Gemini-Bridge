@@ -25,7 +25,7 @@
 - **看图与 OCR**：支持读取本机任意图片，自动压缩尺寸以减少上下文开销，并附带 Windows 离线 OCR 文本提取。
 - **办公文档解析**：支持通过 `machine_parse_doc` 直接读取 `.pdf`、`.docx`、`.xlsx`、`.pptx` 内容。
 - **剪贴板互通**：可直接读取 Windows 剪贴板里的文字或截图，也能把整理好的结果写回剪贴板。
-- **前端检查**：`web_audit` 复用本机已安装的 Chrome 或 Edge（不额外下载浏览器），检查白屏、Console 报错、网络失败请求、横向溢出和裂图。
+- **内置浏览器与前端检查**：新增独立可视化的内置浏览器（`browser_open`、`browser_snapshot`、`browser_act`、`browser_tabs`、`browser_close`），复用本机 Chrome/Edge 并使用完全隔离的持久化 Profile（`<安装目录>\browser-profile\`），支持 `@e1/@e2` 元素编号操控、操作蓝框高亮、多标签页、验证码/登录/支付页人工接管检测；原有 `web_audit` 继续支持本机开发页面体检。
 - **Skills 与 Codex**：可读取 `~/.agents/skills` 或 `~/.gemini/skills` 里的 `SKILL.md`；本机装了 OpenAI Codex CLI 的话，也可以通过环境变量按需开启 `codex_run`。
 
 ### 4. 页内体验与稳定性
