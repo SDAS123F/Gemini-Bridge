@@ -549,9 +549,9 @@ function makeDoc(...cards) {
   assert.equal(isWindowsPlatform({ platform: "Linux x86_64" }), false);
   assert.equal(
     formatInstallCommand({ isWindows: true, extId: "abcdefghijklmnopabcdefghijklmnop" }),
-    "pwsh -ExecutionPolicy Bypass -File scripts\\install.ps1 -ChromeId abcdefghijklmnopabcdefghijklmnop"
+    "abcdefghijklmnopabcdefghijklmnop"
   );
-  assert.equal(formatInstallCommand({ isWindows: true }), "pwsh -ExecutionPolicy Bypass -File scripts\\install.ps1");
+  assert.equal(formatInstallCommand({ isWindows: true }), "请到扩展管理页复制本扩展的 ID");
   assert.equal(sampleProjectPath(true), "D:\\path\\to\\project");
   assert.equal(sampleProjectPath(false), "/path/to/project");
 }

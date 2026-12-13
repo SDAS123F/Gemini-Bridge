@@ -151,18 +151,22 @@ if ($tailscaleOrigin) {
             Write-Host "[1/2] 检测到本机 Tailscale，正在确认 Funnel 转发 (443 -> 127.0.0.1:$port)..." -ForegroundColor Cyan
             # 首次授权时 CLI 可能等待网页确认，必须边读边显示两个输出流。
             $needsAuth = $false
+            $privateOnly = $false
             & $tailscaleExe funnel --bg $port 2>&1 | ForEach-Object {
                 $line = "$_"
                 Write-Host $line
                 if ($line -match 'https?://login\.tailscale\.com/|not\s+enabled|enable\s+funnel|access\s+denied|forbidden|^\s*(error|failed)\b') {
                     $needsAuth = $true
                 }
-                if ($line -match 'Available (on the internet|within your tailnet)|Funnel started|Funnel is running') {
+                if ($line -match 'Available within your tailnet') { $privateOnly = $true }
+                if ($line -match 'Available on the internet|Funnel started|Funnel is running') {
+                    $privateOnly = $false
                     $needsAuth = $false
                 }
             }
             $funnelExit = $LASTEXITCODE
             if ($funnelExit -eq 0 -and -not $needsAuth) {
+                if ($privateOnly) { Write-Warning '只检测到 tailnet 内网提示，请检查公网 Funnel 是否启用。' }
                 Write-Host '  Funnel 命令已完成，请确认上方地址可从公网访问。' -ForegroundColor Green
                 break
             }
@@ -174,23 +178,26 @@ if ($tailscaleOrigin) {
             }
         }
     }
-    try { Set-Clipboard -Value $mcpUrl } catch {}
+    try { Set-Clipboard -Value $mcpUrl -ErrorAction Stop; Write-Host '已复制 MCP 地址。' }
+    catch { Write-Warning '剪贴板不可用，请手动复制下面的地址。' }
     Write-Host "[2/2] 正在启动本机 MCP 服务（永久固定域名模式）..." -ForegroundColor Cyan
     Write-Host ''
     Write-Host '======================================================' -ForegroundColor Green
-    Write-Host '  [就绪] 你的永久固定 MCP 地址（已复制到剪贴板）：' -ForegroundColor Green
+    Write-Host '  MCP 地址（请等待下方服务实际启动完成后再配对）：' -ForegroundColor Green
     Write-Host "  $mcpUrl" -ForegroundColor White
     Write-Host '======================================================' -ForegroundColor Green
     Write-Host '  - 首次配对后，以后重启电脑再双击本图标即可直接用' -ForegroundColor Gray
     Write-Host '  - 使用期间请保持本窗口开启；不用时按 Ctrl+C 或点 × 关闭' -ForegroundColor Gray
     Write-Host '======================================================' -ForegroundColor Green
     Write-Host ''
+    Write-Host '  网页出现配对码后，双击「配对与修复.bat」，选择 1。' -ForegroundColor Cyan
     & $bridgeExe serve --origin $tailscaleOrigin --port $port
 } elseif (Get-Command cloudflared -ErrorAction SilentlyContinue) {
     Write-Host '[模式] 启用 Cloudflare 免费公网隧道...' -ForegroundColor Cyan
     Write-Host '  - 启动后会打印一个 https://xxxx.trycloudflare.com/mcp 地址，复制到 Gemini 即可配对' -ForegroundColor Gray
     Write-Host '  - 想要重启后地址永不变，推荐安装 Tailscale 并开启 Funnel（完全免费）' -ForegroundColor Gray
     Write-Host ''
+    Write-Host '  网页出现配对码后，双击「配对与修复.bat」，选择 1。' -ForegroundColor Cyan
     & $bridgeExe tunnel
 } else {
     Write-Host '[提示] 未检测到 Tailscale 或 cloudflared 公网隧道工具！' -ForegroundColor Yellow

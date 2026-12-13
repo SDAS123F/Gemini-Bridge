@@ -121,12 +121,21 @@ foreach ($inputDir in @($extSrc, (Join-Path $srcDir 'backend'), (Join-Path $srcD
     }
 }
 if ((Test-Path -LiteralPath $baseDir) -and (Get-ChildItem -LiteralPath $baseDir -Force | Select-Object -First 1) -and
+    -not (Test-Path -LiteralPath (Join-Path $baseDir '.bridge-installing') -PathType Leaf) -and
     -not (Test-Path -LiteralPath (Join-Path $venvDir 'pyvenv.cfg'))) {
     throw '请使用空目录或已有的 Gemini Bridge 安装目录，避免覆盖其他文件。'
 }
-foreach ($dir in $baseDir,$checkpointsDir,$memoryDir,$bridgeSrc,$extDest) {
+[IO.Directory]::CreateDirectory($baseDir) | Out-Null
+$marker = Join-Path $baseDir '.bridge-installing'
+[IO.File]::WriteAllText($marker,'Gemini Bridge setup')
+foreach ($dir in $checkpointsDir,$memoryDir,$bridgeSrc,$extDest) {
     [IO.Directory]::CreateDirectory($dir) | Out-Null
 }
+$tempDir = Join-Path $baseDir 'temp'
+[IO.Directory]::CreateDirectory($tempDir) | Out-Null
+$env:TEMP = $tempDir
+$env:TMP = $tempDir
+Write-Host "  临时安装文件：$tempDir"
 # 覆盖包内文件，不递归删除用户选择的目录。
 foreach ($part in 'backend','plugins\machine','plugins\web','extension\src') {
     $from = Join-Path $srcDir $part
@@ -140,7 +149,7 @@ Get-ChildItem -LiteralPath $extSrc -Force | Copy-Item -Destination $extDest -Rec
 Write-Host "  扩展固定目录（请在浏览器加载这个路径）：$extDest" -ForegroundColor Green
 
 Write-Host '[3/6] 创建独立 Python 虚拟环境并安装核心与增强插件（无额外缓存）...' -ForegroundColor Cyan
-if (-not (Test-Path -LiteralPath $venvPy)) {
+if (!(Test-Path -LiteralPath $venvPy) -or !(Test-Path -LiteralPath (Join-Path $venvDir 'Scripts\pip.exe'))) {
     & $pyHost -m venv $venvDir
     if ($LASTEXITCODE -ne 0) { throw '创建虚拟环境失败' }
 }
@@ -152,7 +161,7 @@ Pip-Install-Smart $venvPy @('--no-build-isolation', '-e', (Join-Path $bridgeSrc 
 # 同步 CLI 到 install/bin 并加入用户 PATH
 $bridgeVenvExe = Join-Path $venvDir 'Scripts\gemini-bridge.exe'
 $cliDir = Join-Path $installDir 'bin'
-New-Item -ItemType Directory -Force -Path $cliDir | Out-Null
+[IO.Directory]::CreateDirectory($cliDir) | Out-Null
 Copy-Item -Force -LiteralPath $bridgeVenvExe -Destination (Join-Path $cliDir 'gemini-bridge.exe')
 
 Write-Host '[4/6] 初始化默认工作区...' -ForegroundColor Cyan
@@ -172,35 +181,46 @@ Write-Host '  请现在打开 Chrome 或 Edge 地址栏输入：chrome://extensi
 Write-Host '  1. 开启右上角「开发者模式」' -ForegroundColor White
 Write-Host '  2. 点「加载已解压的扩展程序」，选择下面这个固定目录（已自动复制到剪贴板）：' -ForegroundColor White
 Write-Host "     $extDest" -ForegroundColor Green
-Write-Host '  3. 复制扩展卡片上显示的 32 位「ID」粘贴到下方并回车（留空可稍后手动绑定）：' -ForegroundColor White
+Write-Host '  3. 复制扩展卡片上显示的 32 位「ID」粘贴到下方并回车（输入 S 可稍后手动绑定）：' -ForegroundColor White
 try { Set-Clipboard -Value $extDest } catch {}
 Write-Host ''
-$extId = (Read-Host '请粘贴浏览器扩展 ID（32位小写字母）').Trim()
-if (-not $extId -and $previous -and $previous -ne $baseDir) {
-    Write-Warning '切换目录后旧的 Chromium 绑定仍可能指向原安装位置，请重新加载扩展并绑定 ID。'
-}
-if ($extId -and $extId -cnotmatch '^[a-p]{32}$') { throw '扩展 ID 格式错误' }
-if ($extId) {
+while ($true) {
+    $extId = (Read-Host '粘贴扩展 ID（32 位 a-p 小写字母），输入 S 明确跳过绑定').Trim()
+    if ($extId -eq 's') {
+        Write-Warning 'Chrome / Edge 尚未绑定。请稍后双击「配对与修复.bat」选择 2。'
+        break
+    }
+    if ($extId -cnotmatch '^[a-p]{32}$') {
+        Write-Warning 'ID 不正确，请从扩展详情页重新复制，不要输入配对码。'
+        continue
+    }
     & $bridgeBin install-host --chrome-id $extId
     if ($LASTEXITCODE -ne 0) { throw 'Native Host 注册失败' }
-    Write-Host "  已成功注册 Chrome/Edge Native Host：$extId" -ForegroundColor Green
-} else {
-    & $bridgeBin install-host
-    if ($LASTEXITCODE -ne 0) { throw 'Native Host 注册失败' }
-    Write-Host '  已跳过 Chrome ID（后续随时可运行 gemini-bridge install-host --chrome-id <ID> 补绑）' -ForegroundColor Yellow
+    Write-Host '已完成本机扩展注册，请刷新 Gemini 页面。' -ForegroundColor Green
+    break
 }
 
 Write-Host '[6/6] 生成启动脚本与桌面快捷方式...' -ForegroundColor Cyan
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot 'start-bridge.ps1') -Destination (Join-Path $baseDir 'start-bridge.ps1')
-$desktopBat = Join-Path ([Environment]::GetFolderPath('Desktop')) '启动 Gemini Bridge.bat'
-$batLines = @(
-    '@echo off',
-    'setlocal DisableDelayedExpansion',
-    'chcp 65001 >nul',
-    'title Gemini Bridge（Antigravity 增强版）',
-    "powershell -NoProfile -ExecutionPolicy Bypass -File `"$baseDir\start-bridge.ps1`""
-)
-[System.IO.File]::WriteAllLines($desktopBat, $batLines, (New-Object System.Text.UTF8Encoding($false)))
+Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot '配对与修复.ps1') -Destination (Join-Path $baseDir '配对与修复.ps1')
+$desktop = [Environment]::GetFolderPath('Desktop')
+function New-BridgeLauncher([string]$Name,[string]$Script) {
+    $local = Join-Path $baseDir $Name
+    $lines = @('@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul',
+        ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $baseDir $Script) + '"'))
+    if ($Script -eq '配对与修复.ps1') { $lines += 'pause' } else { $lines += 'if errorlevel 1 pause' }
+    [IO.File]::WriteAllLines($local, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
+    try {
+        $dest = Join-Path $desktop $Name
+        Copy-Item -LiteralPath $local -Destination $dest -Force
+        return $dest
+    } catch {
+        Write-Warning "无法写入桌面，请使用安装目录中的入口：$local"
+        return $local
+    }
+}
+$desktopBat = New-BridgeLauncher '启动 Gemini Bridge.bat' 'start-bridge.ps1'
+$pairBat = New-BridgeLauncher '配对与修复.bat' '配对与修复.ps1'
 
 Write-Host ''
 Write-Host '==============================================================' -ForegroundColor Green
@@ -215,7 +235,7 @@ if ($LASTEXITCODE -ne 0) { throw '插件加载失败' }
 # 保留 PATH 中未展开的变量，清理默认位置及上次安装的 CLI。
 $oldBins = @($cliDir, (Join-Path $defaultBaseDir 'install\bin'))
 if ($previous) { $oldBins += $previous.TrimEnd('\') + '\install\bin' }
-$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 try {
     $rawPath = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     $other = $rawPath -split ';' | Where-Object {
@@ -226,7 +246,10 @@ try {
 foreach ($name in 'GEMINI_BRIDGE_STATE_DIR','GEMINI_BRIDGE_CHECKPOINT_DIR','GEMINI_BRIDGE_MEMORY_DIR') {
     [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name), 'User')
 }
-Write-Host '  安装完成。请重新打开终端和浏览器。' -ForegroundColor Green
+[IO.File]::Delete($marker)
+Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+if ($extId -eq 's') { Write-Warning '程序安装完成，Chrome / Edge 尚未绑定，请使用配对与修复选项 2。' }
+else { Write-Host '安装完成，请重新打开浏览器。' -ForegroundColor Green }
 Write-Host '  [目录总览]' -ForegroundColor Cyan
 Write-Host "   - 主目录与数据库 : $baseDir" -ForegroundColor White
 Write-Host "   - 程序与虚拟环境 : $installDir" -ForegroundColor White
@@ -234,7 +257,8 @@ Write-Host "   - 源码目录       : $bridgeSrc" -ForegroundColor White
 Write-Host "   - 浏览器扩展路径 : $extDest" -ForegroundColor White
 Write-Host "   - 记忆库与检查点 : $memoryDir  |  $checkpointsDir" -ForegroundColor White
 Write-Host "   - 默认工作区     : $defaultWs" -ForegroundColor White
-Write-Host "   - 桌面启动入口   : $desktopBat" -ForegroundColor White
+Write-Host "   - 服务启动入口   : $desktopBat" -ForegroundColor White
 Write-Host ''
-Write-Host '  下一步：双击桌面「启动 Gemini Bridge.bat」，详见「使用说明（先看我）.md」' -ForegroundColor Cyan
+Write-Host "   - 配对与修复入口 : $pairBat"
+Write-Host '  下一步：双击「启动 Gemini Bridge.bat」，出现网页配对码后双击「配对与修复.bat」，详见「使用说明（先看我）.md」' -ForegroundColor Cyan
 Write-Host '==============================================================' -ForegroundColor Green

@@ -8896,7 +8896,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const origin = dash?.service?.origin || "";
       const hasPublicOrigin = /^https:\/\//i.test(origin);
       introText = hasPublicOrigin
-        ? "本机服务已在线，还差最后一步：将 MCP 地址填入 Gemini 网页并在终端确认配对即可生效。"
+        ? "本机服务已在线，还差最后一步：将 MCP 地址填入 Gemini 网页并确认配对即可生效。"
         : "本机服务当前以纯本地模式运行（未配置公网 HTTPS 地址，OAuth 授权元数据仍指向本机）。请先停掉当前 serve 进程，再二选一用公网地址重启后再到 Gemini 网页贴入 /mcp 链接。";
       statusHint = hasPublicOrigin
         ? "状态：本机服务在线，等待首次连接配对"
@@ -8910,7 +8910,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             },
             {
               num: "2",
-              title: "按浏览器提示在终端确认配对码，完成后点下方重新检测",
+              title: "按浏览器提示确认配对码，完成后点下方重新检测",
               cmd: "gemini-bridge approve <浏览器显示的配对码>",
             },
           ]
@@ -8927,7 +8927,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             },
             {
               num: "3",
-              title: "按浏览器提示在终端确认配对码，完成后点下方重新检测",
+              title: "按浏览器提示确认配对码，完成后点下方重新检测",
               cmd: "gemini-bridge approve <浏览器显示的配对码>",
             },
           ];
@@ -8948,6 +8948,25 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         { num: "2", title: "登记允许 Gemini 访问的项目目录", cmd: `gemini-bridge add ${sampleProj}` },
         { num: "3", title: "同时启动本机服务与免费 HTTPS 隧道，贴入 Gemini", cmd: "gemini-bridge tunnel" },
       ];
+    }
+
+    if (win && !needsPair) {
+      introText = isOfflineOnly
+        ? "扩展已连接到本机助手，请启动服务并保持窗口开启。"
+        : "若尚未安装，请先完整解压并运行一键安装。请从安装目录加载扩展，勿加载压缩包内副本。";
+      steps = isOfflineOnly
+        ? [{ num: "1", title: "双击桌面或安装目录中的启动入口，等待服务启动", cmd: "启动 Gemini Bridge.bat", hint: true }]
+        : [{ num: "1", title: "复制当前扩展 ID，粘贴到安装器或「配对与修复.bat」选项 2", cmd: step1Cmd },
+           { num: "2", title: "完成绑定后启动服务，再刷新 Gemini 页面", cmd: "启动 Gemini Bridge.bat", hint: true }];
+    }
+    if (win && needsPair) {
+      for (const step of steps) {
+        if (step.cmd.startsWith("gemini-bridge approve")) {
+          step.title = "双击「配对与修复.bat」，选择 1，粘贴自己的配对码并确认";
+          step.cmd = "回到浏览器点击 Continue to application";
+          step.hint = true;
+        }
+      }
     }
 
     const wrap = el("div", { class: "gb-setup" }, [
@@ -8979,7 +8998,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]),
           el("div", { class: "gb-setup-cmd-row" }, [
             el("code", { class: "gb-setup-cmd", text: s.cmd }),
-            copyBtn,
+            ...(s.hint ? [] : [copyBtn]),
           ]),
         ])
       );

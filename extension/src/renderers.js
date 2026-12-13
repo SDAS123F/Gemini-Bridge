@@ -282,9 +282,7 @@ export function isWindowsPlatform(nav = globalThis.navigator) {
 
 export function formatInstallCommand({ isWindows = isWindowsPlatform(), extId = "" } = {}) {
   if (isWindows) {
-    return extId
-      ? `pwsh -ExecutionPolicy Bypass -File scripts\\install.ps1 -ChromeId ${extId}`
-      : "pwsh -ExecutionPolicy Bypass -File scripts\\install.ps1";
+    return extId || "请到扩展管理页复制本扩展的 ID";
   }
   return extId ? `bash scripts/install.sh --chrome-id ${extId}` : "bash scripts/install.sh";
 }
@@ -375,7 +373,7 @@ export function renderSetupGuide(state, handlers) {
     const hasPublicOrigin = /^https:\/\//i.test(origin);
     title = "配对 Gemini 网页连接";
     desc = hasPublicOrigin
-      ? "本机服务已在线，将 MCP 地址贴入 Gemini 网页并在终端确认配对码后点击重新检测即可。"
+      ? "本机服务已在线，将 MCP 地址贴入 Gemini 网页并确认配对码后点击重新检测即可。"
       : "本机服务当前以纯本地模式运行（未配置公网 HTTPS 地址，OAuth 元数据仍指向本机）。请先停掉当前 serve，再改用免费隧道或带 --origin 的反代方式重启后再配对。";
     steps = hasPublicOrigin
       ? [
@@ -424,6 +422,25 @@ export function renderSetupGuide(state, handlers) {
     ];
   }
 
+  if (win && !needsPair) {
+    title = "Windows 首次配置"; desc = isOfflineOnly
+      ? "扩展已连接到本机助手，请启动服务并保持窗口开启。"
+      : "若尚未安装，请先完整解压并运行一键安装。请从安装目录加载扩展，勿加载压缩包内副本。";
+    steps = isOfflineOnly
+      ? [{ num: "1", title: "双击桌面或安装目录中的启动入口，等待服务启动", cmd: "启动 Gemini Bridge.bat", hint: true }]
+      : [{ num: "1", title: "复制当前扩展 ID，粘贴到安装器或「配对与修复.bat」选项 2", cmd: hostCmd },
+         { num: "2", title: "完成绑定后启动服务，再刷新 Gemini 页面", cmd: "启动 Gemini Bridge.bat", hint: true }];
+  }
+  if (win && needsPair) {
+    for (const step of steps) {
+      if (step.cmd.startsWith("gemini-bridge approve")) {
+        step.title = "双击「配对与修复.bat」，选择 1，粘贴自己的配对码并确认";
+        step.cmd = "回到浏览器点击 Continue to application";
+        step.hint = true;
+      }
+    }
+  }
+
   const card = el("section", { class: "setup-card", "aria-label": "连接本机服务引导" }, [
     el("h3", { class: "setup-title", text: title }),
     el("p", { class: "setup-desc", text: desc }),
@@ -451,7 +468,7 @@ export function renderSetupGuide(state, handlers) {
         ]),
         el("div", { class: "setup-cmd-row" }, [
           el("code", { class: "setup-cmd", text: s.cmd }),
-          copyBtn,
+          ...(s.hint ? [] : [copyBtn]),
         ]),
       ])
     );

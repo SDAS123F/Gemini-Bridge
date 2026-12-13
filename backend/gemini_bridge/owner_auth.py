@@ -183,7 +183,8 @@ class OwnerAuth:
             '<meta charset="utf-8"><meta http-equiv="refresh" content="4">'
             '<h1>Waiting for approval on your computer</h1>'
             f'<p>Access: {self.scope_hint}</p><p>One-time request code: <code>{ticket}</code></p>'
-            '<p>Nothing is authorized until the local owner approves this code.</p>',
+            '<p>Nothing is authorized until the local owner approves this code.</p>'
+            '<p>Windows 整合包：只确认你本人刚发起的连接。复制上方配对码，双击本机「配对与修复.bat」，选择 1 并粘贴确认。请勿将配对码发送给其他人。</p>',
             headers=headers,
         )
 
