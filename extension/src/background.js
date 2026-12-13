@@ -7,6 +7,8 @@ import {
   cancelNote,
   chatTicket,
   checkRepoUpdate,
+  clearDesktopAlert,
+  consumeDesktopAlertFocus,
   readAttachmentChunk,
   refreshTunnel,
   removeWorkspace,
@@ -16,10 +18,12 @@ import {
   getDashboard,
   listActivity,
   listApprovals,
+  playNativeAlertSound,
   saveProjectPolicy,
   setBridgePreferences,
   setSessionMode,
   stopCall,
+  triggerDesktopAlert,
 } from "./api.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
@@ -31,10 +35,61 @@ try {
   ext?.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => {});
 } catch {}
 
-// 系统桌面审批弹窗映射：点击通知后直接切回对应 Gemini 标签页并聚焦窗口
+// 系统桌面审批弹窗映射：点击通知或原生置顶小窗的「切回 Gemini」后直接切回对应标签页并聚焦窗口
 const APPROVAL_NOTIF_PREFIX = "gb-approval:";
 const approvalNotifTargets = new Map(); // notifId -> { tabId, windowId, createdAt }
 const approvalNotifDedup = new Map(); // dedupKey -> timestamp
+let desktopFocusWatcher = null; // { timer, token, tabId, windowId, expiresAt, polling }
+
+function stopDesktopFocusWatcher() {
+  if (!desktopFocusWatcher) return;
+  clearInterval(desktopFocusWatcher.timer);
+  desktopFocusWatcher = null;
+}
+
+function focusTabAndWindow(tabId, windowId) {
+  if (typeof windowId === "number" && ext?.windows?.update) {
+    try {
+      Promise.resolve(ext.windows.update(windowId, { focused: true })).catch?.(() => {});
+    } catch {}
+  }
+  if (typeof tabId === "number" && ext?.tabs?.update) {
+    try {
+      Promise.resolve(ext.tabs.update(tabId, { active: true })).catch?.(() => {});
+    } catch {}
+  }
+}
+
+function startDesktopFocusWatcher(token, tabId, windowId, durationSec = 12) {
+  stopDesktopFocusWatcher();
+  if (!token || (typeof tabId !== "number" && typeof windowId !== "number")) return;
+  const expiresAt = Date.now() + Math.max(6, Math.min(35, Number(durationSec) + 4)) * 1000;
+  const watcher = { timer: null, token, tabId, windowId, expiresAt, polling: false };
+  watcher.timer = setInterval(async () => {
+    if (desktopFocusWatcher !== watcher) {
+      clearInterval(watcher.timer);
+      return;
+    }
+    if (Date.now() > watcher.expiresAt) {
+      stopDesktopFocusWatcher();
+      return;
+    }
+    if (watcher.polling) return;
+    watcher.polling = true;
+    try {
+      const res = await consumeDesktopAlertFocus(watcher.token);
+      if (res?.focus) {
+        stopDesktopFocusWatcher();
+        focusTabAndWindow(watcher.tabId, watcher.windowId);
+      }
+    } catch {
+      stopDesktopFocusWatcher();
+    } finally {
+      watcher.polling = false;
+    }
+  }, 450);
+  desktopFocusWatcher = watcher;
+}
 
 function pruneNotificationMaps(now = Date.now()) {
   for (const [k, ts] of approvalNotifDedup.entries()) {
@@ -236,6 +291,28 @@ async function handleOperation(message, sender) {
       }
       const title = String(message.title || "Gemini Bridge 等待授权").trim().slice(0, 80);
       const body = String(message.message || "有待确认的操作，点击此弹窗切回 Gemini 页面").trim().slice(0, 200);
+      const level = message.level === "high" ? "high" : "normal";
+      const playSound = message.silent === undefined ? Boolean(message.sound) : !Boolean(message.silent);
+      const tabId = typeof sender?.tab?.id === "number" ? sender.tab.id : null;
+      const windowId = typeof sender?.tab?.windowId === "number" ? sender.tab.windowId : null;
+
+      // 1. 优先拉起 Windows 原生置顶桌面小弹窗（浏览器外可见、不抢焦点、不受系统勿扰/Chrome 通知开关屏蔽）
+      try {
+        const nativeRes = await triggerDesktopAlert({
+          title,
+          message: body,
+          level,
+          sound: playSound,
+          duration: 12,
+        });
+        if (nativeRes?.shown) {
+          if (dedupKey) approvalNotifDedup.set(dedupKey, now);
+          if (nativeRes.token) startDesktopFocusWatcher(nativeRes.token, tabId, windowId, 12);
+          return { shown: true, mode: "native_desktop", id: nativeRes.token || null };
+        }
+      } catch {}
+
+      // 2. 降级回退至浏览器系统通知（非 Windows 或 Native Host 不可用时）
       const safeKey = dedupKey ? dedupKey.replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0, 72) : String(now);
       const notifId = `${APPROVAL_NOTIF_PREFIX}${force ? `test:${now}` : safeKey}`;
       const iconUrl = ext?.runtime?.getURL ? ext.runtime.getURL("icons/icon-128.png") : "icons/icon-128.png";
@@ -245,20 +322,27 @@ async function handleOperation(message, sender) {
         title,
         message: body,
         priority: 2,
-        silent: Boolean(message.silent),
+        silent: !playSound,
       });
       if (shown) {
         if (dedupKey) approvalNotifDedup.set(dedupKey, now);
-        approvalNotifTargets.set(notifId, {
-          tabId: typeof sender?.tab?.id === "number" ? sender.tab.id : null,
-          windowId: typeof sender?.tab?.windowId === "number" ? sender.tab.windowId : null,
-          createdAt: now,
-        });
+        approvalNotifTargets.set(notifId, { tabId, windowId, createdAt: now });
         pruneNotificationMaps(now);
       }
-      return { shown, id: shown ? notifId : null };
+      return { shown, mode: "browser_notification", id: shown ? notifId : null };
+    }
+    case "notify.sound": {
+      const level = message.level === "high" ? "high" : "normal";
+      try {
+        const res = await playNativeAlertSound(level);
+        return { played: Boolean(res?.played) };
+      } catch {
+        return { played: false };
+      }
     }
     case "notify.clear": {
+      stopDesktopFocusWatcher();
+      clearDesktopAlert().catch(() => {});
       const specificId = typeof message.id === "string" ? message.id : "";
       if (specificId && specificId.startsWith(APPROVAL_NOTIF_PREFIX)) {
         approvalNotifTargets.delete(specificId);

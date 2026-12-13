@@ -5361,7 +5361,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     skipWebConsent: false,
     // 需要授权时（本机审批卡 / 网页端确认卡）发出提示音
     approvalSound: true,
-    // 需要授权时弹出提醒（桌面右下角系统通知 + 页面右上角悬浮小弹窗）
+    // 需要授权时弹出桌面置顶小弹窗（浏览器外可见、不抢焦点）
     approvalPopup: true,
     // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
     autoRemention: true,
@@ -5444,8 +5444,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let approvalAudioCtx = null;
   let lastSoundPlayedAt = 0;
   let lastPopupShownAt = 0;
-  let approvalPopupEl = null;
-  let approvalPopupTimer = null;
   let approvalPopupActiveReal = false;
   let approvalsAlertSeeded = false;
   let webConsentAlertSeeded = false;
@@ -5532,74 +5530,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function dismissApprovalPopup(clearSystem = false) {
-    clearTimeout(approvalPopupTimer);
-    approvalPopupTimer = null;
-    approvalPopupEl?.remove?.();
-    approvalPopupEl = null;
     if (clearSystem) {
       approvalPopupActiveReal = false;
       if (typeof transport.clearApprovalNotifications === "function") {
         Promise.resolve(transport.clearApprovalNotifications()).catch(() => {});
       }
     }
-  }
-
-  function focusPendingApprovalFromPopup() {
-    state.cardMinimized = false;
-    state.webCardMinimized = false;
-    state.drawerTab = null;
-    dismissApprovalPopup(false);
-    renderAll();
-    try {
-      window.focus?.();
-      const target = cachedFound?.pill || findComposerPill(document)?.pill || topHost;
-      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-    } catch {}
-  }
-
-  function renderInPageApprovalPopup({ title, detail, level = "normal" }) {
-    if (destroyed || !document.body) return false;
-    dismissApprovalPopup(false);
-    const popup = el("div", {
-      class: "gb-approval-popup",
-      role: "alert",
-      "data-gb-approval-popup": "1",
-      "data-level": level === "high" ? "high" : "normal",
-      "data-theme": state.theme === "dark" ? "dark" : "light",
-    });
-    const dot = el("span", { class: "gb-approval-popup-dot", "aria-hidden": "true" });
-    const textWrap = el("div", { class: "gb-approval-popup-body" }, [
-      el("div", { class: "gb-approval-popup-title", text: title || "Gemini Bridge 等待授权" }),
-      el("div", { class: "gb-approval-popup-desc", text: detail || "有待确认的操作，请查看并决定是否放行。" }),
-    ]);
-    const goBtn = el("button", {
-      type: "button",
-      class: "gb-approval-popup-go",
-      "data-action": "focus-approval-popup",
-      text: "去查看",
-    });
-    goBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      focusPendingApprovalFromPopup();
-    });
-    const closeBtn = el("button", {
-      type: "button",
-      class: "gb-approval-popup-close",
-      "data-action": "close-approval-popup",
-      "aria-label": "关闭提醒",
-      text: "×",
-    });
-    closeBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      dismissApprovalPopup(false);
-    });
-    popup.append(dot, textWrap, el("div", { class: "gb-approval-popup-acts" }, [goBtn, closeBtn]));
-    document.body.append(popup);
-    approvalPopupEl = popup;
-    approvalPopupTimer = setTimeout(() => {
-      if (approvalPopupEl === popup) dismissApprovalPopup(false);
-    }, 10000);
-    return true;
   }
 
   function showApprovalPopup(options = {}) {
@@ -5619,8 +5555,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       options?.title || (level === "high" ? "高危操作等待授权" : "Gemini Bridge 等待授权")
     ).trim();
     const detail = String(
-      options?.detail || "有待确认的权限请求，点击即可回到当前对话处理。"
+      options?.detail || "有待确认的权限请求，点击即可切回当前对话处理。"
     ).trim();
+    const withSound = options?.sound !== undefined ? Boolean(options.sound) : (!force && state.approvalSound);
     lastPopupShownAt = now;
     if (!force) {
       approvalPopupActiveReal = true;
@@ -5637,15 +5574,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           message: detail,
           dedupKey,
           level,
-          silent: !state.approvalSound,
+          sound: withSound,
+          silent: !withSound,
           force,
         })
       ).catch(() => {});
+      return true;
     }
-    if (!document.hidden || force) {
-      renderInPageApprovalPopup({ title, detail, level });
-    }
-    return true;
+    return false;
   }
 
   function clearApprovalPopupIfIdle() {
@@ -5682,6 +5618,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const now = Date.now();
     if (!force && now - lastSoundPlayedAt < 1200) return false;
     const dedupKey = typeof options?.dedupKey === "string" ? options.dedupKey : "";
+    // 浏览器扩展模式优先走本机 Windows 原生音频，后台/最小化也能 100% 响亮发声
+    if (typeof transport.playNativeSound === "function") {
+      if (!force && dedupKey) {
+        try {
+          const stamp = JSON.parse(globalThis.localStorage?.getItem(SOUND_STAMP_KEY) || "null");
+          if (stamp?.key === dedupKey && now >= stamp.at && now - stamp.at < 15000) return false;
+        } catch {}
+      }
+      lastSoundPlayedAt = now;
+      if (!force && dedupKey) {
+        try { globalThis.localStorage?.setItem(SOUND_STAMP_KEY, JSON.stringify({ key: dedupKey, at: now })); } catch {}
+      }
+      Promise.resolve(transport.playNativeSound(level === "high" ? "high" : "normal")).catch(() => {});
+      return true;
+    }
     const ctx = ensureApprovalAudioContext();
     if (!ctx || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
       return false;
@@ -5836,23 +5787,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       '.gb-path-reveal-btn[data-state="ok"]{opacity:1;color:#1ea362;border-color:rgba(30,163,98,.48);background:rgba(30,163,98,.14);}' +
       '.gb-path-reveal-btn[data-state="error"]{opacity:1;color:#d93829;border-color:rgba(217,56,41,.48);background:rgba(217,56,41,.14);}' +
       '.gb-path-reveal-toast{position:fixed;z-index:2147483645;max-width:340px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:1.4;font-family:system-ui,-apple-system,sans-serif;color:#fff;background:rgba(20,24,33,.92);border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;}' +
-      '.gb-path-reveal-toast[data-tone="error"]{background:rgba(166,34,26,.95);border-color:rgba(255,180,170,.3);}' +
-      '@keyframes gbPopupIn{from{opacity:0;transform:translateY(-8px) scale(.97);}to{opacity:1;transform:translateY(0) scale(1);}}' +
-      '@keyframes gbPopupPulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.35);opacity:.55;}}' +
-      '.gb-approval-popup{position:fixed;top:18px;right:20px;z-index:2147483646;display:flex;align-items:center;gap:10px;max-width:360px;padding:11px 13px;border-radius:14px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:rgba(255,255,255,.97);color:#181d27;border:1px solid rgba(51,103,232,.28);box-shadow:0 12px 32px rgba(15,23,42,.18);animation:gbPopupIn .18s ease-out;backdrop-filter:blur(10px);}' +
-      '.gb-approval-popup[data-theme="dark"]{background:rgba(24,28,38,.96);color:#f1f5f9;border-color:rgba(99,145,255,.35);box-shadow:0 14px 36px rgba(0,0,0,.45);}' +
-      '.gb-approval-popup[data-level="high"]{border-color:rgba(217,56,41,.48);}' +
-      '.gb-approval-popup-dot{width:9px;height:9px;border-radius:999px;flex:0 0 auto;background:#3367e8;box-shadow:0 0 0 3px rgba(51,103,232,.2);animation:gbPopupPulse 1.4s ease-in-out infinite;}' +
-      '.gb-approval-popup[data-level="high"] .gb-approval-popup-dot{background:#d93829;box-shadow:0 0 0 3px rgba(217,56,41,.22);}' +
-      '.gb-approval-popup-body{min-width:0;flex:1 1 auto;}' +
-      '.gb-approval-popup-title{font-size:13px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-      '.gb-approval-popup-desc{font-size:11.5px;line-height:1.4;margin-top:2px;opacity:.76;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}' +
-      '.gb-approval-popup-acts{display:flex;align-items:center;gap:4px;flex:0 0 auto;}' +
-      '.gb-approval-popup-go{border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;background:#3367e8;color:#fff;white-space:nowrap;}' +
-      '.gb-approval-popup[data-level="high"] .gb-approval-popup-go{background:#d93829;}' +
-      '.gb-approval-popup-go:hover{filter:brightness(1.06);}' +
-      '.gb-approval-popup-close{border:0;background:transparent;color:inherit;opacity:.55;cursor:pointer;font-size:16px;line-height:1;padding:2px 5px;border-radius:6px;}' +
-      '.gb-approval-popup-close:hover{opacity:1;background:rgba(128,128,128,.16);}';
+      '.gb-path-reveal-toast[data-tone="error"]{background:rgba(166,34,26,.95);border-color:rgba(255,180,170,.3);}';
     (document.head || document.documentElement).append(hijackStyle);
   }
 
@@ -6335,8 +6270,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     {
       cat: "settings",
-      title: "提示音、弹窗提醒与检查更新",
-      desc: "可开启「需要授权时发出提示音」和「需要授权时弹出提醒」（桌面与页内双提醒）；休眠后隧道超时页内会提示一键刷新；设置底部可点「检查更新」升级增强版。",
+      title: "提示音、桌面弹窗与检查更新",
+      desc: "可开启「需要授权时发出提示音」（本机原生发声）和「需要授权时弹出桌面提醒」（浏览器外右下角置顶小窗，不抢焦点）；休眠后隧道超时页内会提示一键刷新；设置底部可点「检查更新」升级增强版。",
       prompt: "",
     },
     {
@@ -9825,7 +9760,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("div", { class: "gb-switch-title", text: "需要授权时发出提示音" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "本机审批卡或网页端「允许」确认弹出时响铃提醒（配合下方弹出提醒，切到别的软件也能听到系统提示音）",
+                  text: "走 Windows 本机音频发声，切到后台标签页、最小化浏览器或用别的软件也能听到",
                 }),
               ]),
             ]),
@@ -9846,25 +9781,27 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           setApprovalPopup(next);
           if (next) {
             showApprovalPopup({
-              title: "授权提醒弹窗已开启",
-              detail: "需要确认权限时会弹出此提醒，点桌面通知可直接切回当前对话。",
+              title: "桌面提醒弹窗已开启",
+              detail: "需要确认权限时会在屏幕右下角弹出此置顶小窗（浏览器外可见、不抢焦点）。",
+              sound: false,
               force: true,
             });
           }
-          showToast(next ? "已开启授权弹窗提醒" : "已关闭授权弹窗提醒", "info");
+          showToast(next ? "已开启桌面弹窗提醒" : "已关闭桌面弹窗提醒", "info");
           renderTop();
         });
         const popupTestBtn = el("button", {
           type: "button",
           class: "gb-btn-ghost",
           "data-action": "test-approval-popup",
-          title: "测试授权弹窗提醒",
+          title: "测试浏览器外桌面置顶弹窗",
           text: "测试",
         });
         popupTestBtn.addEventListener("click", () => {
           showApprovalPopup({
             title: "Gemini Bridge 等待授权（测试）",
-            detail: "需要授权时会像这样在页面右上角和系统右下角弹出提醒。",
+            detail: "需要授权时会在桌面右下角弹出此置顶小窗，切去别的软件也能看到。",
+            sound: state.approvalSound,
             force: true,
           });
         });
@@ -9875,10 +9812,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 svgIcon("popup", 13),
               ]),
               el("div", { class: "gb-switch-info" }, [
-                el("div", { class: "gb-switch-title", text: "需要授权时弹出提醒" }),
+                el("div", { class: "gb-switch-title", text: "需要授权时弹出桌面提醒" }),
                 el("div", {
                   style: "font-size:11px;color:var(--ink-muted);margin-top:2px;",
-                  text: "在系统右下角与页面右上角弹出小弹窗提醒，切去别的软件也能看到，点一下直接切回当前对话",
+                  text: "在屏幕右下角弹出浏览器外原生置顶小窗（不抢焦点、不受勿扰屏蔽），点「切回 Gemini」立刻跳回对话",
                 }),
               ]),
             ]),
@@ -11931,13 +11868,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const firstCard = newlyAlertableCards[0];
       const dedupKey = `web:${firstCard.fingerprint}`;
       const detail = firstCard.summary || firstCard.action || firstCard.appName || "Gemini 网页端请求确认工具调用";
-      playApprovalChime(hasRisky ? "high" : "normal", { dedupKey });
-      showApprovalPopup({
+      const popupTriggered = showApprovalPopup({
         level: hasRisky ? "high" : "normal",
         title: hasRisky ? "高危网页操作等待确认" : "Gemini 网页端等待授权",
         detail: newlyAlertableCards.length > 1 ? `${detail}（共 ${newlyAlertableCards.length} 项待确认）` : detail,
+        sound: state.approvalSound,
         dedupKey,
       });
+      // 若桌面弹窗已连带播放本机原生提示音，则不再重复播放避免重音；否则照常播放提示音
+      if (!popupTriggered || typeof transport.playNativeSound !== "function") {
+        playApprovalChime(hasRisky ? "high" : "normal", { dedupKey });
+      }
     }
     clearApprovalPopupIfIdle();
     if (nextSig !== prevSig) {
@@ -12371,13 +12312,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const firstItem = newlyPending[0];
           const dedupKey = `app:${firstItem.id}`;
           const detail = firstItem.summary || firstItem.action || "本机操作等待审批";
-          playApprovalChime(hasHigh ? "high" : "normal", { dedupKey });
-          showApprovalPopup({
+          const popupTriggered = showApprovalPopup({
             level: hasHigh ? "high" : "normal",
             title: hasHigh ? "高危本机操作等待审批" : "Gemini Bridge 等待审批",
             detail: newlyPending.length > 1 ? `${detail}（共 ${newlyPending.length} 项待处理）` : detail,
+            sound: state.approvalSound,
             dedupKey,
           });
+          if (!popupTriggered || typeof transport.playNativeSound !== "function") {
+            playApprovalChime(hasHigh ? "high" : "normal", { dedupKey });
+          }
         }
       }
       clearApprovalPopupIfIdle();
@@ -12659,6 +12603,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return;
     }
     clearTimeout(hiddenConsentTimer);
+    hiddenConsentTimer = null;
     const hadPending = pendingVisibleRescan;
     pendingVisibleRescan = false;
     syncAnchors(true);
@@ -12688,13 +12633,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const observer = new MutationObserver((records) => {
     if (document.hidden) {
       pendingVisibleRescan = true;
-      if (state.approvalSound || state.approvalPopup) {
-        clearTimeout(hiddenConsentTimer);
+      if ((state.approvalSound || state.approvalPopup) && !hiddenConsentTimer) {
+        // 使用节流而非防抖，避免后台流式输出持续重置定时器导致确认卡迟迟不被扫出
         hiddenConsentTimer = setTimeout(() => {
+          hiddenConsentTimer = null;
           if (!destroyed && document.hidden && (state.approvalSound || state.approvalPopup)) {
             scanWebConsent();
           }
-        }, 450);
+        }, 350);
       }
       return;
     }
@@ -12803,7 +12749,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (scanDomMcpActivity() ||
           state.dashboard?.activeCalls?.some((call) => call && isCurrentSessionItem(call)) ||
           getLegacyRunningApproval());
-      const delay = document.hidden ? 6000 : busy ? 850 : 3000;
+      const delay = document.hidden
+        ? state.approvalSound || state.approvalPopup
+          ? 2500
+          : 6000
+        : busy
+          ? 850
+          : 3000;
       liveTimer = setTimeout(async () => {
         if (destroyed) return;
         const nowTs = Date.now();
@@ -12824,6 +12776,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           });
         }
         const allowPoll = !document.hidden || state.approvalSound || state.approvalPopup;
+        if (document.hidden && allowPoll) {
+          scanWebConsent();
+        }
         if (allowPoll && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
         }
@@ -12889,6 +12844,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearTimeout(dotAbsorbTimer);
     clearTimeout(islandHoverTimer);
     clearTimeout(hiddenConsentTimer);
+    hiddenConsentTimer = null;
     clearInterval(countdownTimer);
     try {
       Promise.resolve(approvalAudioCtx?.close?.()).catch(() => {});

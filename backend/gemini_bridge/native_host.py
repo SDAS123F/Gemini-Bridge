@@ -18,6 +18,12 @@ from .settings import read_json, session_tickets_disabled, state_dir, state_lock
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
 from .self_updater import RollbackError, apply_plus_update, check_plus_update
+from .desktop_alert import (
+    clear_desktop_alert,
+    consume_focus_request,
+    play_native_chime,
+    trigger_desktop_alert,
+)
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
@@ -214,6 +220,10 @@ def dispatch(request, directory=None):
         "repo.apply_update": {"downloadUrl"},
         "tunnel.refresh": set(),
         "settings.set": {"disableSessionTickets"},
+        "ui.desktop_alert": {"title", "message"},
+        "ui.desktop_alert_clear": set(),
+        "ui.desktop_alert_consume_focus": set(),
+        "ui.alert_sound": set(),
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -243,6 +253,12 @@ def dispatch(request, directory=None):
         fields[op] |= set(request) & {"mode", "cid", "from", "scope", "sessionPath"}
     if op == "session.ticket":
         fields[op] |= set(request) & {"draftToken", "lookupOnly"}
+    if op == "ui.desktop_alert":
+        fields[op] |= set(request) & {"level", "sound", "duration"}
+    if op == "ui.desktop_alert_consume_focus":
+        fields[op] |= set(request) & {"token"}
+    if op == "ui.alert_sound":
+        fields[op] |= set(request) & {"level"}
     if op == "approvals.list" and "cursor" in request:
         fields[op] = {"cursor"}
     if request.keys() != fields[op] | {"v", "op"}:
@@ -271,6 +287,40 @@ def dispatch(request, directory=None):
                 "requiresRestart": requires_restart,
                 "serviceOffline": store is None,
             }
+        elif op == "ui.desktop_alert":
+            title_val = request.get("title")
+            msg_val = request.get("message")
+            level_val = request.get("level", "normal")
+            sound_val = request.get("sound", False)
+            dur_val = request.get("duration", 12)
+            if (
+                not isinstance(title_val, str)
+                or not isinstance(msg_val, str)
+                or level_val not in ("normal", "high")
+                or type(sound_val) is not bool
+                or type(dur_val) is not int
+            ):
+                return error("invalid_request", "无效的桌面弹窗参数。")
+            data = trigger_desktop_alert(
+                directory,
+                title=title_val,
+                message=msg_val,
+                level=level_val,
+                sound=sound_val,
+                duration=dur_val,
+            )
+        elif op == "ui.desktop_alert_clear":
+            data = clear_desktop_alert(directory)
+        elif op == "ui.desktop_alert_consume_focus":
+            tok_val = request.get("token", "")
+            if not isinstance(tok_val, str):
+                return error("invalid_request", "无效的焦点查询参数。")
+            data = consume_focus_request(directory, expected_token=tok_val)
+        elif op == "ui.alert_sound":
+            level_val = request.get("level", "normal")
+            if level_val not in ("normal", "high"):
+                return error("invalid_request", "无效的提示音级别。")
+            data = play_native_chime(level_val)
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":

@@ -329,6 +329,23 @@ export const applyRepoUpdate = (downloadUrl, targetVersion = "") =>
 
 export const refreshTunnel = () => request("tunnel.refresh");
 
+export const triggerDesktopAlert = ({ title, message, level = "normal", sound = false, duration = 12 } = {}) =>
+  request("ui.desktop_alert", {
+    title: String(title || "Gemini Bridge 等待授权").slice(0, 80),
+    message: String(message || "有待确认的操作，点击切回 Gemini 处理。").slice(0, 220),
+    level: level === "high" ? "high" : "normal",
+    sound: Boolean(sound),
+    duration: Number.isInteger(duration) ? duration : 12,
+  });
+
+export const clearDesktopAlert = () => request("ui.desktop_alert_clear");
+
+export const consumeDesktopAlertFocus = (token = "") =>
+  request("ui.desktop_alert_consume_focus", token ? { token: String(token) } : {});
+
+export const playNativeAlertSound = (level = "normal") =>
+  request("ui.alert_sound", { level: level === "high" ? "high" : "normal" });
+
 export const setBridgePreferences = async (prefs) => {
   if (typeof prefs?.disableSessionTickets !== "boolean" || Object.keys(prefs).length !== 1) {
     throw Object.assign(new Error("无效的设置值。"), { code: "invalid_request" });

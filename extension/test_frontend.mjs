@@ -4333,7 +4333,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(sentNotifications.length, 0, "初始无待审批任务不应弹出提醒");
     assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null);
 
-    // 22A. 新到达待审批任务 -> 同时触发桌面通知与页内右上角小弹窗
+    // 22A. 新到达待审批任务 -> 触发浏览器外桌面弹窗，不在页面内注入冗余浮窗
     mockApprovals22 = [
       {
         id: "app_popup_1",
@@ -4347,14 +4347,14 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       },
     ];
     await ov22.refresh(false);
-    assert.equal(sentNotifications.length, 1, "新审批卡应触发系统通知");
+    assert.equal(sentNotifications.length, 1, "新审批卡应触发桌面外弹窗");
     assert.equal(sentNotifications[0].silent, true, "提示音关闭时通知应为静音");
-    assert.ok(doc22.body.querySelector('[data-gb-approval-popup="1"]'), "新审批卡应弹出页内小弹窗");
+    assert.equal(sentNotifications[0].sound, false, "提示音关闭时 sound 应为 false");
+    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "不应在浏览器页面内叠加冗余弹窗");
 
-    // 22B. 审批清空后 -> 自动收起页内弹窗并清理系统通知
+    // 22B. 审批清空后 -> 自动调用 clearApprovalNotifications 收起桌面小窗
     mockApprovals22 = [];
     await ov22.refresh(false);
-    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "无待审批后应自动收起页内小弹窗");
     assert.ok(clearCalls >= 1, "无待审批后应调用 clearApprovalNotifications");
 
     // 22C. 设置面板包含开关与测试按钮，关闭后不再弹出任何审批提醒
@@ -4368,12 +4368,11 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(popupToggle.getAttribute("aria-checked"), "true", "弹出提醒默认应开启");
 
     popupTestBtn.click();
-    assert.equal(sentNotifications.length, 2, "点击测试按钮应立即触发测试弹窗");
-    assert.ok(doc22.body.querySelector('[data-gb-approval-popup="1"]'), "点击测试按钮应显示页内测试小弹窗");
+    assert.equal(sentNotifications.length, 2, "点击测试按钮应立即触发桌面测试弹窗");
 
     popupToggle.click();
     assert.equal(savedPopupPref, false, "关闭弹出提醒应持久化为 false");
-    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "关闭开关应立即收起已有弹窗");
+    assert.ok(clearCalls >= 2, "关闭开关应立即清理现有桌面弹窗");
 
     await new Promise((r) => setTimeout(r, 1250));
     mockApprovals22 = [
@@ -4389,8 +4388,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       },
     ];
     await ov22.refresh(false);
-    assert.equal(sentNotifications.length, 2, "关闭弹出提醒后新审批卡不应再触发系统通知");
-    assert.equal(doc22.body.querySelector('[data-gb-approval-popup="1"]'), null, "关闭弹出提醒后不应显示页内小弹窗");
+    assert.equal(sentNotifications.length, 2, "关闭弹出提醒后新审批卡不应再触发桌面通知");
 
     ov22.destroy();
   } finally {

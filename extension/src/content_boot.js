@@ -196,6 +196,7 @@
     setApprovalPopup: (value) => storageSetRaw(APPROVAL_POPUP_KEY, Boolean(value)),
     onApprovalPopupChange: (listener) => storageOnChangeRaw(APPROVAL_POPUP_KEY, (v) => listener(v !== false)),
     notifyApproval: (payload = {}) => sendOp("notify.approval", payload).catch(() => ({ shown: false })),
+    playNativeSound: (level = "normal") => sendOp("notify.sound", { level }).catch(() => ({ played: false })),
     clearApprovalNotifications: (id = "") =>
       sendOp("notify.clear", id ? { id } : {}).catch(() => ({ cleared: 0 })),
   };

@@ -102,7 +102,20 @@ function isVisibleButton(node) {
     return false;
   }
   const rect = node.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+  if (rect.width > 0 && rect.height > 0) return true;
+  // 后台标签页或最小化窗口中，浏览器可能尚未为新挂载的确认卡计算布局盒：
+  // 仅当按钮明确位于原生确认卡组件内，且向上祖先链无 hidden/display:none/visibility:hidden 时放行识别
+  if (globalThis.document?.hidden && node.closest?.(DIRECT_CARD_SELECTOR)) {
+    let cur = node.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (cur.hidden) return false;
+      const st = getComputedStyle(cur);
+      if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+  return false;
 }
 
 function buttonText(node) {
