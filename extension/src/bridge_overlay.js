@@ -4678,7 +4678,24 @@ function dispatchSafeClick(elNode) {
   elNode.click();
 }
 
+function isGeminiGeneratingInDoc(doc) {
+  if (!doc?.querySelector) return false;
+  for (const sel of [
+    'button[aria-label*="Stop" i]',
+    'button[aria-label*="停止"]',
+    'model-response[aria-busy="true"]',
+  ]) {
+    const node = doc.querySelector(sel);
+    if (!node) continue;
+    const rect = typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : null;
+    if (!rect || isVisibleRect(rect, 8, 8)) return true;
+  }
+  return false;
+}
+
 function dismissFloatingMenus(doc) {
+  // Gemini 正在流式生成回答或等待工具调用时，向宿主页派发 Escape 可能触发原生「停止回答」快捷键，绝不发送
+  if (isGeminiGeneratingInDoc(doc)) return;
   const esc = makeKeyEvent("keydown", "Escape", "Escape", false);
   if (esc) {
     const target = doc.activeElement || doc.body;
@@ -6051,8 +6068,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   topShadow.append(topStyle, topRoot);
   bottomShadow.append(bottomStyle, bottomRoot);
 
-  // 阻止浮窗内输入框按键继续向宿主页冒泡（防止关闭态 Shadow DOM 触发宿主页快捷键抢焦点）
-  const isolateEditableKeys = (rootNode) => {
+  // 阻止浮窗内输入框按键与审批/交互点击向宿主页冒泡（防止触发 Gemini 全局快捷键或误触宿主页点击逻辑）
+  const isolateOverlayEvents = (rootNode) => {
     if (!rootNode?.addEventListener) return;
     const stopIfEditable = (ev) => {
       const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
@@ -6060,12 +6077,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ev.stopPropagation?.();
       }
     };
+    const stopBubble = (ev) => {
+      ev.stopPropagation?.();
+    };
     rootNode.addEventListener("keydown", stopIfEditable);
     rootNode.addEventListener("keypress", stopIfEditable);
     rootNode.addEventListener("keyup", stopIfEditable);
+    rootNode.addEventListener("click", stopBubble);
+    rootNode.addEventListener("pointerdown", stopBubble);
+    rootNode.addEventListener("pointerup", stopBubble);
+    rootNode.addEventListener("mousedown", stopBubble);
+    rootNode.addEventListener("mouseup", stopBubble);
   };
-  isolateEditableKeys(topRoot);
-  isolateEditableKeys(bottomRoot);
+  isolateOverlayEvents(topRoot);
+  isolateOverlayEvents(bottomRoot);
 
   let toastTimer = null;
   let pollTimer = null;
@@ -7624,6 +7649,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (state.connectorPicker || state.riskConfirm || state.drawerTab) return false;
     const dash = state.dashboard;
     if (!dash || dash?.service?.state !== "ready") return false;
+    // Gemini 正在生成回答、调工具或存在待处理审批/网页确认卡期间，严禁触碰输入框自动续挂 @（防中途误触停止）
+    if (
+      isGeminiGenerating(document) ||
+      state.domMcpCalling ||
+      activeApprovals().length > 0 ||
+      state.detectedConsentCards.length > 0 ||
+      (Array.isArray(dash?.activeCalls) && dash.activeCalls.some((c) => c && isCurrentSessionItem(c)))
+    ) {
+      return false;
+    }
     const curPath = location.pathname || "/";
     if (isHomeUrlPath(curPath)) return false;
     // 侧边栏刚切换对话后立刻点击输入框时，先同步一次路由状态，避免因 220ms 轮询延迟被误判跳过
@@ -12012,15 +12047,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function isGeminiGenerating(doc) {
-    for (const sel of [
-      'button[aria-label*="Stop" i]',
-      'button[aria-label*="停止"]',
-      'model-response[aria-busy="true"]',
-    ]) {
-      const node = doc.querySelector(sel);
-      if (node && isVisibleRect(node.getBoundingClientRect(), 8, 8)) return true;
-    }
-    return false;
+    return isGeminiGeneratingInDoc(doc);
   }
 
   function scanDomMcpActivity() {

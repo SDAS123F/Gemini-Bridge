@@ -224,8 +224,17 @@ class MockElement {
         return this.className.split(/\s+/).includes(s.slice(1));
       }
       if (s === "button") return this.tagName === "BUTTON";
-      const attrEq = s.match(/^\[([a-z0-9_-]+)="([^"]+)"\]$/i);
-      if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
+      const attrEq = s.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)="([^"]+)"\]$/i);
+      if (attrEq) {
+        if (attrEq[1] && this.tagName.toLowerCase() !== attrEq[1].toLowerCase()) return false;
+        return this.getAttribute(attrEq[2]) === attrEq[3];
+      }
+      const attrContains = s.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)\*="([^"]+)"(?:\s+i)?\]$/i);
+      if (attrContains) {
+        if (attrContains[1] && this.tagName.toLowerCase() !== attrContains[1].toLowerCase()) return false;
+        const val = String(this.getAttribute(attrContains[2]) ?? "");
+        return /\s+i\]$/i.test(s) ? val.toLowerCase().includes(attrContains[3].toLowerCase()) : val.includes(attrContains[3]);
+      }
       const attrOnly = s.match(/^\[([a-z0-9_-]+)\]$/i);
       if (attrOnly) return this.hasAttribute(attrOnly[1]);
       return this.tagName.toLowerCase() === s.toLowerCase();
@@ -4823,4 +4832,161 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui)");
+// ============================================================
+// 25. 防误中断回答保护：生成/审批中禁止自动续挂 @、生成中禁止派发 Escape、浮窗点击隔离冒泡
+// ============================================================
+{
+  const savedDoc25 = globalThis.document;
+  const savedLoc25 = globalThis.location;
+  const origWin25 = globalThis.window;
+  const origLocStorage25 = globalThis.localStorage;
+  const origSessStorage25 = globalThis.sessionStorage;
+
+  const store25 = new Map();
+  const makeStorage25 = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+  globalThis.localStorage = makeStorage25(store25);
+  globalThis.sessionStorage = makeStorage25(new Map());
+  globalThis.localStorage.setItem("gemini_bridge_activated_paths_v1", JSON.stringify(["/app/gen-guard-1"]));
+
+  const scene25 = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "");
+  const doc25 = scene25.doc;
+  const editor25 = scene25.editor;
+  const u25 = new MockElement("user-query", {}, "Gemini Bridge 把它变成动画");
+  doc25.body.children[0].append(u25);
+
+  const stopBtn25 = new MockElement("button", { "aria-label": "停止回答" });
+  stopBtn25._rect = { left: 960, top: 768, width: 36, height: 36, right: 996, bottom: 804 };
+  doc25.body.append(stopBtn25);
+
+  let escDispatchedCount = 0;
+  doc25.body.addEventListener("keydown", (ev) => {
+    if (ev?.key === "Escape") escDispatchedCount += 1;
+  });
+
+  globalThis.document = doc25;
+  globalThis.location = { origin: "https://gemini.google.com", pathname: "/app/gen-guard-1" };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let pendingApprovals25 = [];
+  let ov25 = null;
+  try {
+    ov25 = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        browserKind: "chromium",
+        defaultConnectorName: "Gemini Bridge",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.1.6", port: 47645 },
+          enforcement: "active",
+          capabilities: { command: true, workspaceAdd: true },
+          connections: [{ id: "conn_1", label: "Gemini Web" }],
+          projects: [{ id: "demo", path: "D:\\demo", isDefault: true, tasks: [] }],
+          plugins: [],
+          policies: [{ projectId: "demo", connectionId: "conn_1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+          pendingCount: pendingApprovals25.length,
+          activeCalls: [],
+          lastToolCall: null,
+          ownerNotes: [],
+        }),
+        listApprovals: async () => ({ items: pendingApprovals25 }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+      },
+      theme: "light",
+      shadowMode: "open",
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 25A. Gemini 正在生成回答（页面存在可见「停止回答」按钮）时，点输入框绝不能触发自动续挂 @
+    for (const fn of [...(doc25._listeners.get("click") ?? [])]) {
+      fn({ target: editor25, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 140));
+    assert.deepEqual(scene25.picked, [], "Gemini 正在生成回答时绝不应触发自动续挂 @");
+
+    // 25B. 即使生成中手动/异常触发 activateGeminiConnector 遇到超时（menu_timeout），也绝不能向页面派发 Escape 键
+    const noMenuDoc = makeDoc();
+    const noMenuPill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    noMenuPill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const noMenuEd = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    noMenuEd._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    noMenuPill.append(noMenuEd);
+    noMenuDoc.body.children[0].append(noMenuPill);
+    const noMenuStop = new MockElement("button", { "aria-label": "停止回答" });
+    noMenuStop._rect = { left: 960, top: 768, width: 36, height: 36, right: 996, bottom: 804 };
+    noMenuDoc.body.append(noMenuStop);
+    noMenuDoc.body.addEventListener("keydown", (ev) => {
+      if (ev?.key === "Escape") escDispatchedCount += 1;
+    });
+    const timeoutRes = await activateGeminiConnector({
+      doc: noMenuDoc,
+      pillEl: noMenuPill,
+      targetName: "Gemini Bridge",
+      timeoutMs: 60,
+      pollMs: 15,
+    });
+    assert.equal(timeoutRes.status, "menu_timeout");
+    assert.equal(escDispatchedCount, 0, "Gemini 正在生成回答时绝不能向宿主页派发 Escape 键（防止误触停止回答）");
+    globalThis.document = doc25;
+
+    // 25C. 移除停止按钮但存在待审批本机操作时，同样禁止自动续挂 @
+    stopBtn25.remove();
+    pendingApprovals25 = [{
+      id: "apr_guard_1",
+      status: "pending",
+      action: "machine_write",
+      projectId: "demo",
+      targets: ["D:\\demo\\a.svg"],
+      summary: "覆写文件",
+      allowOptions: [{ decision: "allow_all", label: "允许全部" }],
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    }];
+    await ov25.refresh(false);
+    editor25.value = "";
+    for (const fn of [...(doc25._listeners.get("click") ?? [])]) {
+      fn({ target: editor25, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 140));
+    assert.deepEqual(scene25.picked, [], "存在待确认审批卡期间绝不应触发自动续挂 @");
+
+    // 25D. 浮窗根容器应阻断点击冒泡，防止审批按钮点击穿透到宿主页监听器
+    const topRoot25 = doc25.querySelector('[data-gemini-bridge-host="top"]')?. _shadow?.querySelector(".gb-root");
+    assert.ok(topRoot25, "应挂载 topRoot");
+    let stopped25 = false;
+    for (const fn of [...(topRoot25._listeners.get("click") ?? [])]) {
+      fn({ stopPropagation() { stopped25 = true; } });
+    }
+    assert.equal(stopped25, true, "浮窗内点击事件应调用 stopPropagation 避免冒泡到 Gemini 宿主页");
+
+    // 25E. 审批结束且不在生成中时，点击空输入框恢复正常自动续挂 @
+    pendingApprovals25 = [];
+    await ov25.refresh(false);
+    editor25.value = "";
+    for (const fn of [...(doc25._listeners.get("click") ?? [])]) {
+      fn({ target: editor25, isTrusted: true });
+    }
+    await new Promise((r) => setTimeout(r, 320));
+    assert.deepEqual(scene25.picked, ["Gemini Bridge"], "回答与审批全部结束后点击空框应正常自动续挂 @");
+
+    ov25.destroy();
+  } finally {
+    ov25?.destroy?.();
+    globalThis.localStorage = origLocStorage25;
+    globalThis.sessionStorage = origSessStorage25;
+    globalThis.window = origWin25;
+    globalThis.document = savedDoc25;
+    globalThis.location = savedLoc25;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation)");
