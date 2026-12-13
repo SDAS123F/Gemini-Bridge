@@ -1,6 +1,6 @@
 # Gemini Bridge Plus
 
-基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.7`。
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.8`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
