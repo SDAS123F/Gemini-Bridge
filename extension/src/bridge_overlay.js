@@ -6920,7 +6920,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   const TOOL_LIMIT_RE =
     /(?:本轮工具调用次数已用完|工具调用次数已(?:用完|达上限|达到上限)|(?:reached|exceeded|hit)\s+(?:the\s+)?(?:maximum\s+)?tool\s*calls?\s*limit|maximum\s+number\s+of\s+tool\s+calls)/i;
-  let toolLimitAlertSeeded = false;
+  let toolLimitTrackedPath = location.pathname || "/";
+  let toolLimitArmedPath = null;
+  let toolLimitArmedLastNode = null;
+  let toolLimitArmedLastText = "";
+  let pendingHomeToolLimitArmAt = 0;
   const seenToolLimitKeys = new Set();
 
   function queryModelResponseNodes() {
@@ -6930,10 +6934,86 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return document.querySelectorAll("message-content");
   }
 
+  function syncToolLimitPath(curPath = location.pathname || "/") {
+    if (curPath === toolLimitTrackedPath) return;
+    const prevPath = toolLimitTrackedPath;
+    toolLimitTrackedPath = curPath;
+    toolLimitArmedLastNode = null;
+    toolLimitArmedLastText = "";
+    if (isHomeUrlPath(curPath)) {
+      toolLimitArmedPath = null;
+      return;
+    }
+    const now = Date.now();
+    const fromHomeSend =
+      isHomeUrlPath(prevPath) &&
+      ((pendingHomeToolLimitArmAt > 0 && now - pendingHomeToolLimitArmAt < 3 * 60 * 1000) ||
+        (homeSentAt > 0 && now - homeSentAt < 3 * 60 * 1000));
+    if (fromHomeSend) {
+      pendingHomeToolLimitArmAt = 0;
+      toolLimitArmedPath = curPath;
+    } else {
+      // 切进旧聊天记录默认不武装，避免旧历史消息异步渲染后误报弹窗和提示音
+      toolLimitArmedPath = null;
+    }
+  }
+
+  function armToolLimitOnUserSend() {
+    if (destroyed) return;
+    const curPath = location.pathname || "/";
+    syncToolLimitPath(curPath);
+    if (isHomeUrlPath(curPath)) {
+      pendingHomeToolLimitArmAt = Date.now();
+      return;
+    }
+    try {
+      const responses = queryModelResponseNodes();
+      const last = responses && responses.length > 0 ? responses[responses.length - 1] : null;
+      const txt = last ? String(last.textContent ?? "").trim() : "";
+      if (last && TOOL_LIMIT_RE.test(txt.slice(-400))) {
+        seenToolLimitKeys.add(`tool_limit:${curPath}#${responses.length}`);
+      }
+      toolLimitArmedPath = curPath;
+      toolLimitArmedLastNode = last;
+      toolLimitArmedLastText = txt;
+    } catch {
+      toolLimitArmedPath = curPath;
+      toolLimitArmedLastNode = null;
+      toolLimitArmedLastText = "";
+    }
+  }
+
+  function armToolLimitForActiveTurn(curPath = location.pathname || "/") {
+    if (destroyed) return;
+    syncToolLimitPath(curPath);
+    if (isHomeUrlPath(curPath)) return;
+    if (toolLimitArmedPath === curPath) return;
+    try {
+      const responses = queryModelResponseNodes();
+      const last = responses && responses.length > 0 ? responses[responses.length - 1] : null;
+      const txt = last ? String(last.textContent ?? "").trim() : "";
+      if (last && TOOL_LIMIT_RE.test(txt.slice(-400))) {
+        seenToolLimitKeys.add(`tool_limit:${curPath}#${responses.length}`);
+        toolLimitArmedLastNode = last;
+        toolLimitArmedLastText = txt;
+      } else {
+        toolLimitArmedLastNode = null;
+        toolLimitArmedLastText = "";
+      }
+    } catch {
+      toolLimitArmedLastNode = null;
+      toolLimitArmedLastText = "";
+    }
+    toolLimitArmedPath = curPath;
+  }
+
   function seedToolLimitAlerts() {
     if (destroyed) return;
-    toolLimitAlertSeeded = true;
     const curPath = location.pathname || "/";
+    toolLimitTrackedPath = curPath;
+    toolLimitArmedPath = null;
+    toolLimitArmedLastNode = null;
+    toolLimitArmedLastText = "";
     if (isHomeUrlPath(curPath)) return;
     try {
       const responses = queryModelResponseNodes();
@@ -6949,27 +7029,29 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function scanToolLimitInReply() {
     if (destroyed) return false;
     const curPath = location.pathname || "/";
-    if (isHomeUrlPath(curPath)) {
-      toolLimitAlertSeeded = true;
-      return false;
+    syncToolLimitPath(curPath);
+    if (isHomeUrlPath(curPath)) return false;
+    if (isGeminiGenerating(document) || state.domMcpCalling) {
+      armToolLimitForActiveTurn(curPath);
     }
     if (!state.approvalSound && !state.approvalPopup) return false;
     const dash = state.dashboard;
     if (!dash || dash?.service?.state !== "ready") return false;
     try {
       const responses = queryModelResponseNodes();
-      if (!responses || responses.length === 0) {
-        toolLimitAlertSeeded = true;
-        return false;
-      }
+      if (!responses || responses.length === 0) return false;
       const last = responses[responses.length - 1];
       const txt = String(last?.textContent ?? "").trim();
       const tail = txt.slice(-400);
       const matched = Boolean(tail && TOOL_LIMIT_RE.test(tail));
       const key = `tool_limit:${curPath}#${responses.length}`;
-      if (!toolLimitAlertSeeded) {
-        toolLimitAlertSeeded = true;
+      // 未武装（如刚打开或点进旧聊天记录）：历史消息无论何时加载出来，都仅静默记基线不提醒
+      if (toolLimitArmedPath !== curPath) {
         if (matched) seenToolLimitKeys.add(key);
+        return false;
+      }
+      // 刚发送完但新回复尚未挂载时，跳过发送前已存在的旧回复节点
+      if (toolLimitArmedLastNode && last === toolLimitArmedLastNode && txt === toolLimitArmedLastText) {
         return false;
       }
       if (!matched || seenToolLimitKeys.has(key)) return false;
@@ -8103,6 +8185,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const prevPath = lastPathname;
       lastPathname = curPath;
       ensureChatStartedAt(curPath);
+      syncToolLimitPath(curPath);
       const hadTunnelAlert = Boolean(state.tunnelAlert);
       state.tunnelAlert = null;
       state.autoRementionTurnKey = null;
@@ -11556,6 +11639,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.domMcpCalling = calling;
       renderBottom();
     }
+    if (generating || calling) {
+      armToolLimitForActiveTurn();
+    }
     return generating || calling;
   }
 
@@ -12295,6 +12381,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!webConsentAlertSeeded) {
       webConsentAlertSeeded = true;
     } else if (newlyAlertableCards.length > 0) {
+      armToolLimitForActiveTurn();
       const hasRisky = newlyAlertableCards.some((c) => Boolean(c.risky));
       const firstCard = newlyAlertableCards[0];
       const dedupKey = `web:${firstCard.fingerprint}`;
@@ -12739,6 +12826,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           if (isNew && a.status === "pending") newlyPending.push(a);
         }
         if (newlyPending.length > 0) {
+          armToolLimitForActiveTurn();
           const hasHigh = newlyPending.some((a) => isHighRiskItem(a));
           const firstItem = newlyPending[0];
           const dedupKey = `app:${firstItem.id}`;
@@ -12881,7 +12969,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const path = event.composedPath?.() ?? [event.target];
       const inOverlay = path.some((n) => n === topHost || n === bottomHost);
       if (!inOverlay) {
-        if (event.isTrusted === true && isHomeUrlPath() && isEditableElement(event.target)) persistHomeSentAt(Date.now());
+        if (event.isTrusted === true && path.some(isEditableElement)) {
+          if (isHomeUrlPath()) persistHomeSentAt(Date.now());
+          armToolLimitOnUserSend();
+        }
         commitPendingDraftActivation();
       }
       // 发送首条消息启动会话时，跟随输入框下滑动画贴身过渡
@@ -12940,11 +13031,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return;
     }
     const clickedBtn = target?.closest?.("button");
-    if (clickedBtn && (state.connectorDraftActive || isHomeUrlPath())) {
+    if (clickedBtn) {
       const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
       if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
-        if (event.isTrusted === true && isHomeUrlPath()) persistHomeSentAt(Date.now());
-        commitPendingDraftActivation();
+        if (event.isTrusted === true) {
+          if (isHomeUrlPath()) persistHomeSentAt(Date.now());
+          armToolLimitOnUserSend();
+        }
+        if (state.connectorDraftActive || isHomeUrlPath()) {
+          commitPendingDraftActivation();
+        }
       }
     }
     // 提前刷新停泊坐标接力（防止点击 <a> 发起新对话触发跨文档重载时丢掉起飞位置）

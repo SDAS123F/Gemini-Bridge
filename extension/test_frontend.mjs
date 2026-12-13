@@ -4438,14 +4438,14 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(clearCookieCalls, 1, "点击清空应调用 clearBrowserCookies");
 
-    // 22E. 本轮工具调用次数用完时复用桌面弹窗提醒（首扫历史不误报、新对话首条即触发、同一回复不重复）
+    // 22E. 本轮工具调用次数用完时复用桌面弹窗提醒（切进旧聊天记录不误报、真实发消息后才触发、同一回复不重复）
     const popupToggle22Re = topShadow22?.querySelector('[data-action="toggle-approval-popup"]');
     if (popupToggle22Re?.getAttribute("aria-checked") !== "true") popupToggle22Re.click();
     await new Promise((r) => setTimeout(r, 1250));
     const beforeLimitCount = sentNotifications.length;
     const limitReply = new MockElement("model-response", {}, "本轮工具调用次数已用完，请回复“继续”。");
     doc22.body.append(limitReply);
-    assert.equal(ov22.rescanToolLimit(), true, "新出现工具调用上限提示应立即触发桌面提醒（无需先手工 seed）");
+    assert.equal(ov22.rescanToolLimit(), true, "本轮刚发生过审批后新出现工具调用上限提示应立即触发桌面提醒");
     assert.equal(sentNotifications.length, beforeLimitCount + 1, "应复用 notifyApproval 弹出桌面提醒");
     assert.ok(sentNotifications.at(-1).title.includes("工具次数已用完"));
     const clearBeforeIdle = clearCalls;
@@ -4453,6 +4453,47 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await ov22.refresh(false);
     assert.equal(clearCalls, clearBeforeIdle, "工具次数上限通知弹窗不应被无审批轮询立刻误关闭");
     assert.equal(ov22.rescanToolLimit(), false, "同一条上限回复不应重复提醒");
+
+    // 22F. 点进旧聊天记录异步加载出含上限提示的历史消息 -> 绝对不能误弹窗
+    await new Promise((r) => setTimeout(r, 1250));
+    const beforeOldChatCount = sentNotifications.length;
+    globalThis.location.pathname = "/app/old-history-chat";
+    // 模拟 SPA 切换时旧 DOM 先被清空，随后异步加载出旧聊天记录
+    limitReply.remove();
+    assert.equal(ov22.rescanToolLimit(), false, "切入旧聊天空 DOM 时不应触发");
+    const oldHistoryReply = new MockElement("model-response", {}, "本轮工具调用次数已用完，请回复“继续”。");
+    doc22.body.append(oldHistoryReply);
+    assert.equal(ov22.rescanToolLimit(), false, "点进旧聊天记录异步渲染出历史上限提示时绝不应误报");
+    assert.equal(sentNotifications.length, beforeOldChatCount, "点进旧聊天记录不应产生新通知");
+
+    // 22G. 在该旧聊天里真正发送「继续」后：新回复挂载前不误报旧条，新回复出现后正常触发
+    const fakeEditor22 = new MockElement("div", { role: "textbox", contenteditable: "true" });
+    fakeEditor22.isContentEditable = true;
+    for (const fn of [...(doc22._listeners.get("keydown") ?? [])]) {
+      fn({ key: "Enter", shiftKey: false, isComposing: false, isTrusted: true, target: fakeEditor22, composedPath: () => [fakeEditor22] });
+    }
+    assert.equal(ov22.rescanToolLimit(), false, "刚按回车但新回复尚未出现时不应重复提醒旧的那条上限消息");
+    const nextLimitReply = new MockElement("model-response", {}, "本轮工具调用次数已用完，请回复“继续”。");
+    doc22.body.append(nextLimitReply);
+    assert.equal(ov22.rescanToolLimit(), true, "旧聊天里发完新消息后新出现的上限提示应正常触发桌面提醒");
+    assert.equal(sentNotifications.length, beforeOldChatCount + 1, "真实新上限提示应弹出 1 次桌面通知");
+
+    // 22H. 从首页发出首条消息跳转到新对话 -> 首条回复撞上限也正常触发
+    await new Promise((r) => setTimeout(r, 1250));
+    const beforeHomeCount = sentNotifications.length;
+    oldHistoryReply.remove();
+    nextLimitReply.remove();
+    globalThis.location.pathname = "/app";
+    ov22.rescanToolLimit();
+    const fakeSendBtn22 = new MockElement("button", { "aria-label": "发送消息" });
+    for (const fn of [...(doc22._listeners.get("click") ?? [])]) {
+      fn({ target: fakeSendBtn22, isTrusted: true });
+    }
+    globalThis.location.pathname = "/app/fresh-chat-from-home";
+    const firstTurnLimitReply = new MockElement("model-response", {}, "本轮工具调用次数已用完，请回复“继续”。");
+    doc22.body.append(firstTurnLimitReply);
+    assert.equal(ov22.rescanToolLimit(), true, "从首页发送首条消息跳转到新对话后撞上限应立即触发提醒");
+    assert.equal(sentNotifications.length, beforeHomeCount + 1, "首页首条消息撞上限应弹出 1 次桌面通知");
 
     ov22.destroy();
   } finally {
