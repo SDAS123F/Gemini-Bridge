@@ -1,5 +1,37 @@
 # Gemini Bridge Plus
 
+[English Overview](#english-overview) · [中文说明](#中文说明)
+
+> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.11`**.
+
+<a id="english-overview"></a>
+## English Overview
+
+**Gemini Bridge Plus** connects the Gemini web interface (`gemini.google.com`) to your local Windows machine over the standard **Model Context Protocol (MCP)** and **OAuth 2.0** (via Tailscale Funnel or `cloudflared`). It enables local file reading/writing, shell command execution, document parsing, and live frontend verification while keeping Gemini's native web search, Deep Research, and multimodal capabilities intact.
+
+*Disclaimer: Independent personal open-source project; not affiliated with Google, Gemini, or Antigravity.*
+
+### Key Enhancements Over Upstream (`v0.1.6`)
+- **System-Wide & Atomic Batched MCP Ops (`plugins/machine`)**: Cross-directory search, batched inspection/execution (`machine_inspect`, `machine_read_batch`, `machine_exec_batch`, `machine_pipeline`), and `machine_edit_batch` with `atomic=True` rollback, OS critical-directory guards, and Recycle Bin deletion safety.
+- **Context Meter, `/compact` Checkpoints & SQLite FTS5 Memory**: Real-time context usage estimation (`128K / 256K / 1M` thresholds), one-click `/compact` conversation checkpoints, automatic local work-ledger & `_workspace_anchor` injection, and a customizable SQLite FTS5 memory store with human-readable Markdown mirrors.
+- **Local Synergy & Isolated Browser Runtime**: Image reading with compression and Windows offline OCR, office document parsing (`.pdf`, `.docx`, `.xlsx`, `.pptx`), clipboard text/screenshot sync, an isolated persistent Chromium/Edge browser (`browser_open`, `browser_snapshot`, `browser_act`, `browser_tabs`, `browser_close` with human-takeover pauses on login/CAPTCHA/payment), `web_audit`, and optional `codex_run` integration.
+- **Windows UX & Reliability**: Native Windows audio + always-on-top desktop notifications for approvals and turn tool-call limits, multi-tab/multi-window auto-activation sync, Tailscale tunnel disconnect alerts, and one-click Windows installer & OAuth pairing scripts.
+
+### Quick Start & Tests (Windows)
+- **Requirements**: Windows 10/11, Python 3.11 or 3.12, Tailscale Funnel (recommended) or `cloudflared`, and Node.js 18+ (for building from source).
+- **Run tests locally**:
+  ```powershell
+  node extension/test_frontend.mjs
+  python -m unittest discover -s backend/tests -p "test_*.py" -v
+  python -m unittest discover -s plugins/machine/tests -p "test_*.py" -v
+  ```
+- See the [Releases page](https://github.com/SDAS123F/Gemini-Bridge/releases/latest) for pre-packaged Windows builds, or read the full documentation in Chinese below.
+
+---
+
+<a id="中文说明"></a>
+## 中文说明
+
 基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.11`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
