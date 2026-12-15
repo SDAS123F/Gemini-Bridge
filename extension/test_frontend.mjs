@@ -4989,4 +4989,177 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation)");
+// 26. 激活 MCP 鲁棒性回归（Issue #2：异步分批渲染 / 图标节点遮名 / focus 无关 option / @关键词过滤 / 芯片延迟落地）
+{
+  // 26A. @ 菜单分两批渲染：内置应用首帧即出现，自定义 MCP 晚 120ms 才渲染 -> 不应首帧早退报 not_found
+  {
+    const doc26a = makeDoc();
+    globalThis.document = doc26a;
+    const pill26a = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill26a._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed26a = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed26a._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    pill26a.append(ed26a);
+    doc26a.body.children[0].append(pill26a);
+
+    let menu26a = null;
+    ed26a.addEventListener("input", () => {
+      if (String(ed26a.value || "").startsWith("@") && !menu26a) {
+        menu26a = new MockElement("div", { role: "menu" });
+        menu26a._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
+        menu26a.append(makeMenuItem("Gmail, Email"), makeMenuItem("Google Keep, Notes"));
+        doc26a.body.append(menu26a);
+        setTimeout(() => {
+          if (!menu26a || !menu26a.isConnected) return;
+          const custom = makeMenuItem("Gemini Bridge");
+          custom.addEventListener("click", () => {
+            ed26a.value = "\ufeffGemini Bridge\ufeff ";
+            menu26a.remove();
+            menu26a = null;
+          });
+          menu26a.append(custom);
+        }, 120);
+      }
+    });
+
+    const res26a = await activateGeminiConnector({ doc: doc26a, pillEl: pill26a, targetName: "Gemini Bridge", timeoutMs: 1200 });
+    assert.equal(res26a.status, "activated", "自定义 MCP 晚于内置应用 120ms 渲染时也应等到并激活成功");
+    assert.equal(ed26a.value, "\ufeffGemini Bridge\ufeff ");
+  }
+
+  // 26B. 菜单项前置了带 class*="name" 的图标节点且出现在「查看所有关联应用」之后 -> 应跳过图标并命中真实连接名
+  {
+    const doc26b = makeDoc();
+    globalThis.document = doc26b;
+    const menu26b = new MockElement("div", { role: "menu" });
+    menu26b.append(makeMenuItem("Gmail, Email"), makeMenuItem("查看所有关联应用"));
+    const mcpItem = new MockElement("div", { role: "menuitem", "aria-label": "Gemini Bridge, Local workspace" });
+    mcpItem._rect = { left: 420, top: 400, width: 280, height: 36, right: 700, bottom: 436 };
+    const iconSpan = new MockElement("span", { class: "mat-icon icon-name" }, "extension");
+    const titleSpan = new MockElement("span", { class: "extension-title" }, "Gemini Bridge");
+    mcpItem.append(iconSpan, titleSpan);
+    menu26b.append(mcpItem);
+    doc26b.body.append(menu26b);
+
+    const parsed26b = extractConnectorMenuCandidates(doc26b);
+    const hit26b = parsed26b.all.find((it) => it.name === "Gemini Bridge");
+    assert.ok(hit26b, "parseMentionMenuItem 应跳过 mat-icon/icon-name 图标节点并提取真实标题 Gemini Bridge");
+  }
+
+  // 26C. editor.focus() 瞬间弹出无关 [role="option"] 建议项 -> 不应干扰 @ 菜单采集
+  {
+    const doc26c = makeDoc();
+    globalThis.document = doc26c;
+    const pill26c = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill26c._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed26c = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed26c._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    pill26c.append(ed26c);
+    doc26c.body.children[0].append(pill26c);
+
+    ed26c.focus = () => {
+      if (!doc26c.querySelector('[data-focus-popup="1"]')) {
+        const stray = new MockElement("div", { role: "option", "data-focus-popup": "1" }, "最近提示词建议");
+        stray._rect = { left: 360, top: 690, width: 240, height: 30, right: 600, bottom: 720 };
+        doc26c.body.append(stray);
+      }
+    };
+    let menu26c = null;
+    ed26c.addEventListener("input", () => {
+      if (String(ed26c.value || "").startsWith("@") && !menu26c) {
+        menu26c = new MockElement("div", { role: "menu" });
+        const item = makeMenuItem("Gemini Bridge");
+        item.addEventListener("click", () => {
+          ed26c.value = "\ufeffGemini Bridge\ufeff ";
+          menu26c.remove();
+          menu26c = null;
+        });
+        menu26c.append(item);
+        doc26c.body.append(menu26c);
+      }
+    });
+
+    const res26c = await activateGeminiConnector({ doc: doc26c, pillEl: pill26c, targetName: "Gemini Bridge", timeoutMs: 800 });
+    assert.equal(res26c.status, "activated", "focus() 弹出的无关 option 不应阻断真实 @ 菜单激活");
+  }
+
+  // 26D. 裸 '@' 仅展示内置应用、键入 '@Gemini Bridge' 后才过滤出目标，且点击后 80ms 才写入芯片 -> 应成功激活不误报 click_missed
+  {
+    const doc26d = makeDoc();
+    globalThis.document = doc26d;
+    const pill26d = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill26d._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed26d = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed26d.value = "帮我查一下目录";
+    ed26d._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    pill26d.append(ed26d);
+    doc26d.body.children[0].append(pill26d);
+
+    let menu26d = null;
+    const renderFilteredMenu = () => {
+      const val = String(ed26d.value || "");
+      if (!val.startsWith("@")) return;
+      if (menu26d) menu26d.remove();
+      menu26d = new MockElement("div", { role: "menu" });
+      if (/^@gemini\b/i.test(val) && !val.includes(" ")) {
+        const item = makeMenuItem("Gemini Bridge");
+        item.addEventListener("click", () => {
+          menu26d.remove();
+          menu26d = null;
+          // 模拟 Quill 菜单关闭后异步 80ms 才把 @Gemini 替换为 mention 芯片
+          setTimeout(() => {
+            ed26d.value = "\ufeffGemini Bridge\ufeff ";
+          }, 80);
+        });
+        menu26d.append(item);
+      } else {
+        menu26d.append(makeMenuItem("Gmail, Email"), makeMenuItem("Google Keep, Notes"));
+      }
+      doc26d.body.append(menu26d);
+    };
+    ed26d.addEventListener("input", renderFilteredMenu);
+
+    const res26d = await activateGeminiConnector({ doc: doc26d, pillEl: pill26d, targetName: "Gemini Bridge", timeoutMs: 1400 });
+    assert.equal(res26d.status, "activated", "裸 '@' 未列出时应自动追加关键词过滤并等待异步芯片落地");
+    assert.equal(ed26d.value, "\ufeffGemini Bridge\ufeff 帮我查一下目录", "激活成功后应完整保留用户原有正文");
+  }
+
+  // 26E. Gemini 新版 @ 菜单（View all connectors + 下方 Styles 图像风格区 + View all styles）-> 必须只识别出 Gemini Bridge，不把摄影风格混入自定义连接
+  {
+    const scene26e = makeGeminiMentionScene([
+      "Gmail, Email",
+      "Gemini Bridge",
+      "View all connectors",
+      "monochrome",
+      "goldenhour",
+      "motionblur",
+      "bluehour",
+      "nighttime",
+      "lightpatterns",
+      "directflash",
+      "vintagefilm",
+      "View all styles",
+    ]);
+    scene26e.editor.value = "@";
+    scene26e.editor.dispatchEvent({ type: "input" });
+    const parsed26e = extractConnectorMenuCandidates(scene26e.doc);
+    assert.deepEqual(
+      parsed26e.customApps.map((c) => c.name),
+      ["Gemini Bridge"],
+      "View all connectors 之后的 Styles 风格项绝不应混入 customApps"
+    );
+    scene26e.closeMenu();
+    scene26e.editor.value = "";
+    const autoRes26e = await activateGeminiConnector({
+      doc: scene26e.doc,
+      pillEl: scene26e.pill,
+      targetName: "TestNotExist",
+      timeoutMs: 800,
+    });
+    assert.equal(autoRes26e.status, "activated", "仅单个真实连接器时即便填错名也应自动识别并激活 Gemini Bridge");
+    assert.equal(autoRes26e.name, "Gemini Bridge");
+    assert.equal(autoRes26e.autoDetected, true);
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + mention_activation_hydration_filter_hardening)");

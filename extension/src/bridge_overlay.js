@@ -2677,7 +2677,8 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   flex: 1 1 auto;
   min-width: 0;
 }
-.gb-connector-inline-form .gb-btn-primary {
+.gb-connector-inline-form .gb-btn-primary,
+.gb-connector-inline-form .gb-btn-ghost {
   flex: none;
   white-space: nowrap;
 }
@@ -3928,6 +3929,12 @@ export const BUILTIN_GEMINI_APPS = new Set([
   "youtube",
   "youtube music",
   "verify ai",
+  "google ads",
+  "google flow",
+  "androiddevsummit",
+  "notebooklm",
+  "google home",
+  "google finance",
   "spotify",
   "whatsapp",
   "messages",
@@ -3947,16 +3954,28 @@ function normalizeConnectorName(value) {
 
 function isSkillFooterText(text) {
   const s = String(text ?? "").trim().toLowerCase();
-  return /^查看所有\s*skill/.test(s) || /^view all\s*skills?/.test(s) || /^see all\s*skills?/.test(s);
+  return (
+    /^查看所有\s*(?:skill|技能)/.test(s) ||
+    /^view all\s*skills?/.test(s) ||
+    /^see all\s*skills?/.test(s)
+  );
 }
 
 function isAppFooterText(text) {
   const s = String(text ?? "").trim().toLowerCase();
   return (
-    /^查看所有关联应用/.test(s) ||
-    /^查看所有应用/.test(s) ||
-    /^view all\s*(connected\s*)?(apps|extensions)/.test(s) ||
-    /^manage\s*(connected\s*)?(apps|extensions)/.test(s)
+    /^查看所有(?:关联|已链接|已連結)?(?:应用|應用程式|扩展程序|擴充功能|连接器|連接器)/.test(s) ||
+    /^管理(?:关联|已链接|已連結)?(?:应用|應用程式|扩展程序|擴充功能|连接器|連接器)/.test(s) ||
+    /^(?:view|see)\s+all\s*(?:connected\s*)?(?:apps|extensions|connectors)/.test(s) ||
+    /^manage\s*(?:connected\s*)?(?:apps|extensions|connectors)/.test(s)
+  );
+}
+
+function isOtherFooterText(text) {
+  const s = String(text ?? "").trim().toLowerCase();
+  return (
+    /^(?:view|see)\s+all\s+(?:styles?|gems?|tools?|prompts?)/.test(s) ||
+    /^查看所有\s*(?:风格|样式|風格|樣式|gem|工具)/.test(s)
   );
 }
 
@@ -3968,6 +3987,14 @@ function isNonConnectorMenuText(text) {
   return NON_CONNECTOR_MENU_RE.test(String(text ?? "").trim());
 }
 
+function isLikelyIconElement(node) {
+  if (!node) return false;
+  const tag = node.tagName?.toLowerCase() || "";
+  if (tag === "mat-icon" || tag === "svg" || node.getAttribute?.("aria-hidden") === "true") return true;
+  const cls = String(node.className || "").toLowerCase();
+  return /\bicon\b|mat-icon|material-icons|material-symbols/.test(cls);
+}
+
 export function parseMentionMenuItem(elNode) {
   if (!elNode) return null;
   const aria = (elNode.getAttribute?.("aria-label") || "").trim();
@@ -3977,14 +4004,37 @@ export function parseMentionMenuItem(elNode) {
 
   const isSkillFooter = isSkillFooterText(rawText) || isSkillFooterText(aria);
   const isAppFooter = isAppFooterText(rawText) || isAppFooterText(aria);
+  const isOtherFooter = isOtherFooterText(rawText) || isOtherFooterText(aria);
 
-  // 标题优先取显式标题元素，否则取首行（若首行含逗号描述，如 aria-label "Google Keep, This tool..." 则切首段）
+  // 收集多行/多标签候选名，避免图标 ligature（如 mat-icon.name）或附加徽章遮盖真实连接名
+  const altSet = new Set();
+  const addAlt = (raw) => {
+    const clean = normalizeConnectorName(raw);
+    if (clean) altSet.add(clean);
+  };
+  for (const src of [rawInner, aria]) {
+    if (!src) continue;
+    for (const line of String(src).split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      addAlt(trimmed);
+      const commaIdx = trimmed.search(/[,，]/);
+      if (commaIdx > 0) addAlt(trimmed.slice(0, commaIdx));
+    }
+  }
+
   let titleText = "";
-  const titleNode = elNode.querySelector?.(
+  const titleCandidates = elNode.querySelectorAll?.(
     '[class*="title"], [class*="name"], [data-test-id*="title"], [data-test-id*="name"], strong, h3, h4'
   );
-  if (titleNode) {
-    titleText = normalizeConnectorName(titleNode.textContent || "");
+  if (titleCandidates) {
+    for (const cand of titleCandidates) {
+      if (isLikelyIconElement(cand) || cand.closest?.("mat-icon, svg, [aria-hidden=\"true\"]")) continue;
+      const candText = normalizeConnectorName(cand.textContent || "");
+      if (!candText) continue;
+      if (!titleText) titleText = candText;
+      addAlt(candText);
+    }
   }
   if (!titleText) {
     const firstLine = (rawInner || aria)
@@ -3999,10 +4049,12 @@ export function parseMentionMenuItem(elNode) {
   return {
     el: elNode,
     name: titleText,
+    altNames: [...altSet],
     rawText,
     isSkillFooter,
     isAppFooter,
-    isFooterNav: isSkillFooter || isAppFooter,
+    isOtherFooter,
+    isFooterNav: isSkillFooter || isAppFooter || isOtherFooter,
   };
 }
 
@@ -4039,13 +4091,45 @@ function querySelectorAllDeep(root, selector) {
   return out;
 }
 
-export function extractConnectorMenuCandidates(doc, { excludeNodes = null } = {}) {
-  // 优先极速直查 Light DOM（Gemini @ 菜单位于 cdk-overlay-container 中），仅在无结果时再深度兜底 Shadow DOM
-  const filterNode = (node) => (!excludeNodes || !excludeNodes.has(node)) && isElementVisibleForMention(node);
-  let rawNodes = [...doc.querySelectorAll('[role="menuitem"], [role="option"]')].filter(filterNode);
-  if (rawNodes.length === 0) {
-    rawNodes = querySelectorAllDeep(doc, '[role="menuitem"], [role="option"]').filter(filterNode);
+const MENTION_ITEM_SELECTOR = '[role="menuitem"], [role="option"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+const MENTION_CONTAINER_SELECTOR = '.cdk-overlay-container, [role="menu"], [role="listbox"]';
+const MENTION_CONTAINER_ITEM_SELECTOR = '[role="listitem"], .mat-mdc-menu-item, button';
+
+function collectVisibleMentionNodes(doc, { excludeNodes = null, includeShadow = false } = {}) {
+  const seen = new Set();
+  const out = [];
+  const accept = (node) => {
+    if (!node || seen.has(node)) return;
+    if (excludeNodes && excludeNodes.has(node)) return;
+    let p = node.parentElement;
+    while (p) {
+      if (seen.has(p)) return;
+      p = p.parentElement;
+    }
+    if (!isElementVisibleForMention(node)) return;
+    seen.add(node);
+    out.push(node);
+  };
+  for (const node of doc.querySelectorAll(MENTION_ITEM_SELECTOR)) {
+    accept(node);
   }
+  for (const box of doc.querySelectorAll(MENTION_CONTAINER_SELECTOR)) {
+    if (box.closest?.("[data-gemini-bridge-host]")) continue;
+    for (const node of box.querySelectorAll(MENTION_CONTAINER_ITEM_SELECTOR)) {
+      accept(node);
+    }
+  }
+  if (includeShadow || out.length === 0) {
+    for (const node of querySelectorAllDeep(doc, MENTION_ITEM_SELECTOR)) {
+      accept(node);
+    }
+  }
+  return out;
+}
+
+export function extractConnectorMenuCandidates(doc, { excludeNodes = null, includeShadow = false } = {}) {
+  // 优先极速直查 Light DOM（Gemini @ 菜单位于 cdk-overlay-container 中），无果或按需时深度兜底 Shadow DOM
+  const rawNodes = collectVisibleMentionNodes(doc, { excludeNodes, includeShadow });
   const parsed = rawNodes
     .map(parseMentionMenuItem)
     .filter((p) => p && !isNonConnectorMenuText(p.name) && !isNonConnectorMenuText(p.rawText));
@@ -4131,7 +4215,7 @@ function hasAnyMentionChipInEditor(editor, targetName = "") {
   if (targetName && hasConnectorMentionInEditor(editor, targetName)) return true;
   const raw = getEditorPlainText(editor);
   if (/\ufeff[^\ufeff]{1,80}\ufeff/.test(raw)) return true;
-  const chips = editor.querySelectorAll?.('[data-mention], [data-extension-name], [contenteditable="false"]');
+  const chips = editor.querySelectorAll?.('[data-mention], [data-extension-name], [contenteditable="false"], [class*="mention"], [class*="chip"]');
   return Boolean(chips && chips.length > 0);
 }
 
@@ -4661,21 +4745,76 @@ function revertAtTrigger(editor, doc, insertedText = "@") {
   }
 }
 
-function dispatchSafeClick(elNode) {
+function insertFilterQueryAfterAt(editor, doc, query) {
+  const clean = normalizeConnectorName(query);
+  if (!editor || !clean) return false;
+  if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+    const cur = String(editor.value ?? "");
+    if (!cur.startsWith("@")) return false;
+    editor.value = "@" + clean + cur.slice(1);
+    const pos = 1 + clean.length;
+    try {
+      editor.setSelectionRange?.(pos, pos);
+    } catch {}
+    const inp = makeInputEvent("input", "insertText", clean);
+    if (inp) editor.dispatchEvent(inp);
+    fireAtMentionPoke(editor, doc);
+    return true;
+  }
+
+  moveCaretToStart(editor, doc, 1);
+  const before = getEditorPlainText(editor);
+  if (!before.startsWith("@")) return false;
+  let insertedOk = false;
+  if (typeof doc.execCommand === "function") {
+    try {
+      insertedOk = Boolean(doc.execCommand("insertText", false, clean));
+    } catch {
+      insertedOk = false;
+    }
+  }
+  if (!insertedOk || getEditorPlainText(editor) === before) {
+    moveCaretToStart(editor, doc, 1);
+    const bi = makeInputEvent("beforeinput", "insertText", clean);
+    if (bi) editor.dispatchEvent(bi);
+  }
+  if (getEditorPlainText(editor) === before) {
+    const block = findFirstEditableBlock(editor) || editor;
+    const first = block?.firstChild;
+    if (first && first.nodeType === 3) {
+      const val = String(first.nodeValue || "");
+      first.nodeValue = val.slice(0, 1) + clean + val.slice(1);
+    } else {
+      block.append(doc.createTextNode(clean));
+    }
+    const inp = makeInputEvent("input", "insertText", clean);
+    if (inp) editor.dispatchEvent(inp);
+  }
+  moveCaretToStart(editor, doc, 1 + clean.length);
+  fireAtMentionPoke(editor, doc);
+  return true;
+}
+
+function dispatchSafeClick(elNode, { preferInner = false } = {}) {
   if (!elNode) return;
+  let target = elNode;
+  if (preferInner && elNode.tagName !== "BUTTON" && elNode.tagName !== "A") {
+    const inner = elNode.querySelector?.("button, a, [role=\"button\"]");
+    if (inner) target = inner;
+  }
   const opts = { bubbles: true, cancelable: true, composed: true };
   try {
     if (typeof globalThis.PointerEvent === "function") {
-      elNode.dispatchEvent(new globalThis.PointerEvent("pointerdown", opts));
+      target.dispatchEvent(new globalThis.PointerEvent("pointerdown", opts));
     }
   } catch {}
   try {
     if (typeof globalThis.MouseEvent === "function") {
-      elNode.dispatchEvent(new globalThis.MouseEvent("mousedown", opts));
-      elNode.dispatchEvent(new globalThis.MouseEvent("mouseup", opts));
+      target.dispatchEvent(new globalThis.MouseEvent("mousedown", opts));
+      target.dispatchEvent(new globalThis.MouseEvent("mouseup", opts));
     }
   } catch {}
-  elNode.click();
+  target.click();
 }
 
 function isGeminiGeneratingInDoc(doc) {
@@ -5001,13 +5140,21 @@ export async function activateGeminiConnector({
 
   const matchCandidateFromMenu = (menuObj) => {
     const wantedLower = wanted.toLowerCase();
+    const isBuiltIn = (it) => BUILTIN_GEMINI_APPS.has(it.name.toLowerCase());
+    const eqName = (it, q) =>
+      it.name.toLowerCase() === q ||
+      (Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase() === q));
+    const hasName = (it, q) =>
+      it.name.toLowerCase().includes(q) ||
+      (Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase().includes(q)));
     let matchedItem = null;
     let detected = false;
     if (wantedLower) {
       matchedItem =
-        menuObj.apps.find((it) => it.name.toLowerCase() === wantedLower) ||
-        menuObj.all.find((it) => it.name.toLowerCase() === wantedLower) ||
-        menuObj.customApps.find((it) => it.name.toLowerCase().includes(wantedLower)) ||
+        menuObj.apps.find((it) => eqName(it, wantedLower)) ||
+        menuObj.all.find((it) => !it.isFooterNav && eqName(it, wantedLower)) ||
+        menuObj.customApps.find((it) => hasName(it, wantedLower)) ||
+        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasName(it, wantedLower)) ||
         null;
     }
     if (!matchedItem && menuObj.customApps.length === 1) {
@@ -5017,6 +5164,8 @@ export async function activateGeminiConnector({
     return { matchedItem, detected };
   };
 
+  let preExistingNodes = new Set();
+
   try {
     if (menu.all.length === 0) {
       // 若页面上有残留的无关菜单（如「上传和工具」子菜单），先发 Escape 关闭避免遮挡 @ 列表
@@ -5025,11 +5174,6 @@ export async function activateGeminiConnector({
         dismissFloatingMenus(doc);
         await new Promise((r) => setTimeout(r, 36));
       }
-
-      // 记录插入 '@' 前页面上已存在的常驻 menuitem/option（如上传文件/云端硬盘项），轮询时严格排除
-      const preExistingNodes = new Set(
-        [...doc.querySelectorAll('[role="menuitem"], [role="option"]')].filter(isElementVisibleForMention)
-      );
 
       // 静默隐身即将弹出的原生 @ 菜单（保持真实几何与可点击性，仅肉眼 opacity:0 零闪烁）
       if (rootEl?.setAttribute) {
@@ -5057,6 +5201,9 @@ export async function activateGeminiConnector({
         await new Promise((r) => setTimeout(r, 25));
       }
 
+      // 在 focus/清空完成后、插入 '@' 之前采集现存菜单节点，避免聚焦瞬间弹出的无关建议框被误认作 @ 菜单
+      preExistingNodes = new Set(collectVisibleMentionNodes(doc, { includeShadow: true }));
+
       inserted = insertAtTrigger(editor, doc);
       // 富文本模式下立即轻推一次 keyup('@')，加速唤起 Angular/Quill 提及面板（避免首次点击空等超时）
       if (inserted.method !== "textarea" && stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@")) {
@@ -5067,15 +5214,29 @@ export async function activateGeminiConnector({
       const startedAt = Date.now();
       const deadline = startedAt + timeoutMs;
       let pokeCount = 0;
+      let firstMenuAt = 0;
+      let lastMenuCount = 0;
       while (Date.now() <= deadline) {
         if (autoGuard && !autoGuard(editor, "@")) {
           rollbackAutoCancel();
           return { status: "cancelled" };
         }
-        menu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes });
-        if (menu.all.length > 0) break;
         const elapsed = Date.now() - startedAt;
-        if ((pokeCount === 0 && elapsed >= 120) || (pokeCount === 1 && elapsed >= 450)) {
+        menu = extractConnectorMenuCandidates(doc, {
+          excludeNodes: preExistingNodes,
+          includeShadow: elapsed >= 60,
+        });
+        if (menu.all.length > 0) {
+          const probe = matchCandidateFromMenu(menu);
+          // 已命中目标（或无指定目标且出现多自定义候选）时立即结束等待；
+          // 否则等待最多 ~550ms 让异步加载的自定义 MCP 连接（常晚于内置应用/Skills）完成渲染，切勿首帧早退
+          if (probe.matchedItem || (!wanted && menu.customApps.length > 1)) break;
+          if (!firstMenuAt || menu.all.length > lastMenuCount) {
+            if (!firstMenuAt) firstMenuAt = Date.now();
+            lastMenuCount = menu.all.length;
+          }
+          if (Date.now() - firstMenuAt >= 550) break;
+        } else if ((pokeCount === 0 && elapsed >= 120) || (pokeCount === 1 && elapsed >= 450)) {
           pokeCount++;
           if (stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@")) {
             moveCaretToStart(editor, doc, 1);
@@ -5093,6 +5254,33 @@ export async function activateGeminiConnector({
     }
 
     let { matchedItem: matched, detected: autoDetected } = matchCandidateFromMenu(menu);
+
+    // 若仅键入 '@' 后菜单已打开但未出现目标（如账号内 Skill/内置应用较多导致折叠或需输入关键词过滤），
+    // 在手动激活且未超时前提下追加键入连接名首词（不含空格，防富文本 @ 面板遇空格关闭）做一次精确过滤
+    if (!matched && !autoGuard && wanted && menu.customApps.length <= 1 && timeoutMs >= 500) {
+      const filterToken = wanted.split(/\s+/).find(Boolean) || wanted;
+      if (insertFilterQueryAfterAt(editor, doc, filterToken)) {
+        const baseTrigger = inserted.insertedText || "@";
+        inserted.insertedText = baseTrigger.startsWith("@") ? "@" + filterToken + baseTrigger.slice(1) : "@" + filterToken;
+        const filterDeadline = Date.now() + 420;
+        while (Date.now() <= filterDeadline) {
+          const filteredMenu = extractConnectorMenuCandidates(doc, {
+            excludeNodes: preExistingNodes,
+            includeShadow: true,
+          });
+          if (filteredMenu.all.length > 0) {
+            menu = filteredMenu;
+            const filteredHit = matchCandidateFromMenu(menu);
+            if (filteredHit.matchedItem) {
+              matched = filteredHit.matchedItem;
+              autoDetected = filteredHit.detected;
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, pollMs));
+        }
+      }
+    }
 
     if (!matched) {
       if (menu.customApps.length > 1) {
@@ -5114,14 +5302,15 @@ export async function activateGeminiConnector({
     }
 
     // 菜单刚挂载首帧时 Angular CDK 监听可能尚未稳定，微等 24ms 并复检连接状态再点击，防止点空留下孤立 '@'
+    const expectedTriggerPlain = stripInvisibleEditorText(inserted.insertedText || "@");
     if (inserted.method !== "reused") {
       await new Promise((r) => setTimeout(r, 24));
-      if (autoGuard && !autoGuard(editor, "@")) {
+      if (autoGuard && !autoGuard(editor, expectedTriggerPlain)) {
         rollbackAutoCancel();
         return { status: "cancelled" };
       }
       if (!matched.el.isConnected) {
-        const refreshedMenu = extractConnectorMenuCandidates(doc);
+        const refreshedMenu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
         const reMatched = matchCandidateFromMenu(refreshedMenu);
         if (reMatched.matchedItem) {
           matched = reMatched.matchedItem;
@@ -5130,33 +5319,52 @@ export async function activateGeminiConnector({
       }
     }
 
-    if (autoGuard && !autoGuard(editor, "@")) {
+    if (autoGuard && !autoGuard(editor, expectedTriggerPlain)) {
       rollbackAutoCancel();
       return { status: "cancelled" };
     }
     dispatchSafeClick(matched.el);
     // 等待官方菜单彻底卸载再摘除透明遮罩，避免收尾闪出一帧残影
-    const closeDeadline = Date.now() + 200;
+    const closeDeadline = Date.now() + 240;
     while (Date.now() < closeDeadline) {
-      if (!matched.el.isConnected || extractConnectorMenuCandidates(doc).all.length === 0) break;
+      if (!matched.el.isConnected || extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes }).all.length === 0) break;
       await new Promise((r) => setTimeout(r, 16));
     }
-    await new Promise((r) => setTimeout(r, 25));
+    // 菜单卸载后 Quill 替换 mention 芯片往往晚 1~3 帧落地，短暂轮询等待芯片出现，避免误判 click_missed
+    const chipDeadline = Date.now() + 220;
+    while (Date.now() < chipDeadline) {
+      if (
+        hasAnyMentionChipInEditor(editor, matched.name) ||
+        stripInvisibleEditorText(getEditorPlainText(editor)) !== expectedTriggerPlain
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
 
-    // 点击后核验：若菜单项首帧点空导致输入框仍只剩裸 '@'（无芯片），尝试补点一次或干净撤回 '@'，绝不残留孤立 '@'
+    // 点击后核验：若菜单项首帧点空导致输入框仍只剩裸 '@'（无芯片），尝试补点（含内部 button）或干净撤回，绝不残留孤立 '@'
     if (
       inserted.insertedText &&
-      stripInvisibleEditorText(getEditorPlainText(editor)) === "@" &&
+      stripInvisibleEditorText(getEditorPlainText(editor)) === expectedTriggerPlain &&
       !hasAnyMentionChipInEditor(editor, matched.name)
     ) {
-      const retryMenu = extractConnectorMenuCandidates(doc);
+      const retryMenu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
       const retryFound = matchCandidateFromMenu(retryMenu).matchedItem;
       if (retryFound?.el?.isConnected) {
-        dispatchSafeClick(retryFound.el);
-        await new Promise((r) => setTimeout(r, 60));
+        dispatchSafeClick(retryFound.el, { preferInner: true });
+        const retryChipDeadline = Date.now() + 180;
+        while (Date.now() < retryChipDeadline) {
+          if (
+            hasAnyMentionChipInEditor(editor, matched.name) ||
+            stripInvisibleEditorText(getEditorPlainText(editor)) !== expectedTriggerPlain
+          ) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 20));
+        }
       }
       if (
-        stripInvisibleEditorText(getEditorPlainText(editor)) === "@" &&
+        stripInvisibleEditorText(getEditorPlainText(editor)) === expectedTriggerPlain &&
         !hasAnyMentionChipInEditor(editor, matched.name)
       ) {
         rollbackStashedOrAt();
@@ -7622,11 +7830,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         showToast("未找到 Gemini 输入框，请先切到对话输入区域", "error");
       } else if (!quietAuto && res.status === "menu_timeout") {
         showToast("未能唤起 Gemini @ 菜单，请先点一下输入框后再试", "error");
+      } else if (!quietAuto && res.status === "click_missed") {
+        showToast(`已在 @ 菜单找到「${res.name || targetName}」但未能自动选中，请点一下输入框或直接 @ 点选`, "error");
       } else if (!quietAuto) {
+        const seenHint =
+          Array.isArray(res.availableApps) && res.availableApps.length > 0
+            ? `（当前识别到：${res.availableApps.slice(0, 4).join("、")}）`
+            : "";
         state.connectorPicker = {
           candidates: [],
           draft: effectiveConnectorName(),
-          error: `菜单中未找到「${targetName}」，请确认已在 Gemini 关联本机 MCP，或在下方核对连接名称。`,
+          error: `菜单中未找到「${targetName}」${seenHint}，请确认已在 Gemini 关联本机 MCP，或在下方核对连接名称。`,
         };
       }
       return res;
