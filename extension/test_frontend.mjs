@@ -5160,6 +5160,58 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(autoRes26e.name, "Gemini Bridge");
     assert.equal(autoRes26e.autoDetected, true);
   }
+
+  // 26F. 裸 '@' 首屏全被 Skill + Styles（无 View all connectors 锚点）占满，且用户输入了无空格的 "GeminiBridge" ->
+  //      应自动过滤掉内置 Styles，且不受候选数量限制自动键入 "@Gemini" 搜出并激活 "Gemini Bridge"
+  {
+    const doc26f = makeDoc();
+    globalThis.document = doc26f;
+    const pill26f = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill26f._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed26f = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed26f._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    pill26f.append(ed26f);
+    doc26f.body.children[0].append(pill26f);
+
+    let menu26f = null;
+    ed26f.addEventListener("input", () => {
+      const val = String(ed26f.value || "");
+      if (!val.startsWith("@")) return;
+      if (menu26f) menu26f.remove();
+      menu26f = new MockElement("div", { role: "menu" });
+      if (/^@gemini$/i.test(val)) {
+        const bridgeItem = makeMenuItem("Gemini Bridge");
+        bridgeItem.addEventListener("click", () => {
+          ed26f.value = "\ufeffGemini Bridge\ufeff ";
+          menu26f.remove();
+          menu26f = null;
+        });
+        menu26f.append(bridgeItem);
+      } else {
+        // 裸 '@' 首屏只有用户 Skill + 5 个内置 Styles，且没有 View all connectors 锚点
+        menu26f.append(
+          makeMenuItem("desktop-pet-idle-animation"),
+          makeMenuItem("monochrome"),
+          makeMenuItem("goldenhour"),
+          makeMenuItem("motionblur"),
+          makeMenuItem("bluehour"),
+          makeMenuItem("nighttime"),
+        );
+      }
+      doc26f.body.append(menu26f);
+    });
+
+    const res26f = await activateGeminiConnector({
+      doc: doc26f,
+      pillEl: pill26f,
+      targetName: "GeminiBridge",
+      timeoutMs: 1200,
+    });
+    assert.equal(res26f.status, "activated", "裸 '@' 首屏被 Skill+Styles 占满且名称缺空格时，应自动用 @Gemini 过滤并激活 Gemini Bridge");
+    assert.equal(res26f.name, "Gemini Bridge");
+    assert.equal(res26f.autoDetected, true, "缺空格的 GeminiBridge 命中正式名 Gemini Bridge 后应自动纠偏记住");
+    assert.equal(ed26f.value, "\ufeffGemini Bridge\ufeff ");
+  }
 }
 
 console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + mention_activation_hydration_filter_hardening)");

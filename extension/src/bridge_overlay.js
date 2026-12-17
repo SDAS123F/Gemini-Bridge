@@ -3944,12 +3944,50 @@ export const BUILTIN_GEMINI_APPS = new Set([
   "github",
 ]);
 
+// Gemini 新版 @ 菜单内置的图像/摄影风格项（绝非自定义 MCP 连接器，无论锚点顺序如何都要排除出 customApps）
+export const BUILTIN_GEMINI_STYLES = new Set([
+  "monochrome",
+  "goldenhour",
+  "motionblur",
+  "bluehour",
+  "nighttime",
+  "lightpatterns",
+  "directflash",
+  "vintagefilm",
+  "cinematic",
+  "filmnoir",
+  "pastel",
+  "polaroid",
+  "watercolor",
+  "oilpainting",
+  "sketch",
+  "cyberpunk",
+  "minimalist",
+  "hdr",
+  "bokeh",
+  "macro",
+]);
+
 function normalizeConnectorName(value) {
   return String(value ?? "")
     .replace(/[\u200b-\u200d\ufeff]/g, "")
     .replace(/^@+/, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function compactConnectorName(value) {
+  return normalizeConnectorName(value)
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+function buildMentionFilterToken(wanted) {
+  const clean = normalizeConnectorName(wanted);
+  if (!clean) return "";
+  // 兼容用户输入粘连驼峰名（如 "GeminiBridge" -> 首词 "Gemini"），避免带空格导致富文本 @ 面板关闭
+  const spaced = clean.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return spaced.split(/\s+/).find(Boolean) || clean;
 }
 
 function isSkillFooterText(text) {
@@ -4156,7 +4194,11 @@ export function extractConnectorMenuCandidates(doc, { excludeNodes = null, inclu
 
   const apps = items.filter((it) => it.section === "app");
   const skills = items.filter((it) => it.section === "skill");
-  const customApps = apps.filter((it) => !BUILTIN_GEMINI_APPS.has(it.name.toLowerCase()));
+  const isIgnoredBuiltin = (name) => {
+    const lower = name.toLowerCase();
+    return BUILTIN_GEMINI_APPS.has(lower) || BUILTIN_GEMINI_STYLES.has(lower);
+  };
+  const customApps = apps.filter((it) => !isIgnoredBuiltin(it.name));
   return { all: items, apps, customApps, skills };
 }
 
@@ -4795,6 +4837,50 @@ function insertFilterQueryAfterAt(editor, doc, query) {
   return true;
 }
 
+function removeFilterQueryAfterAt(editor, doc, filterToken) {
+  const clean = normalizeConnectorName(filterToken);
+  if (!editor || !clean) return false;
+  if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+    const cur = String(editor.value ?? "");
+    if (!cur.toLowerCase().startsWith("@" + clean.toLowerCase())) return false;
+    editor.value = "@" + cur.slice(1 + clean.length);
+    try {
+      editor.setSelectionRange?.(1, 1);
+    } catch {}
+    const inp = makeInputEvent("input", "deleteContentBackward", null);
+    if (inp) editor.dispatchEvent(inp);
+    fireAtMentionPoke(editor, doc);
+    return true;
+  }
+  const cur = getEditorPlainText(editor);
+  if (!cur.toLowerCase().startsWith("@" + clean.toLowerCase())) return false;
+  if (typeof doc.execCommand === "function") {
+    try {
+      moveCaretToStart(editor, doc, 1 + clean.length);
+      for (let i = 0; i < clean.length; i++) {
+        doc.execCommand("delete", false);
+      }
+      moveCaretToStart(editor, doc, 1);
+      fireAtMentionPoke(editor, doc);
+      return true;
+    } catch {}
+  }
+  const block = findFirstEditableBlock(editor) || editor;
+  const first = block?.firstChild;
+  if (first && first.nodeType === 3) {
+    const val = String(first.nodeValue || "");
+    if (val.toLowerCase().startsWith("@" + clean.toLowerCase())) {
+      first.nodeValue = "@" + val.slice(1 + clean.length);
+      const inp = makeInputEvent("input", "deleteContentBackward", null);
+      if (inp) editor.dispatchEvent(inp);
+      moveCaretToStart(editor, doc, 1);
+      fireAtMentionPoke(editor, doc);
+      return true;
+    }
+  }
+  return false;
+}
+
 function dispatchSafeClick(elNode, { preferInner = false } = {}) {
   if (!elNode) return;
   let target = elNode;
@@ -5130,34 +5216,52 @@ export async function activateGeminiConnector({
     if (inserted.insertedText) revertAtTrigger(editor, doc, inserted.insertedText);
   };
 
-  // 自动续挂因失焦/路由切换/状态变化中止时：仅当输入框仍只剩刚插入的孤立 '@' 才安全撤回，绝不误删用户新打出来的文字
+  // 自动续挂因失焦/路由切换/状态变化中止时：仅当输入框仍只剩刚插入的临时触发文本才安全撤回，绝不误删用户新打出来的文字
   const rollbackAutoCancel = () => {
-    if (inserted.insertedText && stripInvisibleEditorText(getEditorPlainText(editor)) === "@") {
+    const curPlain = stripInvisibleEditorText(getEditorPlainText(editor));
+    const expectedPlain = stripInvisibleEditorText(inserted.insertedText || "@");
+    if (inserted.insertedText && (curPlain === "@" || curPlain === expectedPlain)) {
       revertAtTrigger(editor, doc, inserted.insertedText);
     }
     dismissFloatingMenus(doc);
   };
 
-  const matchCandidateFromMenu = (menuObj) => {
+  const matchCandidateFromMenu = (menuObj, { allowSingleAuto = true } = {}) => {
     const wantedLower = wanted.toLowerCase();
-    const isBuiltIn = (it) => BUILTIN_GEMINI_APPS.has(it.name.toLowerCase());
+    const wantedCompact = compactConnectorName(wanted);
+    const isBuiltIn = (it) => {
+      const lower = it.name.toLowerCase();
+      return BUILTIN_GEMINI_APPS.has(lower) || BUILTIN_GEMINI_STYLES.has(lower);
+    };
     const eqName = (it, q) =>
       it.name.toLowerCase() === q ||
       (Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase() === q));
-    const hasName = (it, q) =>
+    const eqCompact = (it, qc) =>
+      Boolean(qc) &&
+      (compactConnectorName(it.name) === qc ||
+        (Array.isArray(it.altNames) && it.altNames.some((alt) => compactConnectorName(alt) === qc)));
+    const hasName = (it, q, qc) =>
       it.name.toLowerCase().includes(q) ||
-      (Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase().includes(q)));
+      (Boolean(qc) && compactConnectorName(it.name).includes(qc)) ||
+      (Array.isArray(it.altNames) &&
+        it.altNames.some((alt) => alt.toLowerCase().includes(q) || (Boolean(qc) && compactConnectorName(alt).includes(qc))));
     let matchedItem = null;
     let detected = false;
     if (wantedLower) {
       matchedItem =
         menuObj.apps.find((it) => eqName(it, wantedLower)) ||
         menuObj.all.find((it) => !it.isFooterNav && eqName(it, wantedLower)) ||
-        menuObj.customApps.find((it) => hasName(it, wantedLower)) ||
-        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasName(it, wantedLower)) ||
+        menuObj.apps.find((it) => eqCompact(it, wantedCompact)) ||
+        menuObj.all.find((it) => !it.isFooterNav && eqCompact(it, wantedCompact)) ||
+        menuObj.customApps.find((it) => hasName(it, wantedLower, wantedCompact)) ||
+        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasName(it, wantedLower, wantedCompact)) ||
         null;
+      // 若通过宽松/去空格匹配命中了正式连接名（如 GeminiBridge -> Gemini Bridge），顺带自动纠正记住正式名
+      if (matchedItem && matchedItem.name.toLowerCase() !== wantedLower) {
+        detected = true;
+      }
     }
-    if (!matchedItem && menuObj.customApps.length === 1) {
+    if (!matchedItem && allowSingleAuto && menuObj.customApps.length === 1) {
       matchedItem = menuObj.customApps[0];
       detected = true;
     }
@@ -5227,7 +5331,7 @@ export async function activateGeminiConnector({
           includeShadow: elapsed >= 60,
         });
         if (menu.all.length > 0) {
-          const probe = matchCandidateFromMenu(menu);
+          const probe = matchCandidateFromMenu(menu, { allowSingleAuto: !wanted });
           // 已命中目标（或无指定目标且出现多自定义候选）时立即结束等待；
           // 否则等待最多 ~550ms 让异步加载的自定义 MCP 连接（常晚于内置应用/Skills）完成渲染，切勿首帧早退
           if (probe.matchedItem || (!wanted && menu.customApps.length > 1)) break;
@@ -5253,31 +5357,76 @@ export async function activateGeminiConnector({
       return { status: "menu_timeout" };
     }
 
-    let { matchedItem: matched, detected: autoDetected } = matchCandidateFromMenu(menu);
+    // 第一轮：先在裸 '@' 菜单中按目标名精准/宽松匹配（暂不启用单候选兜底，避免把首屏唯一的无关 Skill 当成 MCP 误点）
+    let { matchedItem: matched, detected: autoDetected } = matchCandidateFromMenu(menu, { allowSingleAuto: false });
 
-    // 若仅键入 '@' 后菜单已打开但未出现目标（如账号内 Skill/内置应用较多导致折叠或需输入关键词过滤），
-    // 在手动激活且未超时前提下追加键入连接名首词（不含空格，防富文本 @ 面板遇空格关闭）做一次精确过滤
-    if (!matched && !autoGuard && wanted && menu.customApps.length <= 1 && timeoutMs >= 500) {
-      const filterToken = wanted.split(/\s+/).find(Boolean) || wanted;
-      if (insertFilterQueryAfterAt(editor, doc, filterToken)) {
-        const baseTrigger = inserted.insertedText || "@";
-        inserted.insertedText = baseTrigger.startsWith("@") ? "@" + filterToken + baseTrigger.slice(1) : "@" + filterToken;
-        const filterDeadline = Date.now() + 420;
+    // 第二轮：若裸 '@' 菜单里未直接出现目标（常见于账号下 Skills / Styles 占满首屏把自定义 MCP 挤到下方），
+    // 不论裸菜单有多少其他项，只要指定了目标名都先追加无空格首词（如 '@Gemini'）触发 Gemini 原生搜索过滤！
+    let triedFilterToken = "";
+    const initialMenu = menu;
+    const baseTriggerBeforeFilter = inserted.insertedText || "@";
+    if (!matched && wanted && timeoutMs >= 500) {
+      const filterToken = buildMentionFilterToken(wanted);
+      const canTryFilter = Boolean(filterToken) && (!autoGuard || autoGuard(editor, "@"));
+      if (canTryFilter && insertFilterQueryAfterAt(editor, doc, filterToken)) {
+        triedFilterToken = filterToken;
+        inserted.insertedText = baseTriggerBeforeFilter.startsWith("@")
+          ? "@" + filterToken + baseTriggerBeforeFilter.slice(1)
+          : "@" + filterToken;
+        const expectedFiltered = stripInvisibleEditorText(inserted.insertedText);
+        const filterDeadline = Date.now() + 450;
+        let lastFilteredMenu = null;
         while (Date.now() <= filterDeadline) {
+          if (autoGuard && !autoGuard(editor, expectedFiltered)) {
+            rollbackAutoCancel();
+            return { status: "cancelled" };
+          }
           const filteredMenu = extractConnectorMenuCandidates(doc, {
             excludeNodes: preExistingNodes,
             includeShadow: true,
           });
           if (filteredMenu.all.length > 0) {
-            menu = filteredMenu;
-            const filteredHit = matchCandidateFromMenu(menu);
+            lastFilteredMenu = filteredMenu;
+            // 关键词过滤结果中只接受真正匹配目标名（含宽松/去空格匹配），避免误点唯一剩余的无关 Skill
+            const filteredHit = matchCandidateFromMenu(filteredMenu, { allowSingleAuto: false });
             if (filteredHit.matchedItem) {
+              menu = filteredMenu;
               matched = filteredHit.matchedItem;
               autoDetected = filteredHit.detected;
               break;
             }
           }
           await new Promise((r) => setTimeout(r, pollMs));
+        }
+        if (!matched) {
+          menu = initialMenu.customApps.length > 0 ? initialMenu : (lastFilteredMenu || initialMenu);
+        }
+      }
+    }
+
+    // 第三轮兜底：仅当目标名本身未在裸 '@' 与过滤菜单中命中，但裸 '@' 菜单中确实只存在 1 个自定义连接时，自动识别并激活该唯一连接
+    if (!matched && initialMenu.customApps.length === 1) {
+      if (triedFilterToken) {
+        if (removeFilterQueryAfterAt(editor, doc, triedFilterToken)) {
+          inserted.insertedText = baseTriggerBeforeFilter;
+          const restoreDeadline = Date.now() + 260;
+          while (Date.now() <= restoreDeadline) {
+            const restored = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
+            const autoHit = matchCandidateFromMenu(restored, { allowSingleAuto: true });
+            if (autoHit.matchedItem?.el?.isConnected) {
+              menu = restored;
+              matched = autoHit.matchedItem;
+              autoDetected = autoHit.detected;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, pollMs));
+          }
+        }
+      } else {
+        const autoHit = matchCandidateFromMenu(initialMenu, { allowSingleAuto: true });
+        if (autoHit.matchedItem) {
+          matched = autoHit.matchedItem;
+          autoDetected = autoHit.detected;
         }
       }
     }
