@@ -5149,7 +5149,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     ov27c.destroy();
   }
 
-  // 27D. 编辑器监听 ClipboardEvent("paste") 并自行处理粘贴时 -> 不会再走 execCommand 造成双份粘贴
+  // 27D. 编辑器监听 ClipboardEvent("paste") 并 preventDefault 后异步 30ms 写入官方加粗芯片 -> 必须等待落地，绝不抢跑 execCommand 导致双插
   {
     const doc27d = makeDoc();
     globalThis.document = doc27d;
@@ -5173,12 +5173,20 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       constructor(type, init = {}) {
         this.type = type;
         this.clipboardData = init.clipboardData;
+        this.defaultPrevented = false;
+      }
+      preventDefault() {
+        this.defaultPrevented = true;
       }
     };
 
     let execCalled27d = 0;
     ed27d.addEventListener("paste", (ev) => {
-      p27d.textContent += ev.clipboardData.getData("text/plain");
+      ev.preventDefault();
+      // 模拟 Gemini Quill：同步 preventDefault，异步 30ms 后把 "@Gemini Bridge " 转成官方加粗芯片写入
+      setTimeout(() => {
+        p27d.textContent = "\ufeffGemini Bridge\ufeff ";
+      }, 30);
     });
     doc27d.execCommand = (cmd, _ui, val) => {
       execCalled27d += 1;
@@ -5192,7 +5200,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     try {
       const res27d = await activateGeminiConnector({ doc: doc27d, pillEl: pill27d, targetName: "Gemini Bridge" });
       assert.equal(res27d.status, "activated");
-      assert.equal(p27d.textContent, "@Gemini Bridge ", "paste 监听器已写入时不应再由 execCommand 写第二遍");
+      assert.equal(p27d.textContent, "\ufeffGemini Bridge\ufeff ", "paste 异步写入官方芯片时绝不应抢跑 execCommand 拼出 '@Gemini Bridge Gemini Bridge'");
       assert.equal(execCalled27d, 0);
     } finally {
       if (origCE) globalThis.ClipboardEvent = origCE;

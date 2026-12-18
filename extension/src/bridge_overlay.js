@@ -5511,7 +5511,7 @@ export function deactivateGeminiConnector({ doc = document, pillEl = null, targe
   return { status: "deactivated", removedFromEditor: removed, name: wanted };
 }
 
-function insertDirectMentionText(editor, doc, mentionText, targetName = "") {
+async function insertDirectMentionText(editor, doc, mentionText, targetName = "") {
   if (!editor || !mentionText) return { ok: false, method: "none" };
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
     const cur = String(editor.value ?? "");
@@ -5535,7 +5535,7 @@ function insertDirectMentionText(editor, doc, mentionText, targetName = "") {
   };
 
   let method = "none";
-  // 第 1 顺位：模拟标准粘贴事件（若网页编辑器监听 paste 自动转芯片或接管写入则一步到位）
+  // 第 1 顺位：模拟标准粘贴事件（Gemini Quill 监听 paste 后会 preventDefault 并在异步帧把 "@Gemini Bridge " 转成官方加粗芯片）
   if (typeof globalThis.ClipboardEvent === "function" && typeof globalThis.DataTransfer === "function") {
     try {
       const dt = new globalThis.DataTransfer();
@@ -5547,11 +5547,24 @@ function insertDirectMentionText(editor, doc, mentionText, targetName = "") {
         composed: true,
       });
       editor.dispatchEvent(pasteEv);
-      if (hasInserted()) method = "paste";
+      if (hasInserted()) {
+        method = "paste";
+      } else {
+        // Quill 的 paste 处理器通常在微任务 / 下一帧才把芯片写入 DOM：若已被 preventDefault 或正在异步落地，短暂等待绝不抢跑 execCommand 造成双插
+        const waitMs = pasteEv.defaultPrevented ? 160 : 32;
+        const pasteDeadline = Date.now() + waitMs;
+        while (Date.now() <= pasteDeadline) {
+          await new Promise((r) => setTimeout(r, 16));
+          if (hasInserted()) {
+            method = "paste";
+            break;
+          }
+        }
+      }
     } catch {}
   }
 
-  // 第 2 顺位：原生 execCommand("insertText")（Chromium / Edge Quill 最稳通道，纳入撤销栈且不会双重插入）
+  // 第 2 顺位：仅当 paste 未被编辑器接管且未写入任何内容时，才降级原生 execCommand("insertText")
   if (method === "none" && typeof doc.execCommand === "function") {
     try {
       moveCaretToStart(editor, doc, 0);
@@ -5662,7 +5675,7 @@ export async function activateGeminiConnector({
     if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
 
     const mentionText = `@${wanted} `;
-    const res = insertDirectMentionText(editor, doc, mentionText, wanted);
+    const res = await insertDirectMentionText(editor, doc, mentionText, wanted);
     if (!res.ok) {
       if (stashedDraft) {
         clearEditorContent(editor, doc);
