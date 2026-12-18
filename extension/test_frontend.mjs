@@ -220,6 +220,7 @@ class MockElement {
     return selector.split(",").some((part) => {
       const s = part.trim();
       if (!s) return false;
+      if (s === "*") return true;
       if (s.startsWith(".")) {
         return this.className.split(/\s+/).includes(s.slice(1));
       }
@@ -5214,4 +5215,318 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + mention_activation_hydration_filter_hardening)");
+// 27. Issue #3 全面回归（Quill \u200b@ 精准定位不发 data:"@" / 新版纯标题分组隔离 Skills / 保护显式连接名不覆盖 / 防容器吞子按钮与 altNames 抢先 / 复检节点文本防复用误点 / renderTop 保持抽屉滚动位置）
+{
+  // 27A. Quill 在 '@' 前带零宽字符 '\u200b@' 且嵌套在 <span> 内 -> 光标应精准落在 '@' 之后打出 '@Gemini'，且不再派发 data:'@' 伪事件
+  {
+    const doc27a = makeDoc();
+    globalThis.document = doc27a;
+    const pill27a = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill27a._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed27a = new MockElement("div", { contenteditable: "true", role: "textbox" });
+    ed27a._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    const p27a = new MockElement("p", {});
+    const span27a = new MockElement("span", {});
+    const textNode27a = {
+      nodeType: 3,
+      nodeValue: "\u200b",
+      parentElement: span27a,
+      remove() {
+        this.nodeValue = "";
+      },
+    };
+    span27a.childNodes = [textNode27a];
+    Object.defineProperty(span27a, "textContent", {
+      get() {
+        return textNode27a.nodeValue;
+      },
+      set(v) {
+        textNode27a.nodeValue = String(v ?? "");
+      },
+    });
+    p27a.append(span27a);
+    ed27a.append(p27a);
+    pill27a.append(ed27a);
+    doc27a.body.children[0].append(pill27a);
+
+    let caretNode = textNode27a;
+    let caretOffset = 1;
+    const origGetSelection = globalThis.getSelection;
+    doc27a.createRange = () => ({
+      startNode: null,
+      startOffset: 0,
+      setStart(n, o) {
+        this.startNode = n;
+        this.startOffset = o;
+      },
+      selectNodeContents() {},
+      collapse() {},
+    });
+    globalThis.getSelection = () => ({
+      removeAllRanges() {},
+      addRange(r) {
+        caretNode = r.startNode;
+        caretOffset = r.startOffset;
+      },
+    });
+
+    let menu27a = null;
+    const observedInputDatas = [];
+    ed27a.addEventListener("input", (ev) => {
+      if (ev?.data) observedInputDatas.push(ev.data);
+    });
+    const refreshMenu27a = () => {
+      const clean = textNode27a.nodeValue.replace(/[\u200b-\u200d\ufeff]/g, "");
+      if (menu27a) {
+        menu27a.remove();
+        menu27a = null;
+      }
+      if (!clean.startsWith("@")) return;
+      menu27a = new MockElement("div", { role: "menu" });
+      if (/^@gemini$/i.test(clean)) {
+        const targetItem = makeMenuItem("Gemini Bridge");
+        targetItem.addEventListener("click", () => {
+          textNode27a.nodeValue = "\ufeffGemini Bridge\ufeff ";
+          menu27a.remove();
+          menu27a = null;
+        });
+        menu27a.append(targetItem);
+      } else {
+        menu27a.append(
+          makeMenuItem("gemini-bridge-local-code"),
+          makeMenuItem("Google Keep"),
+          makeMenuItem("Gmail")
+        );
+      }
+      doc27a.body.append(menu27a);
+    };
+    doc27a.execCommand = (cmd, _ui, val) => {
+      if (cmd === "insertText") {
+        const s = String(val || "");
+        const pos = caretNode === textNode27a ? caretOffset : textNode27a.nodeValue.length;
+        textNode27a.nodeValue = textNode27a.nodeValue.slice(0, pos) + s + textNode27a.nodeValue.slice(pos);
+        caretNode = textNode27a;
+        caretOffset = pos + s.length;
+        refreshMenu27a();
+        return true;
+      }
+      return false;
+    };
+
+    try {
+      const res27a = await activateGeminiConnector({
+        doc: doc27a,
+        pillEl: pill27a,
+        targetName: "Gemini Bridge",
+        timeoutMs: 1200,
+      });
+      assert.equal(res27a.status, "activated", "Quill 带前导 \\u200b 且嵌套 <span> 时应精准在 @ 后打出 Gemini 并激活成功");
+      assert.equal(textNode27a.nodeValue, "\ufeffGemini Bridge\ufeff ");
+      assert.equal(observedInputDatas.includes("@"), false, "插入过滤词后不应派发 data:'@' 伪事件干扰过滤");
+    } finally {
+      globalThis.getSelection = origGetSelection;
+    }
+  }
+
+  // 27B. 新版纯标题分组（无底部「查看所有...」链接，纯标题「关联应用」「风格」）-> 正确划分 Skills / Apps / Styles
+  {
+    const doc27b = makeDoc();
+    globalThis.document = doc27b;
+    const menu27b = new MockElement("div", { role: "menu" });
+    menu27b._rect = { left: 360, top: 320, width: 320, height: 360, right: 680, bottom: 680 };
+    const mkHeader = (txt) => {
+      const h = new MockElement("div", { class: "section-header" }, txt);
+      h._rect = { left: 360, top: 340, width: 200, height: 22, right: 560, bottom: 362 };
+      return h;
+    };
+    menu27b.append(
+      makeMenuItem("gemini-bridge-local-code"),
+      makeMenuItem("my-custom-skill"),
+      mkHeader("关联应用"),
+      makeMenuItem("Google Keep"),
+      makeMenuItem("Google Tasks"),
+      makeMenuItem("Google 云端硬盘"),
+      makeMenuItem("Notebook"),
+      makeMenuItem("Gmail"),
+      mkHeader("风格"),
+      makeMenuItem("monochrome"),
+      makeMenuItem("custom-photo-style")
+    );
+    doc27b.body.append(menu27b);
+
+    const parsed27b = extractConnectorMenuCandidates(doc27b);
+    assert.equal(parsed27b.hasSectionBoundary, true, "应识别新版纯标题「关联应用 / 风格」作为分区边界");
+    assert.deepEqual(
+      parsed27b.skills.map((s) => s.name),
+      ["gemini-bridge-local-code", "my-custom-skill"],
+      "「关联应用」标题上方的项应归入 skills 分区"
+    );
+    assert.deepEqual(parsed27b.customApps, [], "「关联应用」下仅有内置应用、下方风格已隔离，customApps 必须为空");
+  }
+
+  // 27C. 用户已显式保存连接名 "Gemini Bridge"，菜单仅有无关 Skill/应用 -> 绝不误点、绝不覆盖用户保存的连接名
+  {
+    const scene27c = makeGeminiMentionScene(["my-personal-skill", "Google Keep", "Gmail"], "");
+    let savedName27c = "Gemini Bridge";
+    let setCalls27c = 0;
+    const transport27c = {
+      mode: "extension",
+      defaultConnectorName: "Gemini Bridge",
+      getConnectorName: async () => savedName27c,
+      setConnectorName: async (v) => {
+        setCalls27c += 1;
+        savedName27c = v;
+      },
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645 },
+        enforcement: "active",
+        capabilities: { workspaceAdd: true },
+        projects: [{ id: "demo-app", path: "/workspace/demo-app", tasks: [], isDefault: true }],
+        connections: [{ id: "conn-1", label: "Gemini · demo" }],
+        policies: [{ projectId: "demo-app", connectionId: "conn-1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+        plugins: [],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+    };
+    const ov27c = mountGeminiBridgeOverlay({ transport: transport27c, shadowMode: "open" });
+    await new Promise((r) => setTimeout(r, 30));
+    const res27c = await ov27c.activateConnector();
+    assert.equal(res27c.status, "not_found", "用户显式保存了 Gemini Bridge 且菜单未找到时，绝不能用兜底项误激活");
+    assert.deepEqual(scene27c.picked, [], "绝不能误点无关 Skill");
+    assert.equal(savedName27c, "Gemini Bridge", "绝不能覆盖用户已保存的 Gemini Bridge 配置");
+    assert.equal(setCalls27c, 0);
+    ov27c.destroy();
+  }
+
+  // 27D. 容器 [role="listitem"] 包裹多个子 <button>，且前一项描述含 "Gemini Bridge" -> 不被容器吞项，且主标题精准命中真实按钮
+  {
+    const doc27d = makeDoc();
+    globalThis.document = doc27d;
+    const pill27d = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill27d._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed27d = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed27d._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    pill27d.append(ed27d);
+    doc27d.body.children[0].append(pill27d);
+
+    const clickedIds27d = [];
+    let menu27d = null;
+    ed27d.addEventListener("input", () => {
+      if (!String(ed27d.value || "").startsWith("@") || menu27d) return;
+      menu27d = new MockElement("div", { role: "menu" });
+      menu27d._rect = { left: 360, top: 380, width: 320, height: 220, right: 680, bottom: 600 };
+      const groupWrap = new MockElement("div", { role: "listitem" });
+      groupWrap._rect = { left: 360, top: 380, width: 320, height: 140, right: 680, bottom: 520 };
+
+      const skillBtn = new MockElement("button", { class: "mat-mdc-menu-item", "aria-label": "local-helper, Works with Gemini Bridge" });
+      skillBtn._rect = { left: 360, top: 380, width: 320, height: 40, right: 680, bottom: 420 };
+      skillBtn.append(new MockElement("span", { class: "title" }, "local-helper"));
+      skillBtn.append(new MockElement("span", { class: "desc" }, "Helper for Gemini Bridge"));
+      skillBtn.addEventListener("click", () => {
+        clickedIds27d.push("skill");
+      });
+
+      const bridgeBtn = new MockElement("button", { class: "mat-mdc-menu-item", "aria-label": "Gemini Bridge" });
+      bridgeBtn._rect = { left: 360, top: 430, width: 320, height: 40, right: 680, bottom: 470 };
+      bridgeBtn.append(new MockElement("span", { class: "title" }, "Gemini Bridge"));
+      bridgeBtn.addEventListener("click", () => {
+        clickedIds27d.push("bridge");
+        ed27d.value = "\ufeffGemini Bridge\ufeff ";
+        menu27d.remove();
+        menu27d = null;
+      });
+
+      groupWrap.append(skillBtn, bridgeBtn);
+      menu27d.append(groupWrap);
+      doc27d.body.append(menu27d);
+    });
+
+    const res27d = await activateGeminiConnector({ doc: doc27d, pillEl: pill27d, targetName: "Gemini Bridge", timeoutMs: 800 });
+    assert.equal(res27d.status, "activated");
+    assert.deepEqual(clickedIds27d, ["bridge"], "不能被外层 [role='listitem'] 吞掉子按钮，也不能被前项描述里的 altNames 抢先截胡");
+  }
+
+  // 27E. 点击前 24ms 等待期间框架复用节点把目标节点内容改成 Skill -> 复检节点文本后拒绝盲点旧节点
+  {
+    const doc27e = makeDoc();
+    globalThis.document = doc27e;
+    const pill27e = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill27e._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    const ed27e = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed27e._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    pill27e.append(ed27e);
+    doc27e.body.children[0].append(pill27e);
+
+    let clickedMutated27e = false;
+    let menu27e = null;
+    ed27e.addEventListener("input", () => {
+      if (!String(ed27e.value || "").startsWith("@") || menu27e) return;
+      menu27e = new MockElement("div", { role: "menu" });
+      const reusedItem = makeMenuItem("Gemini Bridge");
+      reusedItem.addEventListener("click", () => {
+        clickedMutated27e = true;
+      });
+      menu27e.append(reusedItem);
+      doc27e.body.append(menu27e);
+      // 模拟 10ms 后 Angular 列表复用把该节点文本换成了无关 Skill
+      setTimeout(() => {
+        reusedItem.setAttribute("aria-label", "wrong-skill");
+        reusedItem.textContent = "wrong-skill";
+      }, 10);
+    });
+
+    const res27e = await activateGeminiConnector({ doc: doc27e, pillEl: pill27e, targetName: "Gemini Bridge", timeoutMs: 300 });
+    assert.equal(res27e.status, "not_found", "24ms 等待后原节点内容已被替换成其他 Skill 时应中止并撤回");
+    assert.equal(clickedMutated27e, false, "绝不能盲点已被框架复用成其他 Skill 的旧 DOM 节点");
+  }
+
+  // 27F. renderTop() 重绘时应保留 .gb-drawer-body 的 scrollTop，不把用户滚回抽屉顶部
+  {
+    const doc27f = makeDoc();
+    globalThis.document = doc27f;
+    globalThis.location = { pathname: "/app/scroll-check" };
+    const pill27f = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+    pill27f._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+    doc27f.body.children[0].append(pill27f);
+    const transport27f = {
+      mode: "extension",
+      defaultConnectorName: "Gemini Bridge",
+      getConnectorName: async () => "Gemini Bridge",
+      setConnectorName: async () => {},
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.1.6", port: 47645 },
+        enforcement: "active",
+        capabilities: { workspaceAdd: true },
+        projects: [{ id: "demo-app", path: "/workspace/demo-app", tasks: [], isDefault: true }],
+        connections: [{ id: "conn-1", label: "Gemini · demo" }],
+        policies: [{ projectId: "demo-app", connectionId: "conn-1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+        plugins: [],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+    };
+    const ov27f = mountGeminiBridgeOverlay({ transport: transport27f, shadowMode: "open" });
+    await new Promise((r) => setTimeout(r, 30));
+    const bottom27f = doc27f.querySelector('[data-gemini-bridge-host="bottom"]');
+    const permBtn27f = bottom27f._shadow.querySelector('[data-action="open-settings"]');
+    assert.ok(permBtn27f);
+    permBtn27f.click();
+    const top27f = doc27f.querySelector('[data-gemini-bridge-host="top"]');
+    const bodyBefore = top27f._shadow.querySelector(".gb-drawer-body");
+    assert.ok(bodyBefore, "应渲染权限设置抽屉内容区");
+    bodyBefore.scrollTop = 280;
+    await ov27f.refresh(false);
+    const bodyAfter = top27f._shadow.querySelector(".gb-drawer-body");
+    assert.equal(bodyAfter?.scrollTop, 280, "轮询触发 renderTop 重绘后应保留抽屉 .gb-drawer-body.scrollTop 不跳回顶部");
+    ov27f.destroy();
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + mention_activation_hydration_filter_hardening + issue3_quill_zwsp_headers_protection_scroll)");

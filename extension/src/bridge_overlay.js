@@ -3968,6 +3968,12 @@ export const BUILTIN_GEMINI_STYLES = new Set([
   "macro",
 ]);
 
+// 已知内置或配套 Skill（绝非远程 MCP 连接器，防止无底部锚点时被误识别并覆盖用户配置的连接名）
+export const BUILTIN_GEMINI_SKILLS = new Set([
+  "gemini-bridge-local-code",
+  "local-code-helper",
+]);
+
 function normalizeConnectorName(value) {
   return String(value ?? "")
     .replace(/[\u200b-\u200d\ufeff]/g, "")
@@ -4017,6 +4023,71 @@ function isOtherFooterText(text) {
   );
 }
 
+// Gemini 新版 @ 菜单纯分组标题（去掉了底部「查看所有...」链接后的新结构）
+function classifyMentionSectionHeader(text) {
+  const s = String(text ?? "")
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!s || s.length > 32) return null;
+  if (/^(?:关联应用|已关联应用|已链接应用|已連結應用|連接器|连接器|应用|應用程式|connected\s+apps?|apps?|connectors?|extensions?)$/.test(s)) {
+    return "app";
+  }
+  if (/^(?:风格|样式|風格|樣式|图像风格|影像風格|styles?|gems?)$/.test(s)) {
+    return "other";
+  }
+  if (/^(?:技能|skills?)$/.test(s)) {
+    return "skill";
+  }
+  return null;
+}
+
+function isNodeBeforeInDoc(a, b) {
+  if (!a || !b || a === b) return false;
+  if (typeof a.compareDocumentPosition === "function") {
+    try {
+      return Boolean(a.compareDocumentPosition(b) & 4);
+    } catch {}
+  }
+  const ancestorsA = [];
+  for (let cur = a; cur; cur = cur.parentElement) ancestorsA.push(cur);
+  const setA = new Set(ancestorsA);
+  let curB = b;
+  let prevB = null;
+  while (curB && !setA.has(curB)) {
+    prevB = curB;
+    curB = curB.parentElement;
+  }
+  if (!curB) return false;
+  if (curB === a) return true;
+  const idxInA = ancestorsA.indexOf(curB);
+  const branchA = idxInA > 0 ? ancestorsA[idxInA - 1] : null;
+  if (!branchA || !prevB) return false;
+  const siblings = curB.children || [];
+  for (const ch of siblings) {
+    if (ch === branchA) return true;
+    if (ch === prevB) return false;
+  }
+  return false;
+}
+
+const MENTION_CLICKABLE_CHILD_SELECTOR =
+  'button, [role="menuitem"], [role="option"], [role="menuitemcheckbox"], [role="menuitemradio"], .mat-mdc-menu-item';
+
+function hasMultipleClickableMentionChildren(elNode) {
+  if (!elNode || typeof elNode.querySelectorAll !== "function") return false;
+  const kids = elNode.querySelectorAll(MENTION_CLICKABLE_CHILD_SELECTOR);
+  let visibleCount = 0;
+  for (const kid of kids) {
+    if (kid === elNode) continue;
+    if (!isElementVisibleForMention(kid)) continue;
+    visibleCount += 1;
+    if (visibleCount >= 2) return true;
+  }
+  return false;
+}
+
 // Gemini 输入框「+」附件/工具菜单常驻项（非 @ 连接器，绝不能当成自定义 MCP 候选）
 const NON_CONNECTOR_MENU_RE =
   /^(?:上传文件|上传图片|上传照片|从云端硬盘添加|从\s*google\s*云端硬盘添加|添加文件|导入代码|拍照|截图|upload\s+files?|upload\s+(?:image|photo)s?|add\s+from\s+(?:google\s+)?drive|import\s+code|take\s+photo|attach\s+files?)(?:[\s.,，。:：]|$)/i;
@@ -4035,10 +4106,17 @@ function isLikelyIconElement(node) {
 
 export function parseMentionMenuItem(elNode) {
   if (!elNode) return null;
+  // 拒绝包含多个可点击子项的外层容器（如外层 [role="listitem"] 包裹多个子按钮），防止吞掉子项并把文本拼入 altNames
+  if (hasMultipleClickableMentionChildren(elNode)) return null;
   const aria = (elNode.getAttribute?.("aria-label") || "").trim();
   const rawInner = (elNode.innerText ?? elNode.textContent ?? "").trim();
   const rawText = rawInner || aria;
   if (!rawText) return null;
+
+  // 纯分组标题（非具体可点项）不应被当作菜单项
+  if (classifyMentionSectionHeader(rawText) && !elNode.matches?.('[role="menuitem"], [role="option"], button')) {
+    return null;
+  }
 
   const isSkillFooter = isSkillFooterText(rawText) || isSkillFooterText(aria);
   const isAppFooter = isAppFooterText(rawText) || isAppFooterText(aria);
@@ -4131,7 +4209,8 @@ function querySelectorAllDeep(root, selector) {
 
 const MENTION_ITEM_SELECTOR = '[role="menuitem"], [role="option"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 const MENTION_CONTAINER_SELECTOR = '.cdk-overlay-container, [role="menu"], [role="listbox"]';
-const MENTION_CONTAINER_ITEM_SELECTOR = '[role="listitem"], .mat-mdc-menu-item, button';
+const MENTION_CONTAINER_LEAF_SELECTOR = '.mat-mdc-menu-item, button';
+const MENTION_CONTAINER_FALLBACK_SELECTOR = '[role="listitem"]';
 
 function collectVisibleMentionNodes(doc, { excludeNodes = null, includeShadow = false } = {}) {
   const seen = new Set();
@@ -4139,21 +4218,41 @@ function collectVisibleMentionNodes(doc, { excludeNodes = null, includeShadow = 
   const accept = (node) => {
     if (!node || seen.has(node)) return;
     if (excludeNodes && excludeNodes.has(node)) return;
+    // 防外层容器吞掉已采集或可点击的子项
+    if (hasMultipleClickableMentionChildren(node)) return;
     let p = node.parentElement;
     while (p) {
       if (seen.has(p)) return;
       p = p.parentElement;
     }
+    if (typeof node.querySelectorAll === "function") {
+      for (const existing of seen) {
+        let cur = existing?.parentElement;
+        while (cur) {
+          if (cur === node) return;
+          cur = cur.parentElement;
+        }
+      }
+    }
     if (!isElementVisibleForMention(node)) return;
     seen.add(node);
     out.push(node);
   };
+  // 阶段 1：先采集明确角色的叶子菜单项
   for (const node of doc.querySelectorAll(MENTION_ITEM_SELECTOR)) {
     accept(node);
   }
-  for (const box of doc.querySelectorAll(MENTION_CONTAINER_SELECTOR)) {
-    if (box.closest?.("[data-gemini-bridge-host]")) continue;
-    for (const node of box.querySelectorAll(MENTION_CONTAINER_ITEM_SELECTOR)) {
+  // 阶段 2：菜单容器内优先采集真实按钮/MDC 菜单项，最后再补非容器型的 [role="listitem"]
+  const containers = [...doc.querySelectorAll(MENTION_CONTAINER_SELECTOR)].filter(
+    (box) => !box.closest?.("[data-gemini-bridge-host]")
+  );
+  for (const box of containers) {
+    for (const node of box.querySelectorAll(MENTION_CONTAINER_LEAF_SELECTOR)) {
+      accept(node);
+    }
+  }
+  for (const box of containers) {
+    for (const node of box.querySelectorAll(MENTION_CONTAINER_FALLBACK_SELECTOR)) {
       accept(node);
     }
   }
@@ -4162,7 +4261,49 @@ function collectVisibleMentionNodes(doc, { excludeNodes = null, includeShadow = 
       accept(node);
     }
   }
+  // 按真实文档顺序排列，确保分区切片（Skill / App / Style）与视觉从上到下一致
+  if (out.length > 1) {
+    out.sort((a, b) => (a === b ? 0 : isNodeBeforeInDoc(a, b) ? -1 : 1));
+  }
   return out;
+}
+
+function collectMentionSectionHeaders(doc, rawNodes) {
+  const roots = new Set();
+  for (const box of doc.querySelectorAll(MENTION_CONTAINER_SELECTOR)) {
+    if (!box.closest?.("[data-gemini-bridge-host]") && isElementVisibleForMention(box)) {
+      roots.add(box);
+    }
+  }
+  for (const node of rawNodes) {
+    const ancestor = node.closest?.('[role="menu"], [role="listbox"], .cdk-overlay-pane, .cdk-overlay-container') || node.parentElement;
+    if (ancestor && !ancestor.closest?.("[data-gemini-bridge-host]")) {
+      roots.add(ancestor);
+    }
+  }
+  const nodeSet = new Set(rawNodes);
+  const headers = [];
+  const seenHeader = new Set();
+  for (const root of roots) {
+    const candidates = root.querySelectorAll?.("*") || [];
+    for (const elNode of candidates) {
+      if (seenHeader.has(elNode) || nodeSet.has(elNode)) continue;
+      if (elNode.closest?.("[data-gemini-bridge-host]")) continue;
+      if (!isElementVisibleForMention(elNode)) continue;
+      // 只认最内层纯标题节点，跳过包含菜单项或较深子树的大容器
+      if (elNode.children && elNode.children.length > 2) continue;
+      if (elNode.querySelector?.(MENTION_CLICKABLE_CHILD_SELECTOR)) continue;
+      const text = (elNode.innerText ?? elNode.textContent ?? "").trim();
+      const kind = classifyMentionSectionHeader(text);
+      if (!kind) continue;
+      seenHeader.add(elNode);
+      headers.push({ el: elNode, kind, text });
+    }
+  }
+  if (headers.length > 1) {
+    headers.sort((a, b) => (a.el === b.el ? 0 : isNodeBeforeInDoc(a.el, b.el) ? -1 : 1));
+  }
+  return headers;
 }
 
 export function extractConnectorMenuCandidates(doc, { excludeNodes = null, includeShadow = false } = {}) {
@@ -4172,12 +4313,19 @@ export function extractConnectorMenuCandidates(doc, { excludeNodes = null, inclu
     .map(parseMentionMenuItem)
     .filter((p) => p && !isNonConnectorMenuText(p.name) && !isNonConnectorMenuText(p.rawText));
   if (parsed.length === 0) {
-    return { all: [], apps: [], customApps: [], skills: [] };
+    return { all: [], apps: [], customApps: [], skills: [], hasSectionBoundary: false };
   }
 
-  // 根据 Gemini 官方 @ 菜单锚点（查看所有 skill / 查看所有关联应用）切分区段
+  // 同时支持旧版底部链接锚点（「查看所有 skill / 查看所有关联应用」）与新版纯分组标题（「关联应用 / 风格 / Skills」）
   const skillFooterIdx = parsed.findIndex((p) => p.isSkillFooter);
   const appFooterIdx = parsed.findIndex((p) => p.isAppFooter);
+  const sectionHeaders = collectMentionSectionHeaders(doc, rawNodes);
+  const appHeader = sectionHeaders.find((h) => h.kind === "app") || null;
+  const skillHeader = sectionHeaders.find((h) => h.kind === "skill") || null;
+  const otherHeader = sectionHeaders.find((h) => h.kind === "other") || null;
+  const hasSectionBoundary = Boolean(
+    skillFooterIdx >= 0 || appFooterIdx >= 0 || appHeader || skillHeader || otherHeader
+  );
 
   const items = [];
   for (let i = 0; i < parsed.length; i++) {
@@ -4188,6 +4336,19 @@ export function extractConnectorMenuCandidates(doc, { excludeNodes = null, inclu
       section = "skill";
     } else if (appFooterIdx >= 0 && i > appFooterIdx) {
       section = "other";
+    } else if (sectionHeaders.length > 0) {
+      // 按菜单项之前最近的一个分组标题判定所属分区；若「关联应用」标题在后方且上方无其他标题，则上方默认归为 skill
+      let nearestHeader = null;
+      for (const h of sectionHeaders) {
+        if (isNodeBeforeInDoc(h.el, p.el)) {
+          nearestHeader = h;
+        }
+      }
+      if (nearestHeader) {
+        section = nearestHeader.kind;
+      } else if (appHeader && isNodeBeforeInDoc(p.el, appHeader.el)) {
+        section = "skill";
+      }
     }
     items.push({ ...p, section });
   }
@@ -4196,10 +4357,14 @@ export function extractConnectorMenuCandidates(doc, { excludeNodes = null, inclu
   const skills = items.filter((it) => it.section === "skill");
   const isIgnoredBuiltin = (name) => {
     const lower = name.toLowerCase();
-    return BUILTIN_GEMINI_APPS.has(lower) || BUILTIN_GEMINI_STYLES.has(lower);
+    return (
+      BUILTIN_GEMINI_APPS.has(lower) ||
+      BUILTIN_GEMINI_STYLES.has(lower) ||
+      BUILTIN_GEMINI_SKILLS.has(lower)
+    );
   };
   const customApps = apps.filter((it) => !isIgnoredBuiltin(it.name));
-  return { all: items, apps, customApps, skills };
+  return { all: items, apps, customApps, skills, hasSectionBoundary };
 }
 
 export function findComposerEditor(doc, pillEl = null) {
@@ -4665,11 +4830,12 @@ function fireAtMentionPoke(editor, doc) {
 function insertAtTrigger(editor, doc) {
   moveCaretToStart(editor, doc, 0);
   const before = getEditorPlainText(editor);
-  const needsTrailSpace = before.trim().length > 0 && !/^\s/.test(before);
+  const beforeClean = stripInvisibleEditorText(before);
+  const needsTrailSpace = beforeClean.length > 0 && !/^\s/.test(before);
   const insertedText = needsTrailSpace ? "@ " : "@";
 
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
-    editor.value = insertedText + before;
+    editor.value = beforeClean.length === 0 ? "@" : insertedText + before;
     editor.setSelectionRange?.(1, 1);
     const inp = makeInputEvent("input", "insertText", "@");
     if (inp) editor.dispatchEvent(inp);
@@ -4728,15 +4894,108 @@ function insertAtTrigger(editor, doc) {
 
   // 防双重 "@@" 保险：若意外多插了一个 "@"，立即删掉多余那个
   current = getEditorPlainText(editor);
-  if (!before.startsWith("@") && current.startsWith("@@") && typeof doc.execCommand === "function") {
+  if (!beforeClean.startsWith("@") && stripInvisibleEditorText(current).startsWith("@@") && typeof doc.execCommand === "function") {
     try {
-      moveCaretToStart(editor, doc, 2);
+      moveCaretAfterAt(editor, doc, 1);
       doc.execCommand("delete", false);
     } catch {}
   }
 
-  moveCaretToStart(editor, doc, 1);
+  moveCaretAfterAt(editor, doc, 0);
   return { method, insertedText };
+}
+
+function collectEditorTextNodes(root) {
+  const out = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      out.push(node);
+      return;
+    }
+    const kids = node.childNodes || node.children || [];
+    for (const ch of kids) {
+      walk(ch);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+// 精准定位富文本中第一个真实 '@' 字符（跳过 Quill 零宽字符 \u200b 及嵌套 <span>）以及其后 extraChars 个可见字符的光标点
+function findAtTextPosition(editor, extraChars = 0) {
+  const scope = findFirstEditableBlock(editor) || editor;
+  const textNodes = collectEditorTextNodes(scope);
+  let foundAt = false;
+  let remaining = Math.max(0, extraChars);
+  let lastPos = null;
+  let atPos = null;
+  for (const tn of textNodes) {
+    const val = String(tn.nodeValue ?? "");
+    for (let i = 0; i < val.length; i++) {
+      const ch = val[i];
+      if (/[\u200b-\u200d\ufeff]/.test(ch)) continue;
+      if (!foundAt) {
+        if (ch === "@") {
+          foundAt = true;
+          atPos = { node: tn, offset: i, afterOffset: i + 1 };
+          lastPos = { node: tn, offset: i + 1 };
+          if (remaining === 0) {
+            return { atPos, caretPos: lastPos };
+          }
+        } else {
+          return null;
+        }
+      } else {
+        remaining -= 1;
+        lastPos = { node: tn, offset: i + 1 };
+        if (remaining === 0) {
+          return { atPos, caretPos: lastPos };
+        }
+      }
+    }
+  }
+  return foundAt ? { atPos, caretPos: lastPos } : null;
+}
+
+function moveCaretAfterAt(editor, doc, extraChars = 0) {
+  if (!editor) return false;
+  editor.focus?.();
+  if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+    const cur = String(editor.value ?? "");
+    const atIdx = cur.indexOf("@");
+    if (atIdx < 0) return false;
+    const pos = Math.min(cur.length, atIdx + 1 + Math.max(0, extraChars));
+    try {
+      editor.setSelectionRange?.(pos, pos);
+    } catch {}
+    return true;
+  }
+  const hit = findAtTextPosition(editor, extraChars);
+  const sel = globalThis.getSelection?.() || doc.defaultView?.getSelection?.();
+  if (hit && sel && typeof doc.createRange === "function") {
+    try {
+      const range = doc.createRange();
+      range.setStart(hit.caretPos.node, hit.caretPos.offset);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    } catch {}
+  }
+  moveCaretToStart(editor, doc, 1 + Math.max(0, extraChars));
+  return Boolean(hit);
+}
+
+function fireMentionQueryPoke(editor, doc, query = "") {
+  try {
+    doc.dispatchEvent?.(new Event("selectionchange"));
+  } catch {}
+  const lastCh = query ? query[query.length - 1] : "";
+  if (lastCh) {
+    const ku = makeKeyEvent("keyup", lastCh, "", false);
+    if (ku) editor.dispatchEvent(ku);
+  }
 }
 
 function revertAtTrigger(editor, doc, insertedText = "@") {
@@ -4755,35 +5014,41 @@ function revertAtTrigger(editor, doc, insertedText = "@") {
   }
 
   const beforeRevert = getEditorPlainText(editor);
-  const removeLen = beforeRevert.startsWith(prefix) ? prefix.length : beforeRevert.startsWith("@") ? 1 : 0;
+  const beforeClean = stripInvisibleEditorText(beforeRevert);
+  const cleanPrefix = stripInvisibleEditorText(prefix) || "@";
+  const removeLen = beforeClean.toLowerCase().startsWith(cleanPrefix.toLowerCase())
+    ? prefix.length
+    : beforeClean.startsWith("@")
+      ? 1
+      : 0;
   if (removeLen === 0) return;
 
   if (typeof doc.execCommand === "function") {
     try {
-      moveCaretToStart(editor, doc, removeLen);
+      moveCaretAfterAt(editor, doc, Math.max(0, removeLen - 1));
       for (let i = 0; i < removeLen; i++) {
         doc.execCommand("delete", false);
       }
-      if (getEditorPlainText(editor).length <= beforeRevert.length - removeLen) {
+      if (stripInvisibleEditorText(getEditorPlainText(editor)).length <= beforeClean.length - cleanPrefix.length) {
         return;
       }
     } catch {}
   }
 
-  // DOM 兜底清理头部刚插入的 '@' 或 '@ '
-  const block = findFirstEditableBlock(editor) || editor;
-  const firstNode = block?.firstChild;
-  if (firstNode && firstNode.nodeType === 3) {
-    const val = String(firstNode.nodeValue || "");
-    let rest = null;
-    if (val.startsWith(prefix)) rest = val.slice(prefix.length);
-    else if (val.startsWith("@")) rest = val.slice(1);
-    if (rest !== null) {
-      if (rest.length > 0) firstNode.nodeValue = rest;
-      else firstNode.remove();
-      const inp = makeInputEvent("input", "deleteContentBackward", null);
-      if (inp) editor.dispatchEvent(inp);
-    }
+  // DOM 兜底精准清理实际 '@' 及其后的临时过滤词（兼容 \u200b@ 与嵌套 <span>）
+  const hit = findAtTextPosition(editor, 0);
+  if (hit?.atPos?.node) {
+    const tn = hit.atPos.node;
+    const val = String(tn.nodeValue || "");
+    const tail = val.slice(hit.atPos.offset);
+    let cutLen = 1;
+    if (tail.toLowerCase().startsWith(prefix.toLowerCase())) cutLen = prefix.length;
+    else if (tail.toLowerCase().startsWith(cleanPrefix.toLowerCase())) cutLen = cleanPrefix.length;
+    const nextVal = val.slice(0, hit.atPos.offset) + val.slice(hit.atPos.offset + cutLen);
+    if (nextVal.length > 0) tn.nodeValue = nextVal;
+    else tn.remove?.();
+    const inp = makeInputEvent("input", "deleteContentBackward", null);
+    if (inp) editor.dispatchEvent(inp);
   }
 }
 
@@ -4792,21 +5057,24 @@ function insertFilterQueryAfterAt(editor, doc, query) {
   if (!editor || !clean) return false;
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
     const cur = String(editor.value ?? "");
-    if (!cur.startsWith("@")) return false;
-    editor.value = "@" + clean + cur.slice(1);
-    const pos = 1 + clean.length;
+    const atIdx = cur.indexOf("@");
+    if (atIdx < 0 || stripInvisibleEditorText(cur.slice(0, atIdx)).length > 0) return false;
+    editor.value = cur.slice(0, atIdx + 1) + clean + cur.slice(atIdx + 1);
+    const pos = atIdx + 1 + clean.length;
     try {
       editor.setSelectionRange?.(pos, pos);
     } catch {}
     const inp = makeInputEvent("input", "insertText", clean);
     if (inp) editor.dispatchEvent(inp);
-    fireAtMentionPoke(editor, doc);
+    fireMentionQueryPoke(editor, doc, clean);
     return true;
   }
 
-  moveCaretToStart(editor, doc, 1);
   const before = getEditorPlainText(editor);
-  if (!before.startsWith("@")) return false;
+  const beforeClean = stripInvisibleEditorText(before);
+  if (!beforeClean.startsWith("@")) return false;
+  moveCaretAfterAt(editor, doc, 0);
+
   let insertedOk = false;
   if (typeof doc.execCommand === "function") {
     try {
@@ -4815,25 +5083,31 @@ function insertFilterQueryAfterAt(editor, doc, query) {
       insertedOk = false;
     }
   }
-  if (!insertedOk || getEditorPlainText(editor) === before) {
-    moveCaretToStart(editor, doc, 1);
+  if (!insertedOk || stripInvisibleEditorText(getEditorPlainText(editor)) === beforeClean) {
+    moveCaretAfterAt(editor, doc, 0);
     const bi = makeInputEvent("beforeinput", "insertText", clean);
     if (bi) editor.dispatchEvent(bi);
   }
-  if (getEditorPlainText(editor) === before) {
-    const block = findFirstEditableBlock(editor) || editor;
-    const first = block?.firstChild;
-    if (first && first.nodeType === 3) {
-      const val = String(first.nodeValue || "");
-      first.nodeValue = val.slice(0, 1) + clean + val.slice(1);
+  if (stripInvisibleEditorText(getEditorPlainText(editor)) === beforeClean) {
+    const hit = findAtTextPosition(editor, 0);
+    if (hit?.atPos?.node) {
+      const tn = hit.atPos.node;
+      const val = String(tn.nodeValue || "");
+      tn.nodeValue = val.slice(0, hit.atPos.afterOffset) + clean + val.slice(hit.atPos.afterOffset);
     } else {
+      const block = findFirstEditableBlock(editor) || editor;
       block.append(doc.createTextNode(clean));
     }
     const inp = makeInputEvent("input", "insertText", clean);
     if (inp) editor.dispatchEvent(inp);
   }
-  moveCaretToStart(editor, doc, 1 + clean.length);
-  fireAtMentionPoke(editor, doc);
+  // 校验确实插在了 '@' 之后（防止异常光标落在 '@' 之前拼出 'Gemini@'）
+  if (!stripInvisibleEditorText(getEditorPlainText(editor)).toLowerCase().startsWith("@" + clean.toLowerCase())) {
+    return false;
+  }
+  moveCaretAfterAt(editor, doc, clean.length);
+  // 插入过滤词后不再派发 data:"@" 的伪事件，避免重置过滤态
+  fireMentionQueryPoke(editor, doc, clean);
   return true;
 }
 
@@ -4842,38 +5116,42 @@ function removeFilterQueryAfterAt(editor, doc, filterToken) {
   if (!editor || !clean) return false;
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
     const cur = String(editor.value ?? "");
-    if (!cur.toLowerCase().startsWith("@" + clean.toLowerCase())) return false;
-    editor.value = "@" + cur.slice(1 + clean.length);
+    const atIdx = cur.indexOf("@");
+    if (atIdx < 0 || !cur.slice(atIdx).toLowerCase().startsWith("@" + clean.toLowerCase())) return false;
+    editor.value = cur.slice(0, atIdx + 1) + cur.slice(atIdx + 1 + clean.length);
     try {
-      editor.setSelectionRange?.(1, 1);
+      editor.setSelectionRange?.(atIdx + 1, atIdx + 1);
     } catch {}
     const inp = makeInputEvent("input", "deleteContentBackward", null);
     if (inp) editor.dispatchEvent(inp);
     fireAtMentionPoke(editor, doc);
     return true;
   }
-  const cur = getEditorPlainText(editor);
-  if (!cur.toLowerCase().startsWith("@" + clean.toLowerCase())) return false;
+  const curClean = stripInvisibleEditorText(getEditorPlainText(editor));
+  if (!curClean.toLowerCase().startsWith("@" + clean.toLowerCase())) return false;
   if (typeof doc.execCommand === "function") {
     try {
-      moveCaretToStart(editor, doc, 1 + clean.length);
+      moveCaretAfterAt(editor, doc, clean.length);
       for (let i = 0; i < clean.length; i++) {
         doc.execCommand("delete", false);
       }
-      moveCaretToStart(editor, doc, 1);
-      fireAtMentionPoke(editor, doc);
-      return true;
+      if (stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@") &&
+          !stripInvisibleEditorText(getEditorPlainText(editor)).toLowerCase().startsWith("@" + clean.toLowerCase())) {
+        moveCaretAfterAt(editor, doc, 0);
+        fireAtMentionPoke(editor, doc);
+        return true;
+      }
     } catch {}
   }
-  const block = findFirstEditableBlock(editor) || editor;
-  const first = block?.firstChild;
-  if (first && first.nodeType === 3) {
-    const val = String(first.nodeValue || "");
-    if (val.toLowerCase().startsWith("@" + clean.toLowerCase())) {
-      first.nodeValue = "@" + val.slice(1 + clean.length);
+  const hit = findAtTextPosition(editor, 0);
+  if (hit?.atPos?.node) {
+    const tn = hit.atPos.node;
+    const val = String(tn.nodeValue || "");
+    if (val.slice(hit.atPos.afterOffset).toLowerCase().startsWith(clean.toLowerCase())) {
+      tn.nodeValue = val.slice(0, hit.atPos.afterOffset) + val.slice(hit.atPos.afterOffset + clean.length);
       const inp = makeInputEvent("input", "deleteContentBackward", null);
       if (inp) editor.dispatchEvent(inp);
-      moveCaretToStart(editor, doc, 1);
+      moveCaretAfterAt(editor, doc, 0);
       fireAtMentionPoke(editor, doc);
       return true;
     }
@@ -5184,6 +5462,7 @@ export async function activateGeminiConnector({
   pollMs = 16,
   beforeRestore = null,
   autoGuard = null,
+  allowSingleAutoFallback = true,
 } = {}) {
   const editor = findComposerEditor(doc, pillEl);
   if (!editor) {
@@ -5226,46 +5505,74 @@ export async function activateGeminiConnector({
     dismissFloatingMenus(doc);
   };
 
-  const matchCandidateFromMenu = (menuObj, { allowSingleAuto = true } = {}) => {
-    const wantedLower = wanted.toLowerCase();
-    const wantedCompact = compactConnectorName(wanted);
+  const matchCandidateFromMenu = (menuObj, { allowSingleAuto = true, overrideWanted = "" } = {}) => {
+    const target = normalizeConnectorName(overrideWanted || wanted);
+    const wantedLower = target.toLowerCase();
+    const wantedCompact = compactConnectorName(target);
     const isBuiltIn = (it) => {
       const lower = it.name.toLowerCase();
-      return BUILTIN_GEMINI_APPS.has(lower) || BUILTIN_GEMINI_STYLES.has(lower);
+      return (
+        BUILTIN_GEMINI_APPS.has(lower) ||
+        BUILTIN_GEMINI_STYLES.has(lower) ||
+        BUILTIN_GEMINI_SKILLS.has(lower)
+      );
     };
-    const eqName = (it, q) =>
-      it.name.toLowerCase() === q ||
-      (Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase() === q));
-    const eqCompact = (it, qc) =>
-      Boolean(qc) &&
-      (compactConnectorName(it.name) === qc ||
-        (Array.isArray(it.altNames) && it.altNames.some((alt) => compactConnectorName(alt) === qc)));
-    const hasName = (it, q, qc) =>
-      it.name.toLowerCase().includes(q) ||
-      (Boolean(qc) && compactConnectorName(it.name).includes(qc)) ||
-      (Array.isArray(it.altNames) &&
-        it.altNames.some((alt) => alt.toLowerCase().includes(q) || (Boolean(qc) && compactConnectorName(alt).includes(qc))));
+    const eqPrimary = (it, q) => it.name.toLowerCase() === q;
+    const eqCompactPrimary = (it, qc) => Boolean(qc) && compactConnectorName(it.name) === qc;
+    const hasPrimary = (it, q, qc) =>
+      it.name.toLowerCase().includes(q) || (Boolean(qc) && compactConnectorName(it.name).includes(qc));
+    const eqAlt = (it, q) => Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase() === q);
+    const eqCompactAlt = (it, qc) =>
+      Boolean(qc) && Array.isArray(it.altNames) && it.altNames.some((alt) => compactConnectorName(alt) === qc);
+    const hasAlt = (it, q, qc) =>
+      Array.isArray(it.altNames) &&
+      it.altNames.some((alt) => alt.toLowerCase().includes(q) || (Boolean(qc) && compactConnectorName(alt).includes(qc)));
+
     let matchedItem = null;
     let detected = false;
     if (wantedLower) {
+      // 优先全量按主标题 it.name 匹配，避免排在前面的 Skill/容器项靠 altNames 描述词抢先截胡
       matchedItem =
-        menuObj.apps.find((it) => eqName(it, wantedLower)) ||
-        menuObj.all.find((it) => !it.isFooterNav && eqName(it, wantedLower)) ||
-        menuObj.apps.find((it) => eqCompact(it, wantedCompact)) ||
-        menuObj.all.find((it) => !it.isFooterNav && eqCompact(it, wantedCompact)) ||
-        menuObj.customApps.find((it) => hasName(it, wantedLower, wantedCompact)) ||
-        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasName(it, wantedLower, wantedCompact)) ||
+        menuObj.apps.find((it) => eqPrimary(it, wantedLower)) ||
+        menuObj.all.find((it) => !it.isFooterNav && eqPrimary(it, wantedLower)) ||
+        menuObj.apps.find((it) => eqCompactPrimary(it, wantedCompact)) ||
+        menuObj.all.find((it) => !it.isFooterNav && eqCompactPrimary(it, wantedCompact)) ||
+        menuObj.customApps.find((it) => hasPrimary(it, wantedLower, wantedCompact)) ||
+        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasPrimary(it, wantedLower, wantedCompact)) ||
+        menuObj.apps.find((it) => eqAlt(it, wantedLower)) ||
+        menuObj.all.find((it) => !it.isFooterNav && eqAlt(it, wantedLower)) ||
+        menuObj.apps.find((it) => eqCompactAlt(it, wantedCompact)) ||
+        menuObj.all.find((it) => !it.isFooterNav && eqCompactAlt(it, wantedCompact)) ||
+        menuObj.customApps.find((it) => hasAlt(it, wantedLower, wantedCompact)) ||
+        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasAlt(it, wantedLower, wantedCompact)) ||
         null;
-      // 若通过宽松/去空格匹配命中了正式连接名（如 GeminiBridge -> Gemini Bridge），顺带自动纠正记住正式名
-      if (matchedItem && matchedItem.name.toLowerCase() !== wantedLower) {
+      // 若通过去空格/驼峰宽松匹配命中了正式连接名（如 GeminiBridge -> Gemini Bridge），顺带自动纠偏记住正式名
+      if (
+        matchedItem &&
+        !overrideWanted &&
+        matchedItem.name.toLowerCase() !== wantedLower &&
+        compactConnectorName(matchedItem.name) === wantedCompact
+      ) {
         detected = true;
       }
     }
-    if (!matchedItem && allowSingleAuto && menuObj.customApps.length === 1) {
+    if (!matchedItem && allowSingleAuto && allowSingleAutoFallback && menuObj.customApps.length === 1) {
       matchedItem = menuObj.customApps[0];
       detected = true;
     }
     return { matchedItem, detected };
+  };
+
+  const stillMatchesMenuNode = (node, expectedName) => {
+    if (!node || !node.isConnected) return false;
+    const reparsed = parseMentionMenuItem(node);
+    if (!reparsed) return false;
+    const expLower = normalizeConnectorName(expectedName).toLowerCase();
+    const expCompact = compactConnectorName(expectedName);
+    if (!expLower) return true;
+    if (reparsed.name.toLowerCase() === expLower) return true;
+    if (expCompact && compactConnectorName(reparsed.name) === expCompact) return true;
+    return Array.isArray(reparsed.altNames) && reparsed.altNames.some((alt) => alt.toLowerCase() === expLower);
   };
 
   let preExistingNodes = new Set();
@@ -5404,8 +5711,13 @@ export async function activateGeminiConnector({
       }
     }
 
-    // 第三轮兜底：仅当目标名本身未在裸 '@' 与过滤菜单中命中，但裸 '@' 菜单中确实只存在 1 个自定义连接时，自动识别并激活该唯一连接
-    if (!matched && initialMenu.customApps.length === 1) {
+    // 第三轮兜底：仅当允许自动识别、目标名本身未在裸 '@' 与过滤菜单中命中、且裸 '@' 菜单中确实只存在 1 个自定义连接时，自动识别并激活该唯一连接
+    // 若用户未配置连接名且菜单完全无分区边界（无法区分 Skill 与自定义 MCP），跳过危险兜底避免误点首屏 Skill
+    const canRunSingleFallback =
+      allowSingleAutoFallback &&
+      initialMenu.customApps.length === 1 &&
+      (initialMenu.hasSectionBoundary || !/^[a-z0-9]+(?:-[a-z0-9]+){1,}$/.test(initialMenu.customApps[0].name));
+    if (!matched && canRunSingleFallback) {
       if (triedFilterToken) {
         if (removeFilterQueryAfterAt(editor, doc, triedFilterToken)) {
           inserted.insertedText = baseTriggerBeforeFilter;
@@ -5450,7 +5762,7 @@ export async function activateGeminiConnector({
       }
     }
 
-    // 菜单刚挂载首帧时 Angular CDK 监听可能尚未稳定，微等 24ms 并复检连接状态再点击，防止点空留下孤立 '@'
+    // 菜单刚挂载首帧时 Angular CDK 监听可能尚未稳定，微等 24ms 并复检连接状态及当前文本（防框架复用节点错点首屏 Skill）
     const expectedTriggerPlain = stripInvisibleEditorText(inserted.insertedText || "@");
     if (inserted.method !== "reused") {
       await new Promise((r) => setTimeout(r, 24));
@@ -5458,12 +5770,22 @@ export async function activateGeminiConnector({
         rollbackAutoCancel();
         return { status: "cancelled" };
       }
-      if (!matched.el.isConnected) {
+      if (!stillMatchesMenuNode(matched.el, matched.name)) {
         const refreshedMenu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
-        const reMatched = matchCandidateFromMenu(refreshedMenu);
-        if (reMatched.matchedItem) {
+        const reMatched = matchCandidateFromMenu(refreshedMenu, {
+          allowSingleAuto: false,
+          overrideWanted: matched.name,
+        });
+        if (reMatched.matchedItem && stillMatchesMenuNode(reMatched.matchedItem.el, matched.name)) {
           matched = reMatched.matchedItem;
-          autoDetected = reMatched.detected;
+        } else {
+          rollbackStashedOrAt();
+          dismissFloatingMenus(doc);
+          return {
+            status: "not_found",
+            wanted,
+            availableApps: refreshedMenu.apps.map((it) => it.name),
+          };
         }
       }
     }
@@ -5491,15 +5813,18 @@ export async function activateGeminiConnector({
       await new Promise((r) => setTimeout(r, 20));
     }
 
-    // 点击后核验：若菜单项首帧点空导致输入框仍只剩裸 '@'（无芯片），尝试补点（含内部 button）或干净撤回，绝不残留孤立 '@'
+    // 点击后核验：若菜单项首帧点空导致输入框仍只剩裸 '@'（无芯片），仅按 matched.name 精准补点（含内部 button），绝不趁补点错点别项
     if (
       inserted.insertedText &&
       stripInvisibleEditorText(getEditorPlainText(editor)) === expectedTriggerPlain &&
       !hasAnyMentionChipInEditor(editor, matched.name)
     ) {
       const retryMenu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
-      const retryFound = matchCandidateFromMenu(retryMenu).matchedItem;
-      if (retryFound?.el?.isConnected) {
+      const retryFound = matchCandidateFromMenu(retryMenu, {
+        allowSingleAuto: false,
+        overrideWanted: matched.name,
+      }).matchedItem;
+      if (retryFound?.el?.isConnected && stillMatchesMenuNode(retryFound.el, matched.name)) {
         dispatchSafeClick(retryFound.el, { preferInner: true });
         const retryChipDeadline = Date.now() + 180;
         while (Date.now() < retryChipDeadline) {
@@ -7913,10 +8238,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     try {
       const shouldFillTicket = Boolean(state.dashboard?.capabilities?.sessionTickets && transport.chatTicket);
       let ticketFilledInHook = false;
+      // 仅当用户尚未显式保存连接名（仍为空默认态）且非显式指定覆盖名时，才允许单候选自动兜底并覆盖记住连接名
+      const hasExplicitConnectorName = Boolean(
+        normalizeConnectorName(overrideName) || normalizeConnectorName(state.connectorName)
+      );
       const res = await activateGeminiConnector({
         doc: document,
         pillEl: getLiveComposerPill(),
         targetName,
+        allowSingleAutoFallback: !hasExplicitConnectorName,
         autoGuard: quietAuto ? (editor, expected) =>
           !destroyed && !document.hidden && state.autoRemention &&
           location.pathname === activationPath && state.selectedConnectionId === activationCid &&
@@ -12293,6 +12623,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         : "";
     const selStart = keepFieldSelector ? activeEl.selectionStart : null;
     const selEnd = keepFieldSelector ? activeEl.selectionEnd : null;
+    const prevDrawerBody = topRoot.querySelector?.(".gb-drawer-body");
+    const prevDrawerScrollTop = prevDrawerBody ? Number(prevDrawerBody.scrollTop || 0) : 0;
 
     const stack = el("div", { class: "gb-stack" });
     if (state.toast) {
@@ -12341,10 +12673,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
 
     topRoot.replaceChildren(stack);
+    if (prevDrawerScrollTop > 0) {
+      const nextDrawerBody = topRoot.querySelector?.(".gb-drawer-body");
+      if (nextDrawerBody) {
+        nextDrawerBody.scrollTop = prevDrawerScrollTop;
+      }
+    }
     if (keepFieldSelector) {
       const nextInput = topRoot.querySelector(keepFieldSelector);
       if (nextInput && !nextInput.disabled) {
-        nextInput.focus?.();
+        try {
+          nextInput.focus?.({ preventScroll: true });
+        } catch {
+          nextInput.focus?.();
+        }
         if (selStart !== null && selEnd !== null && typeof nextInput.setSelectionRange === "function") {
           try {
             nextInput.setSelectionRange(selStart, selEnd);
