@@ -4405,6 +4405,9 @@ export function hasConnectorMentionInEditor(editor, name) {
   // 若用户选用了同前缀连接（如 "Gemini Bridge PC"），或输入框里已带有同类/任意 @ 芯片标记，均视为已挂载以杜绝双重叠插
   const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (new RegExp(`\\ufeff${escaped}(?:\\s+[^\\ufeff]+)?\\ufeff`, "i").test(raw)) return true;
+  // 同时识别直接粘贴/输入的纯文本前缀 "@<Name>"（忽略前导零宽字符）
+  const cleanPlain = stripInvisibleEditorText(raw);
+  if (new RegExp(`^@${escaped}(?:\\s|$)`, "i").test(cleanPlain)) return true;
   const chipNodes = editor.querySelectorAll?.(
     '[contenteditable="false"], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
   );
@@ -5340,7 +5343,9 @@ export function deactivateGeminiConnector({ doc = document, pillEl = null, targe
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
     const escaped = wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const nextVal = stripTicketMarkersFromText(
-      String(editor.value ?? "").replace(new RegExp(`\\s*\\ufeff${escaped}\\ufeff\\s*`, "gi"), " ")
+      String(editor.value ?? "")
+        .replace(new RegExp(`\\s*\\ufeff${escaped}\\ufeff\\s*`, "gi"), " ")
+        .replace(new RegExp(`^[\\u200b-\\u200d\\ufeff\\s]*@${escaped}(?:[ \\t]+|\\b)`, "i"), "")
     ).replace(/^[ \t]+|[ \t]+$/g, "");
     editor.value = nextVal;
     const inp = makeInputEvent("input", "deleteContentBackward", null);
@@ -5418,6 +5423,58 @@ export function deactivateGeminiConnector({ doc = document, pillEl = null, targe
     if (inp) editor.dispatchEvent(inp);
   }
 
+  // 清理头部直接粘贴/输入的纯文本前缀 "@<Name> "（精准框选首段对应区间，绝不误伤后续段落）
+  const plainBeforeAtStrip = stripInvisibleEditorText(getEditorPlainText(editor));
+  const plainAtPrefixRe = new RegExp(`^@${escaped}(?:[ \\t]+|$)`, "i");
+  if (plainAtPrefixRe.test(plainBeforeAtStrip)) {
+    const hit = findAtTextPosition(editor, 0);
+    let stripped = false;
+    if (hit?.atPos?.node) {
+      const tn = hit.atPos.node;
+      const val = String(tn.nodeValue || "");
+      const tail = val.slice(hit.atPos.offset);
+      const m = tail.match(new RegExp(`^@${escaped}[ \\t]*`, "i"));
+      if (m) {
+        const start = hit.atPos.offset;
+        const end = start + m[0].length;
+        const sel = globalThis.getSelection?.() || doc.defaultView?.getSelection?.();
+        if (sel && typeof doc.createRange === "function" && typeof doc.execCommand === "function") {
+          try {
+            const range = doc.createRange();
+            range.setStart(tn, start);
+            range.setEnd(tn, end);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            if (doc.execCommand("delete", false) && !plainAtPrefixRe.test(stripInvisibleEditorText(getEditorPlainText(editor)))) {
+              stripped = true;
+              removed = true;
+            }
+          } catch {}
+        }
+        if (!stripped) {
+          const nextVal = val.slice(0, start) + val.slice(end);
+          if (nextVal.length > 0) tn.nodeValue = nextVal;
+          else tn.remove?.();
+          const inp = makeInputEvent("input", "deleteContentBackward", null);
+          if (inp) editor.dispatchEvent(inp);
+          stripped = true;
+          removed = true;
+        }
+      }
+    }
+    if (!stripped) {
+      const firstBlock = findFirstEditableBlock(editor) || editor;
+      const txt = String(firstBlock.textContent ?? "");
+      const cleaned = txt.replace(new RegExp(`^[\\u200b-\\u200d\\ufeff\\s]*@${escaped}[ \\t]*`, "i"), "");
+      if (cleaned !== txt) {
+        firstBlock.textContent = cleaned;
+        const inp = makeInputEvent("input", "deleteContentBackward", null);
+        if (inp) editor.dispatchEvent(inp);
+        removed = true;
+      }
+    }
+  }
+
   // 一并移除草稿中注入的会话编号 / 旧格式凭证标记
   if (removeTicketMarkersFromEditor(editor, doc)) {
     removed = true;
@@ -5454,410 +5511,193 @@ export function deactivateGeminiConnector({ doc = document, pillEl = null, targe
   return { status: "deactivated", removedFromEditor: removed, name: wanted };
 }
 
+function insertDirectMentionText(editor, doc, mentionText, targetName = "") {
+  if (!editor || !mentionText) return { ok: false, method: "none" };
+  if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+    const cur = String(editor.value ?? "");
+    const cleanCur = stripInvisibleEditorText(cur);
+    editor.value = cleanCur.length === 0 ? mentionText : mentionText + cur.replace(/^[ \t]+/, "");
+    const pos = mentionText.length;
+    try {
+      editor.setSelectionRange?.(pos, pos);
+    } catch {}
+    const inp = makeInputEvent("input", "insertFromPaste", mentionText);
+    if (inp) editor.dispatchEvent(inp);
+    return { ok: true, method: "textarea" };
+  }
+
+  moveCaretToStart(editor, doc, 0);
+  const beforeClean = stripInvisibleEditorText(getEditorPlainText(editor));
+  const hasInserted = () => {
+    if (targetName && hasConnectorMentionInEditor(editor, targetName)) return true;
+    const nowClean = stripInvisibleEditorText(getEditorPlainText(editor));
+    return nowClean !== beforeClean && nowClean.toLowerCase().startsWith(stripInvisibleEditorText(mentionText).toLowerCase());
+  };
+
+  let method = "none";
+  // 第 1 顺位：模拟标准粘贴事件（若网页编辑器监听 paste 自动转芯片或接管写入则一步到位）
+  if (typeof globalThis.ClipboardEvent === "function" && typeof globalThis.DataTransfer === "function") {
+    try {
+      const dt = new globalThis.DataTransfer();
+      dt.setData("text/plain", mentionText);
+      const pasteEv = new globalThis.ClipboardEvent("paste", {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+      editor.dispatchEvent(pasteEv);
+      if (hasInserted()) method = "paste";
+    } catch {}
+  }
+
+  // 第 2 顺位：原生 execCommand("insertText")（Chromium / Edge Quill 最稳通道，纳入撤销栈且不会双重插入）
+  if (method === "none" && typeof doc.execCommand === "function") {
+    try {
+      moveCaretToStart(editor, doc, 0);
+      if (doc.execCommand("insertText", false, mentionText) && hasInserted()) {
+        method = "execCommand";
+      }
+    } catch {}
+  }
+
+  // 第 3 顺位：beforeinput 兜底
+  if (method === "none") {
+    moveCaretToStart(editor, doc, 0);
+    const bi = makeInputEvent("beforeinput", "insertFromPaste", mentionText);
+    if (bi) editor.dispatchEvent(bi);
+    if (hasInserted()) method = "beforeinput";
+  }
+
+  // 第 4 顺位：直接向首段写入文本节点并派发 input
+  if (method === "none") {
+    const block = findFirstEditableBlock(editor) || editor;
+    const first = block?.firstChild;
+    if (first && first.nodeType === 3) {
+      const val = String(first.nodeValue || "");
+      const cleanVal = stripInvisibleEditorText(val);
+      first.nodeValue = cleanVal.length === 0 ? mentionText : mentionText + val.replace(/^[ \t]+/, "");
+    } else if (typeof doc.createTextNode === "function") {
+      const tn = doc.createTextNode(mentionText);
+      if (typeof tn === "string") {
+        block.textContent = beforeClean.length === 0 ? mentionText : mentionText + String(block.textContent || "");
+      } else if (block.firstChild) {
+        block.insertBefore(tn, block.firstChild);
+      } else {
+        block.append(tn);
+      }
+    } else {
+      block.textContent = beforeClean.length === 0 ? mentionText : mentionText + String(block.textContent || "");
+    }
+    const inp = makeInputEvent("input", "insertFromPaste", mentionText);
+    if (inp) editor.dispatchEvent(inp);
+    method = "dom";
+  }
+
+  // 防双插保险：若意外写入了两遍 "@Name @Name"，自动收成单份
+  const trimmedMention = stripInvisibleEditorText(mentionText);
+  const esc = trimmedMention.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const dupRe = new RegExp(`^(${esc}\\s*){2,}`, "i");
+  const afterClean = stripInvisibleEditorText(getEditorPlainText(editor));
+  if (dupRe.test(afterClean) && typeof doc.execCommand === "function") {
+    try {
+      const dupLen = afterClean.match(dupRe)[0].length - trimmedMention.length;
+      if (dupLen > 0) {
+        moveCaretAfterAt(editor, doc, trimmedMention.length + dupLen - 1);
+        for (let i = 0; i < dupLen; i++) doc.execCommand("delete", false);
+      }
+    } catch {}
+  }
+
+  return { ok: hasInserted() || method !== "none", method };
+}
+
 export async function activateGeminiConnector({
   doc = document,
   pillEl = null,
   targetName = "",
-  timeoutMs = 1800,
-  pollMs = 16,
   beforeRestore = null,
   autoGuard = null,
-  allowSingleAutoFallback = true,
 } = {}) {
   const editor = findComposerEditor(doc, pillEl);
   if (!editor) {
     return { status: "no_editor" };
   }
-  const wanted = normalizeConnectorName(targetName);
-  if (wanted && hasConnectorMentionInEditor(editor, wanted)) {
+  const wanted = normalizeConnectorName(targetName) || "Gemini Bridge";
+  if (hasConnectorMentionInEditor(editor, wanted)) {
     moveCaretToEnd(editor, doc);
     return { status: "already_active", name: wanted };
   }
 
-  // 只有输入框头部本来就有 '@' 且菜单已打开时，才复用当前已打开的 @ 菜单；否则页面上已有的 menuitem/option 必为无关菜单，绝不复用
-  const initialText = stripInvisibleEditorText(getEditorPlainText(editor));
-  const hasLeadingAt = /^@(?:\s|$)/.test(initialText);
-  let menu = hasLeadingAt
-    ? extractConnectorMenuCandidates(doc)
-    : { all: [], apps: [], customApps: [], skills: [] };
-  let inserted = { method: "reused", insertedText: "" };
   let stashedDraft = "";
   const rootEl = doc.documentElement;
   let suppressedOverlay = false;
 
-  const rollbackStashedOrAt = () => {
-    if (stashedDraft) {
-      clearEditorContent(editor, doc);
-      restoreEditorDraftText(editor, doc, stashedDraft, { afterChip: false });
-      stashedDraft = "";
-      return;
-    }
-    if (inserted.insertedText) revertAtTrigger(editor, doc, inserted.insertedText);
-  };
-
-  // 自动续挂因失焦/路由切换/状态变化中止时：仅当输入框仍只剩刚插入的临时触发文本才安全撤回，绝不误删用户新打出来的文字
-  const rollbackAutoCancel = () => {
-    const curPlain = stripInvisibleEditorText(getEditorPlainText(editor));
-    const expectedPlain = stripInvisibleEditorText(inserted.insertedText || "@");
-    if (inserted.insertedText && (curPlain === "@" || curPlain === expectedPlain)) {
-      revertAtTrigger(editor, doc, inserted.insertedText);
-    }
-    dismissFloatingMenus(doc);
-  };
-
-  const matchCandidateFromMenu = (menuObj, { allowSingleAuto = true, overrideWanted = "" } = {}) => {
-    const target = normalizeConnectorName(overrideWanted || wanted);
-    const wantedLower = target.toLowerCase();
-    const wantedCompact = compactConnectorName(target);
-    const isBuiltIn = (it) => {
-      const lower = it.name.toLowerCase();
-      return (
-        BUILTIN_GEMINI_APPS.has(lower) ||
-        BUILTIN_GEMINI_STYLES.has(lower) ||
-        BUILTIN_GEMINI_SKILLS.has(lower)
-      );
-    };
-    const eqPrimary = (it, q) => it.name.toLowerCase() === q;
-    const eqCompactPrimary = (it, qc) => Boolean(qc) && compactConnectorName(it.name) === qc;
-    const hasPrimary = (it, q, qc) =>
-      it.name.toLowerCase().includes(q) || (Boolean(qc) && compactConnectorName(it.name).includes(qc));
-    const eqAlt = (it, q) => Array.isArray(it.altNames) && it.altNames.some((alt) => alt.toLowerCase() === q);
-    const eqCompactAlt = (it, qc) =>
-      Boolean(qc) && Array.isArray(it.altNames) && it.altNames.some((alt) => compactConnectorName(alt) === qc);
-    const hasAlt = (it, q, qc) =>
-      Array.isArray(it.altNames) &&
-      it.altNames.some((alt) => alt.toLowerCase().includes(q) || (Boolean(qc) && compactConnectorName(alt).includes(qc)));
-
-    let matchedItem = null;
-    let detected = false;
-    if (wantedLower) {
-      // 优先全量按主标题 it.name 匹配，避免排在前面的 Skill/容器项靠 altNames 描述词抢先截胡
-      matchedItem =
-        menuObj.apps.find((it) => eqPrimary(it, wantedLower)) ||
-        menuObj.all.find((it) => !it.isFooterNav && eqPrimary(it, wantedLower)) ||
-        menuObj.apps.find((it) => eqCompactPrimary(it, wantedCompact)) ||
-        menuObj.all.find((it) => !it.isFooterNav && eqCompactPrimary(it, wantedCompact)) ||
-        menuObj.customApps.find((it) => hasPrimary(it, wantedLower, wantedCompact)) ||
-        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasPrimary(it, wantedLower, wantedCompact)) ||
-        menuObj.apps.find((it) => eqAlt(it, wantedLower)) ||
-        menuObj.all.find((it) => !it.isFooterNav && eqAlt(it, wantedLower)) ||
-        menuObj.apps.find((it) => eqCompactAlt(it, wantedCompact)) ||
-        menuObj.all.find((it) => !it.isFooterNav && eqCompactAlt(it, wantedCompact)) ||
-        menuObj.customApps.find((it) => hasAlt(it, wantedLower, wantedCompact)) ||
-        menuObj.all.find((it) => !it.isFooterNav && !isBuiltIn(it) && hasAlt(it, wantedLower, wantedCompact)) ||
-        null;
-      // 若通过去空格/驼峰宽松匹配命中了正式连接名（如 GeminiBridge -> Gemini Bridge），顺带自动纠偏记住正式名
-      if (
-        matchedItem &&
-        !overrideWanted &&
-        matchedItem.name.toLowerCase() !== wantedLower &&
-        compactConnectorName(matchedItem.name) === wantedCompact
-      ) {
-        detected = true;
-      }
-    }
-    if (!matchedItem && allowSingleAuto && allowSingleAutoFallback && menuObj.customApps.length === 1) {
-      matchedItem = menuObj.customApps[0];
-      detected = true;
-    }
-    return { matchedItem, detected };
-  };
-
-  const stillMatchesMenuNode = (node, expectedName) => {
-    if (!node || !node.isConnected) return false;
-    const reparsed = parseMentionMenuItem(node);
-    if (!reparsed) return false;
-    const expLower = normalizeConnectorName(expectedName).toLowerCase();
-    const expCompact = compactConnectorName(expectedName);
-    if (!expLower) return true;
-    if (reparsed.name.toLowerCase() === expLower) return true;
-    if (expCompact && compactConnectorName(reparsed.name) === expCompact) return true;
-    return Array.isArray(reparsed.altNames) && reparsed.altNames.some((alt) => alt.toLowerCase() === expLower);
-  };
-
-  let preExistingNodes = new Set();
-
   try {
-    if (menu.all.length === 0) {
-      // 若页面上有残留的无关菜单（如「上传和工具」子菜单），先发 Escape 关闭避免遮挡 @ 列表
-      const openMenus = [...doc.querySelectorAll('[role="menu"]')].filter(isElementVisibleForMention);
-      if (openMenus.length > 0) {
-        dismissFloatingMenus(doc);
-        await new Promise((r) => setTimeout(r, 36));
-      }
+    if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
 
-      // 静默隐身即将弹出的原生 @ 菜单（保持真实几何与可点击性，仅肉眼 opacity:0 零闪烁）
-      if (rootEl?.setAttribute) {
-        rootEl.setAttribute("data-gb-activating-mention", "1");
-        suppressedOverlay = true;
-      }
+    // 静默隐身粘贴瞬间可能顺带闪现的原生 @ 菜单（不依赖、不点选菜单项，纯防闪烁）
+    if (rootEl?.setAttribute) {
+      rootEl.setAttribute("data-gb-activating-mention", "1");
+      suppressedOverlay = true;
+    }
 
-      // 先点击并聚焦输入框，等一帧让焦点完全脱离 Shadow DOM 按钮、Quill/Angular 激活编辑态
-      if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
-      if (!autoGuard) editor.click?.();
-      editor.focus?.();
-      await new Promise((r) => setTimeout(r, 50));
+    if (!autoGuard) editor.click?.();
+    editor.focus?.();
+    await new Promise((r) => setTimeout(r, 20));
+    if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
 
-      // Gemini 网页端在已有正文的首部原地插 '@' 易受 Quill 选区异步影响而无法唤起菜单；
-      // 若输入框已有正文，先暂存多段正文并清空，在空框里稳定挂载头部工具芯片后再回填正文。
-      if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
-      const rawDraft = autoGuard ? "" : extractEditorDraftText(editor);
-      const trimmedDraft = stripInvisibleEditorText(rawDraft);
-      if (trimmedDraft.length > 0 && !/^@+$/.test(trimmedDraft)) {
-        stashedDraft = rawDraft;
+    // 若输入框已有正文，先暂存多段正文并清空，头部粘贴 "@<连接名> " 后再完整回填
+    const rawDraft = autoGuard ? "" : extractEditorDraftText(editor);
+    const trimmedDraft = stripInvisibleEditorText(rawDraft);
+    if (trimmedDraft.length > 0 && !/^@+$/.test(trimmedDraft)) {
+      stashedDraft = rawDraft;
+      clearEditorContent(editor, doc);
+      await new Promise((r) => setTimeout(r, 12));
+    } else if (/^@+$/.test(trimmedDraft)) {
+      clearEditorContent(editor, doc);
+      await new Promise((r) => setTimeout(r, 12));
+    }
+
+    if (autoGuard && !autoGuard(editor, "")) return { status: "cancelled" };
+
+    const mentionText = `@${wanted} `;
+    const res = insertDirectMentionText(editor, doc, mentionText, wanted);
+    if (!res.ok) {
+      if (stashedDraft) {
         clearEditorContent(editor, doc);
-        await new Promise((r) => setTimeout(r, 25));
-      } else if (/^@+$/.test(trimmedDraft)) {
-        clearEditorContent(editor, doc);
-        await new Promise((r) => setTimeout(r, 25));
+        restoreEditorDraftText(editor, doc, stashedDraft, { afterChip: false });
       }
-
-      // 在 focus/清空完成后、插入 '@' 之前采集现存菜单节点，避免聚焦瞬间弹出的无关建议框被误认作 @ 菜单
-      preExistingNodes = new Set(collectVisibleMentionNodes(doc, { includeShadow: true }));
-
-      inserted = insertAtTrigger(editor, doc);
-      // 富文本模式下立即轻推一次 keyup('@')，加速唤起 Angular/Quill 提及面板（避免首次点击空等超时）
-      if (inserted.method !== "textarea" && stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@")) {
-        const ku = makeKeyEvent("keyup", "@", "Digit2", true);
-        if (ku) editor.dispatchEvent(ku);
-      }
-
-      const startedAt = Date.now();
-      const deadline = startedAt + timeoutMs;
-      let pokeCount = 0;
-      let firstMenuAt = 0;
-      let lastMenuCount = 0;
-      while (Date.now() <= deadline) {
-        if (autoGuard && !autoGuard(editor, "@")) {
-          rollbackAutoCancel();
-          return { status: "cancelled" };
-        }
-        const elapsed = Date.now() - startedAt;
-        menu = extractConnectorMenuCandidates(doc, {
-          excludeNodes: preExistingNodes,
-          includeShadow: elapsed >= 60,
-        });
-        if (menu.all.length > 0) {
-          const probe = matchCandidateFromMenu(menu, { allowSingleAuto: !wanted });
-          // 已命中目标（或无指定目标且出现多自定义候选）时立即结束等待；
-          // 否则等待最多 ~550ms 让异步加载的自定义 MCP 连接（常晚于内置应用/Skills）完成渲染，切勿首帧早退
-          if (probe.matchedItem || (!wanted && menu.customApps.length > 1)) break;
-          if (!firstMenuAt || menu.all.length > lastMenuCount) {
-            if (!firstMenuAt) firstMenuAt = Date.now();
-            lastMenuCount = menu.all.length;
-          }
-          if (Date.now() - firstMenuAt >= 550) break;
-        } else if ((pokeCount === 0 && elapsed >= 120) || (pokeCount === 1 && elapsed >= 450)) {
-          pokeCount++;
-          if (stripInvisibleEditorText(getEditorPlainText(editor)).startsWith("@")) {
-            moveCaretToStart(editor, doc, 1);
-            fireAtMentionPoke(editor, doc);
-          }
-        }
-        await new Promise((r) => setTimeout(r, pollMs));
-      }
+      return { status: "error", name: wanted };
     }
 
-    if (menu.all.length === 0) {
-      rollbackStashedOrAt();
-      dismissFloatingMenus(doc);
-      return { status: "menu_timeout" };
-    }
-
-    // 第一轮：先在裸 '@' 菜单中按目标名精准/宽松匹配（暂不启用单候选兜底，避免把首屏唯一的无关 Skill 当成 MCP 误点）
-    let { matchedItem: matched, detected: autoDetected } = matchCandidateFromMenu(menu, { allowSingleAuto: false });
-
-    // 第二轮：若裸 '@' 菜单里未直接出现目标（常见于账号下 Skills / Styles 占满首屏把自定义 MCP 挤到下方），
-    // 不论裸菜单有多少其他项，只要指定了目标名都先追加无空格首词（如 '@Gemini'）触发 Gemini 原生搜索过滤！
-    let triedFilterToken = "";
-    const initialMenu = menu;
-    const baseTriggerBeforeFilter = inserted.insertedText || "@";
-    if (!matched && wanted && timeoutMs >= 500) {
-      const filterToken = buildMentionFilterToken(wanted);
-      const canTryFilter = Boolean(filterToken) && (!autoGuard || autoGuard(editor, "@"));
-      if (canTryFilter && insertFilterQueryAfterAt(editor, doc, filterToken)) {
-        triedFilterToken = filterToken;
-        inserted.insertedText = baseTriggerBeforeFilter.startsWith("@")
-          ? "@" + filterToken + baseTriggerBeforeFilter.slice(1)
-          : "@" + filterToken;
-        const expectedFiltered = stripInvisibleEditorText(inserted.insertedText);
-        const filterDeadline = Date.now() + 450;
-        let lastFilteredMenu = null;
-        while (Date.now() <= filterDeadline) {
-          if (autoGuard && !autoGuard(editor, expectedFiltered)) {
-            rollbackAutoCancel();
-            return { status: "cancelled" };
-          }
-          const filteredMenu = extractConnectorMenuCandidates(doc, {
-            excludeNodes: preExistingNodes,
-            includeShadow: true,
-          });
-          if (filteredMenu.all.length > 0) {
-            lastFilteredMenu = filteredMenu;
-            // 关键词过滤结果中只接受真正匹配目标名（含宽松/去空格匹配），避免误点唯一剩余的无关 Skill
-            const filteredHit = matchCandidateFromMenu(filteredMenu, { allowSingleAuto: false });
-            if (filteredHit.matchedItem) {
-              menu = filteredMenu;
-              matched = filteredHit.matchedItem;
-              autoDetected = filteredHit.detected;
-              break;
-            }
-          }
-          await new Promise((r) => setTimeout(r, pollMs));
-        }
-        if (!matched) {
-          menu = initialMenu.customApps.length > 0 ? initialMenu : (lastFilteredMenu || initialMenu);
-        }
-      }
-    }
-
-    // 第三轮兜底：仅当允许自动识别、目标名本身未在裸 '@' 与过滤菜单中命中、且裸 '@' 菜单中确实只存在 1 个自定义连接时，自动识别并激活该唯一连接
-    // 若用户未配置连接名且菜单完全无分区边界（无法区分 Skill 与自定义 MCP），跳过危险兜底避免误点首屏 Skill
-    const canRunSingleFallback =
-      allowSingleAutoFallback &&
-      initialMenu.customApps.length === 1 &&
-      (initialMenu.hasSectionBoundary || !/^[a-z0-9]+(?:-[a-z0-9]+){1,}$/.test(initialMenu.customApps[0].name));
-    if (!matched && canRunSingleFallback) {
-      if (triedFilterToken) {
-        if (removeFilterQueryAfterAt(editor, doc, triedFilterToken)) {
-          inserted.insertedText = baseTriggerBeforeFilter;
-          const restoreDeadline = Date.now() + 260;
-          while (Date.now() <= restoreDeadline) {
-            const restored = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
-            const autoHit = matchCandidateFromMenu(restored, { allowSingleAuto: true });
-            if (autoHit.matchedItem?.el?.isConnected) {
-              menu = restored;
-              matched = autoHit.matchedItem;
-              autoDetected = autoHit.detected;
-              break;
-            }
-            await new Promise((r) => setTimeout(r, pollMs));
-          }
-        }
-      } else {
-        const autoHit = matchCandidateFromMenu(initialMenu, { allowSingleAuto: true });
-        if (autoHit.matchedItem) {
-          matched = autoHit.matchedItem;
-          autoDetected = autoHit.detected;
-        }
-      }
-    }
-
-    if (!matched) {
-      if (menu.customApps.length > 1) {
-        rollbackStashedOrAt();
-        dismissFloatingMenus(doc);
-        return {
-          status: "needs_choice",
-          candidates: menu.customApps.map((it) => it.name),
-        };
-      } else {
-        rollbackStashedOrAt();
-        dismissFloatingMenus(doc);
-        return {
-          status: "not_found",
-          wanted,
-          availableApps: menu.apps.map((it) => it.name),
-        };
-      }
-    }
-
-    // 菜单刚挂载首帧时 Angular CDK 监听可能尚未稳定，微等 24ms 并复检连接状态及当前文本（防框架复用节点错点首屏 Skill）
-    const expectedTriggerPlain = stripInvisibleEditorText(inserted.insertedText || "@");
-    if (inserted.method !== "reused") {
-      await new Promise((r) => setTimeout(r, 24));
-      if (autoGuard && !autoGuard(editor, expectedTriggerPlain)) {
-        rollbackAutoCancel();
-        return { status: "cancelled" };
-      }
-      if (!stillMatchesMenuNode(matched.el, matched.name)) {
-        const refreshedMenu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
-        const reMatched = matchCandidateFromMenu(refreshedMenu, {
-          allowSingleAuto: false,
-          overrideWanted: matched.name,
-        });
-        if (reMatched.matchedItem && stillMatchesMenuNode(reMatched.matchedItem.el, matched.name)) {
-          matched = reMatched.matchedItem;
-        } else {
-          rollbackStashedOrAt();
-          dismissFloatingMenus(doc);
-          return {
-            status: "not_found",
-            wanted,
-            availableApps: refreshedMenu.apps.map((it) => it.name),
-          };
-        }
-      }
-    }
-
-    if (autoGuard && !autoGuard(editor, expectedTriggerPlain)) {
-      rollbackAutoCancel();
+    // 若自动续挂中途被用户切走路由/失焦打断，安全撤回刚贴入的 "@<名称> "
+    if (autoGuard && !autoGuard(editor, `@${wanted}`)) {
+      deactivateGeminiConnector({ doc, pillEl, targetName: wanted });
       return { status: "cancelled" };
     }
-    dispatchSafeClick(matched.el);
-    // 等待官方菜单彻底卸载再摘除透明遮罩，避免收尾闪出一帧残影
-    const closeDeadline = Date.now() + 240;
-    while (Date.now() < closeDeadline) {
-      if (!matched.el.isConnected || extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes }).all.length === 0) break;
-      await new Promise((r) => setTimeout(r, 16));
-    }
-    // 菜单卸载后 Quill 替换 mention 芯片往往晚 1~3 帧落地，短暂轮询等待芯片出现，避免误判 click_missed
-    const chipDeadline = Date.now() + 220;
-    while (Date.now() < chipDeadline) {
-      if (
-        hasAnyMentionChipInEditor(editor, matched.name) ||
-        stripInvisibleEditorText(getEditorPlainText(editor)) !== expectedTriggerPlain
-      ) {
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 20));
+
+    // 极短等待让网页端完成文本同步，若顺手弹出了多余的 @ 下拉浮层则温和收起（生成中绝不发 Escape）
+    await new Promise((r) => setTimeout(r, 24));
+    const strayMenus = [...doc.querySelectorAll('[role="menu"], [role="listbox"]')].filter(isElementVisibleForMention);
+    if (strayMenus.length > 0) {
+      dismissFloatingMenus(doc);
     }
 
-    // 点击后核验：若菜单项首帧点空导致输入框仍只剩裸 '@'（无芯片），仅按 matched.name 精准补点（含内部 button），绝不趁补点错点别项
-    if (
-      inserted.insertedText &&
-      stripInvisibleEditorText(getEditorPlainText(editor)) === expectedTriggerPlain &&
-      !hasAnyMentionChipInEditor(editor, matched.name)
-    ) {
-      const retryMenu = extractConnectorMenuCandidates(doc, { excludeNodes: preExistingNodes, includeShadow: true });
-      const retryFound = matchCandidateFromMenu(retryMenu, {
-        allowSingleAuto: false,
-        overrideWanted: matched.name,
-      }).matchedItem;
-      if (retryFound?.el?.isConnected && stillMatchesMenuNode(retryFound.el, matched.name)) {
-        dispatchSafeClick(retryFound.el, { preferInner: true });
-        const retryChipDeadline = Date.now() + 180;
-        while (Date.now() < retryChipDeadline) {
-          if (
-            hasAnyMentionChipInEditor(editor, matched.name) ||
-            stripInvisibleEditorText(getEditorPlainText(editor)) !== expectedTriggerPlain
-          ) {
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 20));
-        }
-      }
-      if (
-        stripInvisibleEditorText(getEditorPlainText(editor)) === expectedTriggerPlain &&
-        !hasAnyMentionChipInEditor(editor, matched.name)
-      ) {
-        rollbackStashedOrAt();
-        dismissFloatingMenus(doc);
-        return { status: "click_missed", name: matched.name };
-      }
-    }
     if (suppressedOverlay && rootEl?.removeAttribute) {
       rootEl.removeAttribute("data-gb-activating-mention");
       suppressedOverlay = false;
     }
+
     let beforeRestoreError = null;
     if (typeof beforeRestore === "function") {
       try {
-        await beforeRestore({ editor, stashedDraft, name: matched.name, autoDetected });
+        await beforeRestore({ editor, stashedDraft, name: wanted, autoDetected: false });
       } catch (err) {
         beforeRestoreError = err;
       }
     }
+
     if (stashedDraft) {
       let textToRestore = stashedDraft;
       const editorNow = getEditorPlainText(editor);
@@ -5877,8 +5717,8 @@ export async function activateGeminiConnector({
 
     return {
       status: "activated",
-      name: matched.name,
-      autoDetected,
+      name: wanted,
+      autoDetected: false,
     };
   } finally {
     if (suppressedOverlay && rootEl?.removeAttribute) {
@@ -8251,7 +8091,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           !destroyed && !document.hidden && state.autoRemention &&
           location.pathname === activationPath && state.selectedConnectionId === activationCid &&
           isConnectorActiveNow() && editor === options.editor && editor.isConnected !== false &&
-          stripInvisibleEditorText(getEditorPlainText(editor)) === expected && !hasAnyMentionChipInEditor(editor, targetName) : null,
+          (expected === ""
+            ? stripInvisibleEditorText(getEditorPlainText(editor)) === "" && !hasAnyMentionChipInEditor(editor, targetName)
+            : (stripInvisibleEditorText(getEditorPlainText(editor)) === expected || hasConnectorMentionInEditor(editor, targetName))) : null,
         beforeRestore: shouldFillTicket
           ? async ({ stashedDraft }) => {
               if (destroyed || location.pathname !== activationPath || state.selectedConnectionId !== activationCid) return;
@@ -11494,7 +11336,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             el("div", { class: "gb-connector-inline-form" }, [connInput, connSaveBtn]),
             el("div", {
               style: "font-size:11.5px;color:var(--ink-muted);margin-top:6px;line-height:1.45;",
-              text: `点击灵动岛「激活工具」时在 @ 菜单中自动选中该连接（留空则默认「${defaultConnectorName}」，仅单个自定义连接时也可自动识别）。`,
+              text: `点击灵动岛「激活」或自动续挂时，直接向输入框头部粘贴「@${defaultConnectorName} 」（留空则默认「${defaultConnectorName}」，不依赖 @ 下拉菜单、不会误点 Skill）。`,
             }),
           ]);
           adv.append(connectorBox);

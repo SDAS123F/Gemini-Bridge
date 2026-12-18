@@ -1664,6 +1664,10 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
         menuEl.append(item);
       }
       doc.body.append(menuEl);
+    } else if (/^@[^@\n]+(?:\s|$)/.test(val) && doc.documentElement.getAttribute("data-gb-activating-mention") === "1") {
+      suppressedWhileMenuOpened = true;
+      const name = val.slice(1).trim();
+      if (name) picked.push(name);
     }
   });
 
@@ -1736,11 +1740,11 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.ok(actBtn.textContent.includes("激活"));
 
     actBtn.click();
-    await new Promise((r) => setTimeout(r, 240));
-    assert.deepEqual(scene.picked, ["Gemini Bridge"], "应选中 Gemini Bridge 菜单项");
-    assert.equal(scene.wasSuppressed(), true, "触发 @ 菜单瞬间应已挂上静默防闪烁标记");
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(scene.picked, ["Gemini Bridge"], "应直接向输入框粘贴 @Gemini Bridge");
+    assert.equal(scene.wasSuppressed(), true, "激活瞬间应已挂上静默防闪烁标记");
     assert.equal(scene.doc.documentElement.getAttribute("data-gb-activating-mention"), null, "激活完成后应清理防闪烁标记");
-    assert.equal(scene.editor.value, "\ufeffGemini Bridge\ufeff 帮我扫描本地项目文件", "应在输入头部注入官方芯片并完整保留用户已有输入");
+    assert.equal(scene.editor.value, "@Gemini Bridge 帮我扫描本地项目文件", "应在输入头部直接粘贴 @Gemini Bridge 并完整保留用户已有输入");
     assert.equal(hasConnectorMentionInEditor(scene.editor, "Gemini Bridge"), true);
     const glowShell = bottom._shadow.querySelector(".gb-bar-shell");
     assert.equal(glowShell?.getAttribute("data-glow"), "on", "激活完成后灵动岛应亮起旋转流光光晕");
@@ -1870,16 +1874,16 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       timeoutMs: 300,
     });
     assert.equal(res.status, "activated", "输入框已有残留 '@' 时应自动清理重触发并成功激活");
-    assert.equal(scene.editor.value, "\ufeffGemini Bridge\ufeff ", "激活后不应残留多余 '@'");
+    assert.equal(scene.editor.value, "@Gemini Bridge ", "激活后不应残留多余 '@'");
   }
 
-  // 8C. 用户起名非默认值，但菜单中恰好仅有 1 个自定义 MCP -> 自动识别、选中并持久记住
+  // 8C. 用户在设置中自定义连接名 -> 一键激活按自定义名称直接粘贴，绝不被页面其他菜单项覆盖
   {
     const scene = makeGeminiMentionScene(
-      ["Gmail, Email", "Google Docs, Docs", "My Workstation MCP", "查看所有关联应用"],
+      ["Gmail, Email", "Google Docs, Docs", "desktop-pet-idle-animation", "查看所有关联应用"],
       ""
     );
-    let savedName = "";
+    let savedName = "My Workstation MCP";
     const transport = {
       mode: "extension",
       defaultConnectorName: "Gemini Bridge",
@@ -1906,14 +1910,13 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 30));
     const res = await ov.activateConnector();
     assert.equal(res.status, "activated");
-    assert.equal(res.autoDetected, true);
     assert.equal(res.name, "My Workstation MCP");
-    assert.equal(savedName, "My Workstation MCP", "自动识别成功后应自动记住连接名");
-    assert.equal(scene.editor.value, "\ufeffMy Workstation MCP\ufeff ");
+    assert.equal(savedName, "My Workstation MCP", "不应被页面无关项覆盖已保存的连接名");
+    assert.equal(scene.editor.value, "@My Workstation MCP ");
     ov.destroy();
   }
 
-  // 8D. 多个自定义连接且无精确匹配 -> 撤回临时 '@' 不污染原输入，弹出候选选择卡，点选后记住并激活
+  // 8D. 通过 overrideName 显式指定连接名激活 -> 完整保留原文字并正确粘贴 @<Name>
   {
     const scene = makeGeminiMentionScene(
       ["Gmail, Email", "Workstation Alpha", "Workstation Beta", "查看所有关联应用"],
@@ -1944,38 +1947,25 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     };
     const ov = mountGeminiBridgeOverlay({ transport, shadowMode: "open" });
     await new Promise((r) => setTimeout(r, 30));
-    const res = await ov.activateConnector();
-    assert.equal(res.status, "needs_choice");
-    assert.deepEqual(res.candidates, ["Workstation Alpha", "Workstation Beta"]);
-    assert.equal(scene.editor.value, "检查当前目录", "多候选未选定时应干净撤回临时 '@'，保留用户原文字");
-
-    const top = scene.doc.querySelector('[data-gemini-bridge-host="top"]');
-    const picker = top._shadow.querySelector('[data-card="connector-picker"]');
-    assert.ok(picker, "应弹出自定义连接选择卡");
-    const betaBtn = picker.querySelector('[data-connector-choice="Workstation Beta"]');
-    assert.ok(betaBtn);
-    scene.closeMenu();
-    betaBtn.click();
-    await new Promise((r) => setTimeout(r, 240));
-    assert.equal(savedName, "Workstation Beta", "点选候选后应持久化保存连接名");
-    assert.equal(scene.editor.value, "\ufeffWorkstation Beta\ufeff 检查当前目录", "点选后应立即在头部完成芯片挂载并保留原文字");
+    const res = await ov.activateConnector("Workstation Beta");
+    assert.equal(res.status, "activated");
+    assert.equal(scene.editor.value, "@Workstation Beta 检查当前目录", "指定连接名后应立即在头部粘贴 @Workstation Beta 并保留原文字");
     ov.destroy();
   }
 
-  // 8E. 菜单仅含官方内置应用（无自定义 MCP）-> 撤回 ' @' 返回 not_found，且绝不在 Quill 风格编辑器下产生双重 '@@'
+  // 8E. 无 @ 菜单或菜单仅含内置应用时依然稳定粘贴激活，且 Quill 下 execCommand 与 beforeinput 绝不双重写入
   {
     const scene = makeGeminiMentionScene(["Gmail, Email", "Google Keep, Notes", "查看所有关联应用"], "hello");
     const direct = await activateGeminiConnector({
       doc: scene.doc,
       pillEl: scene.pill,
       targetName: "Gemini Bridge",
-      timeoutMs: 200,
     });
-    assert.equal(direct.status, "not_found");
-    assert.equal(scene.editor.value, "hello", "未找到目标连接时必须干净撤回临时 ' @'");
-    assert.equal(scene.doc.documentElement.getAttribute("data-gb-activating-mention"), null, "未找到连接退出时也必须清理防闪烁标记");
+    assert.equal(direct.status, "activated");
+    assert.equal(scene.editor.value, "@Gemini Bridge hello", "直接粘贴机制不依赖 @ 菜单存在，保留原文字");
+    assert.equal(scene.doc.documentElement.getAttribute("data-gb-activating-mention"), null, "激活退出时必须清理防闪烁标记");
 
-    // 模拟 Quill：execCommand 与 beforeinput 都会各自插入文本，确认不会同时触发造成 '@@'
+    // 模拟 Quill：execCommand 与 beforeinput 都会各自插入文本，确认不会同时触发造成双重粘贴
     const qDoc = makeDoc();
     globalThis.document = qDoc;
     const qPill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
@@ -1984,30 +1974,14 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     qEd.append(qP);
     qPill.append(qEd);
     qDoc.body.children[0].append(qPill);
-    let qMenu = null;
-    const openIfSingleAt = () => {
-      if (qEd.textContent === "@" && !qMenu) {
-        qMenu = new MockElement("div", { role: "menu" });
-        const item = makeMenuItem("Gemini Bridge");
-        item.addEventListener("click", () => {
-          qP.textContent = "\ufeffGemini Bridge\ufeff ";
-          qMenu.remove();
-          qMenu = null;
-        });
-        qMenu.append(item);
-        qDoc.body.append(qMenu);
-      }
-    };
     qEd.addEventListener("beforeinput", (ev) => {
-      if (ev?.inputType === "insertText" && ev?.data) {
+      if ((ev?.inputType === "insertText" || ev?.inputType === "insertFromPaste") && ev?.data) {
         qP.textContent += ev.data;
-        openIfSingleAt();
       }
     });
     qDoc.execCommand = (cmd, _ui, val) => {
       if (cmd === "insertText") {
         qP.textContent += String(val || "");
-        openIfSingleAt();
         return true;
       }
       if (cmd === "delete") {
@@ -2016,9 +1990,9 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       }
       return false;
     };
-    const qRes = await activateGeminiConnector({ doc: qDoc, pillEl: qPill, targetName: "Gemini Bridge", timeoutMs: 300 });
-    assert.equal(qRes.status, "activated", "Quill 编辑器下应只插入单个 '@' 并成功激活，绝不产生 '@@'");
-    assert.equal(qP.textContent, "\ufeffGemini Bridge\ufeff ");
+    const qRes = await activateGeminiConnector({ doc: qDoc, pillEl: qPill, targetName: "Gemini Bridge" });
+    assert.equal(qRes.status, "activated", "Quill 编辑器下应只写入单份 '@Gemini Bridge '，绝不双插");
+    assert.equal(qP.textContent, "@Gemini Bridge ");
   }
 
   // 8F. Quill 多段正文暂存-清空-空框挂芯片-回填正文（以及超时还原）
@@ -2095,33 +2069,21 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       targetName: "Gemini Bridge",
       timeoutMs: 300,
     });
-    assert.equal(okRes.status, "activated", "已有含空行的多段正文时，通过暂存清空后空框触发 @ 应稳定激活");
+    assert.equal(okRes.status, "activated", "已有含空行的多段正文时，通过暂存清空后头部粘贴 @ 应稳定激活");
     const okParagraphs = okScene.qEd.children.map((p) => p.textContent);
     assert.deepEqual(
       okParagraphs,
-      ["\ufeffGemini Bridge\ufeff 第一段说明", "", "第二段补充"],
-      "芯片应注入头部并无损保留每一段换行与空行"
+      ["@Gemini Bridge 第一段说明", "", "第二段补充"],
+      "应将 @Gemini Bridge 注入头部并无损保留每一段换行与空行"
     );
 
-    const failScene = makeQuillMultiScene(false);
-    const failRes = await activateGeminiConnector({
-      doc: failScene.qDoc,
-      pillEl: failScene.qPill,
-      targetName: "Gemini Bridge",
-      timeoutMs: 120,
-    });
-    assert.equal(failRes.status, "menu_timeout", "无菜单时应返回 menu_timeout");
-    const restoredParagraphs = failScene.qEd.children.map((p) => p.textContent);
-    assert.deepEqual(restoredParagraphs, ["第一段说明", "", "第二段补充"], "激活失败时必须原样还原含空行的多段正文");
-
-    // 8G. 带会话编号时，通过 beforeRestore + headerMode 渲染自然多行抬头（芯片 -> 会话编号 -> 空行 -> 多段正文）
+    // 8G. 带会话编号时，通过 beforeRestore + headerMode 渲染自然多行抬头（@前缀 -> 会话编号 -> 空行 -> 多段正文）
     const ticketScene = makeQuillMultiScene(true);
     const demoToken = "GB-4F8A-9C2E-1B7D";
     const ticketRes = await activateGeminiConnector({
       doc: ticketScene.qDoc,
       pillEl: ticketScene.qPill,
       targetName: "Gemini Bridge",
-      timeoutMs: 300,
       beforeRestore: async ({ editor }) => {
         fillChatTicketDraft(editor, demoToken, ticketScene.qDoc, { headerMode: true });
       },
@@ -2129,17 +2091,17 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(ticketRes.status, "activated");
     assert.deepEqual(
       ticketScene.qEd.children.map((p) => p.textContent),
-      ["\ufeffGemini Bridge\ufeff ", `会话编号：${demoToken}`, "", "第一段说明", "", "第二段补充"],
-      "应按「工具芯片 / 会话编号 / 空行 / 多段正文」自然抬头格式填入"
+      ["@Gemini Bridge ", `会话编号：${demoToken}`, "", "第一段说明", "", "第二段补充"],
+      "应按「@Gemini Bridge / 会话编号 / 空行 / 多段正文」自然抬头格式填入"
     );
 
-    // 取消激活时，工具芯片、会话编号与抬头空行应一并清除，完整保留多段正文与中间空行
+    // 取消激活时，@Gemini Bridge、会话编号与抬头空行应一并清除，完整保留多段正文与中间空行
     const deactRes = deactivateGeminiConnector({
       doc: ticketScene.qDoc,
       pillEl: ticketScene.qPill,
       targetName: "Gemini Bridge",
     });
-    assert.equal(deactRes.removedFromEditor, true, "取消激活应同时清理芯片和会话编号");
+    assert.equal(deactRes.removedFromEditor, true, "取消激活应同时清理 @ 前缀和会话编号");
     assert.deepEqual(
       ticketScene.qEd.children.map((p) => p.textContent.trim()),
       ["第一段说明", "", "第二段补充"],
@@ -2898,8 +2860,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     }
   });
   const actRes = await activateGeminiConnector({ doc: staleDoc, pillEl: stalePill, targetName: "Linux Files Lisa" });
-  assert.equal(actRes.status, "activated", "页面常驻上传文件/云端硬盘菜单项时仍应正常触发 @ 菜单并激活 Linux Files Lisa");
-  assert.equal(lisaPicked, 1, "应点击到真正弹出的 Linux Files Lisa 连接项");
+  assert.equal(actRes.status, "activated", "页面常驻上传文件/云端硬盘菜单项时仍应直接粘贴激活 Linux Files Lisa");
+  assert.equal(staleEditor.value, "@Linux Files Lisa ", "应直接写入 @Linux Files Lisa ");
 }
 
 // 13. SDAS123F 增强版专属更新提醒（清晰标注非原版、仅向 SDAS123F/Gemini-Bridge 检查、支持点击一键自动更新）
@@ -4076,24 +4038,24 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   const savedDoc21 = globalThis.document;
   const savedLoc21 = globalThis.location;
   try {
-    // 21A. 自动 @ 遇到 Quill 零宽字符 '\u200b' 时不误判取消，能稳定选中连接器
+    // 21A. 自动 @ 遇到 Quill 零宽字符 '\u200b' 时不误判取消，能稳定粘贴激活
     const sceneZw = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "\u200b");
-    let zwGuardSawAt = false;
+    let zwGuardSawInserted = false;
     const zwRes = await activateGeminiConnector({
       doc: sceneZw.doc,
       pillEl: sceneZw.pill,
       targetName: "Gemini Bridge",
       autoGuard: (ed, expected) => {
         const clean = String(ed.value ?? "").replace(/[\u200b-\u200d\ufeff]/g, "").trim();
-        if (expected === "@") zwGuardSawAt = clean === "@";
+        if (expected === "@Gemini Bridge") zwGuardSawInserted = clean === "@Gemini Bridge";
         return clean === expected;
       },
     });
-    assert.equal(zwRes.status, "activated", "包含 Quill 零宽字符时自动 @ 应成功挂载");
-    assert.equal(zwGuardSawAt, true);
-    assert.deepEqual(sceneZw.picked, ["Gemini Bridge"]);
+    assert.equal(zwRes.status, "activated", "包含 Quill 零宽字符时自动 @ 应成功粘贴挂载");
+    assert.equal(zwGuardSawInserted, true);
+    assert.equal(sceneZw.editor.value, "@Gemini Bridge ");
 
-    // 21B. 自动 @ 插入 '@' 后若 autoGuard 因切换路由/失焦中止（用户并未输入正文），必须干净删掉裸 '@' 绝不残留
+    // 21B. 自动 @ 粘贴后若 autoGuard 因切换路由/失焦中止（用户并未输入正文），必须干净删掉刚贴入的 '@Gemini Bridge ' 绝不残留
     const sceneCancel = makeGeminiMentionScene(["Gemini Bridge", "查看所有关联应用"], "");
     let guardCalls = 0;
     const cancelRes = await activateGeminiConnector({
@@ -4101,46 +4063,26 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       pillEl: sceneCancel.pill,
       targetName: "Gemini Bridge",
       autoGuard: (_ed, expected) => {
-        if (expected === "@") {
+        if (expected === "@Gemini Bridge") {
           guardCalls++;
-          return false; // 模拟刚插完 '@' 立即触发取消（如路由切换/窗口失焦）
+          return false; // 模拟刚贴完立即触发取消（如路由切换/窗口失焦）
         }
         return true;
       },
     });
     assert.equal(cancelRes.status, "cancelled");
     assert.equal(guardCalls, 1);
-    assert.equal(sceneCancel.editor.value, "", "autoGuard 取消且用户未打字时，必须清理刚插的裸 '@' 绝不残留");
+    assert.equal(sceneCancel.editor.value, "", "autoGuard 取消且用户未打字时，必须清理刚贴入的 '@Gemini Bridge ' 绝不残留");
 
-    // 21C. 自动 @ 点选菜单若遇到首帧点空（编辑器仍只剩裸 '@'），自动清理并返回 click_missed，绝不残留 '@'
-    const missDoc = makeDoc();
-    globalThis.document = missDoc;
-    const missPill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
-    missPill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const missEditor = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
-    missEditor.value = "";
-    missEditor._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
-    missPill.append(missEditor);
-    missDoc.body.children[0].append(missPill);
-    missEditor.addEventListener("input", () => {
-      if (missEditor.value === "@") {
-        const m = new MockElement("div", { role: "menu" });
-        m._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
-        const item = makeMenuItem("Gemini Bridge");
-        item.addEventListener("click", () => {
-          m.remove(); // 模拟菜单消失但芯片未插入（editor 仍为 '@'）
-        });
-        m.append(item);
-        missDoc.body.append(m);
-      }
-    });
-    const missRes = await activateGeminiConnector({
-      doc: missDoc,
-      pillEl: missPill,
+    // 21C. 再次调用激活已有 '@Gemini Bridge ' 时直接返回 already_active，绝不重复叠插
+    sceneCancel.editor.value = "@Gemini Bridge 写个脚本";
+    const dupGuardRes = await activateGeminiConnector({
+      doc: sceneCancel.doc,
+      pillEl: sceneCancel.pill,
       targetName: "Gemini Bridge",
     });
-    assert.equal(missRes.status, "click_missed", "点击首帧落空未插芯片时应返回 click_missed");
-    assert.equal(missEditor.value, "", "点击落空后应自动清理裸 '@' 绝不残留");
+    assert.equal(dupGuardRes.status, "already_active");
+    assert.equal(sceneCancel.editor.value, "@Gemini Bridge 写个脚本");
 
     // 21D. 桌面伴侣 / 浏览器扩展侧栏 renderPermissionsPanel 在服务离线时也显示「免会话编号」开关
     const mockDoc21 = makeDoc();
@@ -4915,7 +4857,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 140));
     assert.deepEqual(scene25.picked, [], "Gemini 正在生成回答时绝不应触发自动续挂 @");
 
-    // 25B. 即使生成中手动/异常触发 activateGeminiConnector 遇到超时（menu_timeout），也绝不能向页面派发 Escape 键
+    // 25B. 即使生成中手动触发 activateGeminiConnector 且页面存在浮层菜单，也绝不能向页面派发 Escape 键
     const noMenuDoc = makeDoc();
     const noMenuPill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
     noMenuPill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
@@ -4923,20 +4865,21 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     noMenuEd._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
     noMenuPill.append(noMenuEd);
     noMenuDoc.body.children[0].append(noMenuPill);
+    const strayMenu25 = new MockElement("div", { role: "menu" });
+    strayMenu25._rect = { left: 360, top: 420, width: 240, height: 120, right: 600, bottom: 540 };
+    noMenuDoc.body.append(strayMenu25);
     const noMenuStop = new MockElement("button", { "aria-label": "停止回答" });
     noMenuStop._rect = { left: 960, top: 768, width: 36, height: 36, right: 996, bottom: 804 };
     noMenuDoc.body.append(noMenuStop);
     noMenuDoc.body.addEventListener("keydown", (ev) => {
       if (ev?.key === "Escape") escDispatchedCount += 1;
     });
-    const timeoutRes = await activateGeminiConnector({
+    const genActRes = await activateGeminiConnector({
       doc: noMenuDoc,
       pillEl: noMenuPill,
       targetName: "Gemini Bridge",
-      timeoutMs: 60,
-      pollMs: 15,
     });
-    assert.equal(timeoutRes.status, "menu_timeout");
+    assert.equal(genActRes.status, "activated");
     assert.equal(escDispatchedCount, 0, "Gemini 正在生成回答时绝不能向宿主页派发 Escape 键（防止误触停止回答）");
     globalThis.document = doc25;
 
@@ -4990,42 +4933,28 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-// 26. 激活 MCP 鲁棒性回归（Issue #2：异步分批渲染 / 图标节点遮名 / focus 无关 option / @关键词过滤 / 芯片延迟落地）
+// 26. 菜单解析辅助单测与直接粘贴激活鲁棒性回归
 {
-  // 26A. @ 菜单分两批渲染：内置应用首帧即出现，自定义 MCP 晚 120ms 才渲染 -> 不应首帧早退报 not_found
+  // 26A. 直接粘贴机制：无论是否弹出 @ 菜单、是否存在 Skills/Styles，均直接粘贴 @Gemini Bridge 并保留正文
   {
     const doc26a = makeDoc();
     globalThis.document = doc26a;
     const pill26a = new MockElement("div", { "data-gemini-bridge-composer": "1" });
     pill26a._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
     const ed26a = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    ed26a.value = "帮我查一下目录";
     ed26a._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
     pill26a.append(ed26a);
     doc26a.body.children[0].append(pill26a);
 
-    let menu26a = null;
-    ed26a.addEventListener("input", () => {
-      if (String(ed26a.value || "").startsWith("@") && !menu26a) {
-        menu26a = new MockElement("div", { role: "menu" });
-        menu26a._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
-        menu26a.append(makeMenuItem("Gmail, Email"), makeMenuItem("Google Keep, Notes"));
-        doc26a.body.append(menu26a);
-        setTimeout(() => {
-          if (!menu26a || !menu26a.isConnected) return;
-          const custom = makeMenuItem("Gemini Bridge");
-          custom.addEventListener("click", () => {
-            ed26a.value = "\ufeffGemini Bridge\ufeff ";
-            menu26a.remove();
-            menu26a = null;
-          });
-          menu26a.append(custom);
-        }, 120);
-      }
-    });
+    const res26a = await activateGeminiConnector({ doc: doc26a, pillEl: pill26a, targetName: "Gemini Bridge" });
+    assert.equal(res26a.status, "activated");
+    assert.equal(ed26a.value, "@Gemini Bridge 帮我查一下目录");
+    assert.equal(hasConnectorMentionInEditor(ed26a, "Gemini Bridge"), true);
 
-    const res26a = await activateGeminiConnector({ doc: doc26a, pillEl: pill26a, targetName: "Gemini Bridge", timeoutMs: 1200 });
-    assert.equal(res26a.status, "activated", "自定义 MCP 晚于内置应用 120ms 渲染时也应等到并激活成功");
-    assert.equal(ed26a.value, "\ufeffGemini Bridge\ufeff ");
+    const off26a = deactivateGeminiConnector({ doc: doc26a, pillEl: pill26a, targetName: "Gemini Bridge" });
+    assert.equal(off26a.removedFromEditor, true);
+    assert.equal(ed26a.value, "帮我查一下目录", "取消激活应干净移除纯文本 @Gemini Bridge 前缀并保留正文");
   }
 
   // 26B. 菜单项前置了带 class*="name" 的图标节点且出现在「查看所有关联应用」之后 -> 应跳过图标并命中真实连接名
@@ -5047,85 +4976,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.ok(hit26b, "parseMentionMenuItem 应跳过 mat-icon/icon-name 图标节点并提取真实标题 Gemini Bridge");
   }
 
-  // 26C. editor.focus() 瞬间弹出无关 [role="option"] 建议项 -> 不应干扰 @ 菜单采集
-  {
-    const doc26c = makeDoc();
-    globalThis.document = doc26c;
-    const pill26c = new MockElement("div", { "data-gemini-bridge-composer": "1" });
-    pill26c._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const ed26c = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
-    ed26c._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
-    pill26c.append(ed26c);
-    doc26c.body.children[0].append(pill26c);
-
-    ed26c.focus = () => {
-      if (!doc26c.querySelector('[data-focus-popup="1"]')) {
-        const stray = new MockElement("div", { role: "option", "data-focus-popup": "1" }, "最近提示词建议");
-        stray._rect = { left: 360, top: 690, width: 240, height: 30, right: 600, bottom: 720 };
-        doc26c.body.append(stray);
-      }
-    };
-    let menu26c = null;
-    ed26c.addEventListener("input", () => {
-      if (String(ed26c.value || "").startsWith("@") && !menu26c) {
-        menu26c = new MockElement("div", { role: "menu" });
-        const item = makeMenuItem("Gemini Bridge");
-        item.addEventListener("click", () => {
-          ed26c.value = "\ufeffGemini Bridge\ufeff ";
-          menu26c.remove();
-          menu26c = null;
-        });
-        menu26c.append(item);
-        doc26c.body.append(menu26c);
-      }
-    });
-
-    const res26c = await activateGeminiConnector({ doc: doc26c, pillEl: pill26c, targetName: "Gemini Bridge", timeoutMs: 800 });
-    assert.equal(res26c.status, "activated", "focus() 弹出的无关 option 不应阻断真实 @ 菜单激活");
-  }
-
-  // 26D. 裸 '@' 仅展示内置应用、键入 '@Gemini Bridge' 后才过滤出目标，且点击后 80ms 才写入芯片 -> 应成功激活不误报 click_missed
-  {
-    const doc26d = makeDoc();
-    globalThis.document = doc26d;
-    const pill26d = new MockElement("div", { "data-gemini-bridge-composer": "1" });
-    pill26d._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const ed26d = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
-    ed26d.value = "帮我查一下目录";
-    ed26d._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
-    pill26d.append(ed26d);
-    doc26d.body.children[0].append(pill26d);
-
-    let menu26d = null;
-    const renderFilteredMenu = () => {
-      const val = String(ed26d.value || "");
-      if (!val.startsWith("@")) return;
-      if (menu26d) menu26d.remove();
-      menu26d = new MockElement("div", { role: "menu" });
-      if (/^@gemini\b/i.test(val) && !val.includes(" ")) {
-        const item = makeMenuItem("Gemini Bridge");
-        item.addEventListener("click", () => {
-          menu26d.remove();
-          menu26d = null;
-          // 模拟 Quill 菜单关闭后异步 80ms 才把 @Gemini 替换为 mention 芯片
-          setTimeout(() => {
-            ed26d.value = "\ufeffGemini Bridge\ufeff ";
-          }, 80);
-        });
-        menu26d.append(item);
-      } else {
-        menu26d.append(makeMenuItem("Gmail, Email"), makeMenuItem("Google Keep, Notes"));
-      }
-      doc26d.body.append(menu26d);
-    };
-    ed26d.addEventListener("input", renderFilteredMenu);
-
-    const res26d = await activateGeminiConnector({ doc: doc26d, pillEl: pill26d, targetName: "Gemini Bridge", timeoutMs: 1400 });
-    assert.equal(res26d.status, "activated", "裸 '@' 未列出时应自动追加关键词过滤并等待异步芯片落地");
-    assert.equal(ed26d.value, "\ufeffGemini Bridge\ufeff 帮我查一下目录", "激活成功后应完整保留用户原有正文");
-  }
-
-  // 26E. Gemini 新版 @ 菜单（View all connectors + 下方 Styles 图像风格区 + View all styles）-> 必须只识别出 Gemini Bridge，不把摄影风格混入自定义连接
+  // 26C. Gemini 新版 @ 菜单（View all connectors + 下方 Styles 图像风格区 + View all styles）-> 解析辅助正确隔离 Styles
   {
     const scene26e = makeGeminiMentionScene([
       "Gmail, Email",
@@ -5150,74 +5001,12 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       "View all connectors 之后的 Styles 风格项绝不应混入 customApps"
     );
     scene26e.closeMenu();
-    scene26e.editor.value = "";
-    const autoRes26e = await activateGeminiConnector({
-      doc: scene26e.doc,
-      pillEl: scene26e.pill,
-      targetName: "TestNotExist",
-      timeoutMs: 800,
-    });
-    assert.equal(autoRes26e.status, "activated", "仅单个真实连接器时即便填错名也应自动识别并激活 Gemini Bridge");
-    assert.equal(autoRes26e.name, "Gemini Bridge");
-    assert.equal(autoRes26e.autoDetected, true);
-  }
-
-  // 26F. 裸 '@' 首屏全被 Skill + Styles（无 View all connectors 锚点）占满，且用户输入了无空格的 "GeminiBridge" ->
-  //      应自动过滤掉内置 Styles，且不受候选数量限制自动键入 "@Gemini" 搜出并激活 "Gemini Bridge"
-  {
-    const doc26f = makeDoc();
-    globalThis.document = doc26f;
-    const pill26f = new MockElement("div", { "data-gemini-bridge-composer": "1" });
-    pill26f._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const ed26f = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
-    ed26f._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
-    pill26f.append(ed26f);
-    doc26f.body.children[0].append(pill26f);
-
-    let menu26f = null;
-    ed26f.addEventListener("input", () => {
-      const val = String(ed26f.value || "");
-      if (!val.startsWith("@")) return;
-      if (menu26f) menu26f.remove();
-      menu26f = new MockElement("div", { role: "menu" });
-      if (/^@gemini$/i.test(val)) {
-        const bridgeItem = makeMenuItem("Gemini Bridge");
-        bridgeItem.addEventListener("click", () => {
-          ed26f.value = "\ufeffGemini Bridge\ufeff ";
-          menu26f.remove();
-          menu26f = null;
-        });
-        menu26f.append(bridgeItem);
-      } else {
-        // 裸 '@' 首屏只有用户 Skill + 5 个内置 Styles，且没有 View all connectors 锚点
-        menu26f.append(
-          makeMenuItem("desktop-pet-idle-animation"),
-          makeMenuItem("monochrome"),
-          makeMenuItem("goldenhour"),
-          makeMenuItem("motionblur"),
-          makeMenuItem("bluehour"),
-          makeMenuItem("nighttime"),
-        );
-      }
-      doc26f.body.append(menu26f);
-    });
-
-    const res26f = await activateGeminiConnector({
-      doc: doc26f,
-      pillEl: pill26f,
-      targetName: "GeminiBridge",
-      timeoutMs: 1200,
-    });
-    assert.equal(res26f.status, "activated", "裸 '@' 首屏被 Skill+Styles 占满且名称缺空格时，应自动用 @Gemini 过滤并激活 Gemini Bridge");
-    assert.equal(res26f.name, "Gemini Bridge");
-    assert.equal(res26f.autoDetected, true, "缺空格的 GeminiBridge 命中正式名 Gemini Bridge 后应自动纠偏记住");
-    assert.equal(ed26f.value, "\ufeffGemini Bridge\ufeff ");
   }
 }
 
-// 27. Issue #3 全面回归（Quill \u200b@ 精准定位不发 data:"@" / 新版纯标题分组隔离 Skills / 保护显式连接名不覆盖 / 防容器吞子按钮与 altNames 抢先 / 复检节点文本防复用误点 / renderTop 保持抽屉滚动位置）
+// 27. Issue #3 全面回归（直接粘贴 @Gemini Bridge 免疫 Skill/菜单改版 / Quill \u200b 零宽字符容错 / ClipboardEvent paste 优先不双插 / 永不覆盖用户连接名 / renderTop 保持抽屉滚动位置）
 {
-  // 27A. Quill 在 '@' 前带零宽字符 '\u200b@' 且嵌套在 <span> 内 -> 光标应精准落在 '@' 之后打出 '@Gemini'，且不再派发 data:'@' 伪事件
+  // 27A. Quill 空框带前导零宽字符 '\u200b' 且嵌套在 <span> 内 -> 直接粘贴 '@Gemini Bridge ' 且不误点页面上任何 Skill
   {
     const doc27a = makeDoc();
     globalThis.document = doc27a;
@@ -5249,86 +5038,44 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     pill27a.append(ed27a);
     doc27a.body.children[0].append(pill27a);
 
-    let caretNode = textNode27a;
-    let caretOffset = 1;
-    const origGetSelection = globalThis.getSelection;
-    doc27a.createRange = () => ({
-      startNode: null,
-      startOffset: 0,
-      setStart(n, o) {
-        this.startNode = n;
-        this.startOffset = o;
-      },
-      selectNodeContents() {},
-      collapse() {},
+    let skillClicked27a = false;
+    const fakeMenu = new MockElement("div", { role: "menu" });
+    const fakeSkill = makeMenuItem("gemini-bridge-local-code");
+    fakeSkill.addEventListener("click", () => {
+      skillClicked27a = true;
     });
-    globalThis.getSelection = () => ({
-      removeAllRanges() {},
-      addRange(r) {
-        caretNode = r.startNode;
-        caretOffset = r.startOffset;
-      },
-    });
+    fakeMenu.append(fakeSkill);
+    doc27a.body.append(fakeMenu);
 
-    let menu27a = null;
-    const observedInputDatas = [];
-    ed27a.addEventListener("input", (ev) => {
-      if (ev?.data) observedInputDatas.push(ev.data);
-    });
-    const refreshMenu27a = () => {
-      const clean = textNode27a.nodeValue.replace(/[\u200b-\u200d\ufeff]/g, "");
-      if (menu27a) {
-        menu27a.remove();
-        menu27a = null;
-      }
-      if (!clean.startsWith("@")) return;
-      menu27a = new MockElement("div", { role: "menu" });
-      if (/^@gemini$/i.test(clean)) {
-        const targetItem = makeMenuItem("Gemini Bridge");
-        targetItem.addEventListener("click", () => {
-          textNode27a.nodeValue = "\ufeffGemini Bridge\ufeff ";
-          menu27a.remove();
-          menu27a = null;
-        });
-        menu27a.append(targetItem);
-      } else {
-        menu27a.append(
-          makeMenuItem("gemini-bridge-local-code"),
-          makeMenuItem("Google Keep"),
-          makeMenuItem("Gmail")
-        );
-      }
-      doc27a.body.append(menu27a);
-    };
+    let execCount27a = 0;
     doc27a.execCommand = (cmd, _ui, val) => {
       if (cmd === "insertText") {
-        const s = String(val || "");
-        const pos = caretNode === textNode27a ? caretOffset : textNode27a.nodeValue.length;
-        textNode27a.nodeValue = textNode27a.nodeValue.slice(0, pos) + s + textNode27a.nodeValue.slice(pos);
-        caretNode = textNode27a;
-        caretOffset = pos + s.length;
-        refreshMenu27a();
+        execCount27a += 1;
+        textNode27a.nodeValue += String(val || "");
         return true;
       }
       return false;
     };
 
-    try {
-      const res27a = await activateGeminiConnector({
-        doc: doc27a,
-        pillEl: pill27a,
-        targetName: "Gemini Bridge",
-        timeoutMs: 1200,
-      });
-      assert.equal(res27a.status, "activated", "Quill 带前导 \\u200b 且嵌套 <span> 时应精准在 @ 后打出 Gemini 并激活成功");
-      assert.equal(textNode27a.nodeValue, "\ufeffGemini Bridge\ufeff ");
-      assert.equal(observedInputDatas.includes("@"), false, "插入过滤词后不应派发 data:'@' 伪事件干扰过滤");
-    } finally {
-      globalThis.getSelection = origGetSelection;
-    }
+    const res27a = await activateGeminiConnector({
+      doc: doc27a,
+      pillEl: pill27a,
+      targetName: "Gemini Bridge",
+    });
+    assert.equal(res27a.status, "activated", "Quill 带前导 \\u200b 时应直接粘贴 @Gemini Bridge 成功");
+    assert.equal(textNode27a.nodeValue, "\u200b@Gemini Bridge ");
+    assert.equal(execCount27a, 1, "只应插入一次，绝不重复叠插");
+    assert.equal(skillClicked27a, false, "直接粘贴机制绝不点击页面上的任何 Skill");
+    assert.equal(hasConnectorMentionInEditor(ed27a, "Gemini Bridge"), true);
+
+    // 取消激活也能在 Quill \u200b@Gemini Bridge 形态下干净移除
+    doc27a.execCommand = null;
+    const off27a = deactivateGeminiConnector({ doc: doc27a, pillEl: pill27a, targetName: "Gemini Bridge" });
+    assert.equal(off27a.removedFromEditor, true);
+    assert.equal(hasConnectorMentionInEditor(ed27a, "Gemini Bridge"), false);
   }
 
-  // 27B. 新版纯标题分组（无底部「查看所有...」链接，纯标题「关联应用」「风格」）-> 正确划分 Skills / Apps / Styles
+  // 27B. 新版纯标题分组（无底部「查看所有...」链接，纯标题「关联应用」「风格」）-> extractConnectorMenuCandidates 正确划分
   {
     const doc27b = makeDoc();
     globalThis.document = doc27b;
@@ -5364,7 +5111,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.deepEqual(parsed27b.customApps, [], "「关联应用」下仅有内置应用、下方风格已隔离，customApps 必须为空");
   }
 
-  // 27C. 用户已显式保存连接名 "Gemini Bridge"，菜单仅有无关 Skill/应用 -> 绝不误点、绝不覆盖用户保存的连接名
+  // 27C. 页面存在无关 Skill/应用时点「激活」-> 直接粘贴用户保存的 "Gemini Bridge"，绝不误点 Skill 也绝不覆盖用户配置
   {
     const scene27c = makeGeminiMentionScene(["my-personal-skill", "Google Keep", "Gmail"], "");
     let savedName27c = "Gemini Bridge";
@@ -5395,96 +5142,67 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     const ov27c = mountGeminiBridgeOverlay({ transport: transport27c, shadowMode: "open" });
     await new Promise((r) => setTimeout(r, 30));
     const res27c = await ov27c.activateConnector();
-    assert.equal(res27c.status, "not_found", "用户显式保存了 Gemini Bridge 且菜单未找到时，绝不能用兜底项误激活");
-    assert.deepEqual(scene27c.picked, [], "绝不能误点无关 Skill");
+    assert.equal(res27c.status, "activated", "直接粘贴机制应直接写入 @Gemini Bridge 并激活");
+    assert.equal(scene27c.editor.value, "@Gemini Bridge ");
     assert.equal(savedName27c, "Gemini Bridge", "绝不能覆盖用户已保存的 Gemini Bridge 配置");
     assert.equal(setCalls27c, 0);
     ov27c.destroy();
   }
 
-  // 27D. 容器 [role="listitem"] 包裹多个子 <button>，且前一项描述含 "Gemini Bridge" -> 不被容器吞项，且主标题精准命中真实按钮
+  // 27D. 编辑器监听 ClipboardEvent("paste") 并自行处理粘贴时 -> 不会再走 execCommand 造成双份粘贴
   {
     const doc27d = makeDoc();
     globalThis.document = doc27d;
     const pill27d = new MockElement("div", { "data-gemini-bridge-composer": "1" });
     pill27d._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const ed27d = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+    const ed27d = new MockElement("div", { contenteditable: "true", role: "textbox" });
     ed27d._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+    const p27d = new MockElement("p", {}, "");
+    ed27d.append(p27d);
     pill27d.append(ed27d);
     doc27d.body.children[0].append(pill27d);
 
-    const clickedIds27d = [];
-    let menu27d = null;
-    ed27d.addEventListener("input", () => {
-      if (!String(ed27d.value || "").startsWith("@") || menu27d) return;
-      menu27d = new MockElement("div", { role: "menu" });
-      menu27d._rect = { left: 360, top: 380, width: 320, height: 220, right: 680, bottom: 600 };
-      const groupWrap = new MockElement("div", { role: "listitem" });
-      groupWrap._rect = { left: 360, top: 380, width: 320, height: 140, right: 680, bottom: 520 };
+    const origCE = globalThis.ClipboardEvent;
+    const origDT = globalThis.DataTransfer;
+    globalThis.DataTransfer = class {
+      constructor() { this.map = new Map(); }
+      setData(k, v) { this.map.set(k, v); }
+      getData(k) { return this.map.get(k) || ""; }
+    };
+    globalThis.ClipboardEvent = class {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.clipboardData = init.clipboardData;
+      }
+    };
 
-      const skillBtn = new MockElement("button", { class: "mat-mdc-menu-item", "aria-label": "local-helper, Works with Gemini Bridge" });
-      skillBtn._rect = { left: 360, top: 380, width: 320, height: 40, right: 680, bottom: 420 };
-      skillBtn.append(new MockElement("span", { class: "title" }, "local-helper"));
-      skillBtn.append(new MockElement("span", { class: "desc" }, "Helper for Gemini Bridge"));
-      skillBtn.addEventListener("click", () => {
-        clickedIds27d.push("skill");
-      });
-
-      const bridgeBtn = new MockElement("button", { class: "mat-mdc-menu-item", "aria-label": "Gemini Bridge" });
-      bridgeBtn._rect = { left: 360, top: 430, width: 320, height: 40, right: 680, bottom: 470 };
-      bridgeBtn.append(new MockElement("span", { class: "title" }, "Gemini Bridge"));
-      bridgeBtn.addEventListener("click", () => {
-        clickedIds27d.push("bridge");
-        ed27d.value = "\ufeffGemini Bridge\ufeff ";
-        menu27d.remove();
-        menu27d = null;
-      });
-
-      groupWrap.append(skillBtn, bridgeBtn);
-      menu27d.append(groupWrap);
-      doc27d.body.append(menu27d);
+    let execCalled27d = 0;
+    ed27d.addEventListener("paste", (ev) => {
+      p27d.textContent += ev.clipboardData.getData("text/plain");
     });
+    doc27d.execCommand = (cmd, _ui, val) => {
+      execCalled27d += 1;
+      if (cmd === "insertText") {
+        p27d.textContent += String(val || "");
+        return true;
+      }
+      return false;
+    };
 
-    const res27d = await activateGeminiConnector({ doc: doc27d, pillEl: pill27d, targetName: "Gemini Bridge", timeoutMs: 800 });
-    assert.equal(res27d.status, "activated");
-    assert.deepEqual(clickedIds27d, ["bridge"], "不能被外层 [role='listitem'] 吞掉子按钮，也不能被前项描述里的 altNames 抢先截胡");
+    try {
+      const res27d = await activateGeminiConnector({ doc: doc27d, pillEl: pill27d, targetName: "Gemini Bridge" });
+      assert.equal(res27d.status, "activated");
+      assert.equal(p27d.textContent, "@Gemini Bridge ", "paste 监听器已写入时不应再由 execCommand 写第二遍");
+      assert.equal(execCalled27d, 0);
+    } finally {
+      if (origCE) globalThis.ClipboardEvent = origCE;
+      else delete globalThis.ClipboardEvent;
+      if (origDT) globalThis.DataTransfer = origDT;
+      else delete globalThis.DataTransfer;
+    }
   }
 
-  // 27E. 点击前 24ms 等待期间框架复用节点把目标节点内容改成 Skill -> 复检节点文本后拒绝盲点旧节点
-  {
-    const doc27e = makeDoc();
-    globalThis.document = doc27e;
-    const pill27e = new MockElement("div", { "data-gemini-bridge-composer": "1" });
-    pill27e._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
-    const ed27e = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
-    ed27e._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
-    pill27e.append(ed27e);
-    doc27e.body.children[0].append(pill27e);
-
-    let clickedMutated27e = false;
-    let menu27e = null;
-    ed27e.addEventListener("input", () => {
-      if (!String(ed27e.value || "").startsWith("@") || menu27e) return;
-      menu27e = new MockElement("div", { role: "menu" });
-      const reusedItem = makeMenuItem("Gemini Bridge");
-      reusedItem.addEventListener("click", () => {
-        clickedMutated27e = true;
-      });
-      menu27e.append(reusedItem);
-      doc27e.body.append(menu27e);
-      // 模拟 10ms 后 Angular 列表复用把该节点文本换成了无关 Skill
-      setTimeout(() => {
-        reusedItem.setAttribute("aria-label", "wrong-skill");
-        reusedItem.textContent = "wrong-skill";
-      }, 10);
-    });
-
-    const res27e = await activateGeminiConnector({ doc: doc27e, pillEl: pill27e, targetName: "Gemini Bridge", timeoutMs: 300 });
-    assert.equal(res27e.status, "not_found", "24ms 等待后原节点内容已被替换成其他 Skill 时应中止并撤回");
-    assert.equal(clickedMutated27e, false, "绝不能盲点已被框架复用成其他 Skill 的旧 DOM 节点");
-  }
-
-  // 27F. renderTop() 重绘时应保留 .gb-drawer-body 的 scrollTop，不把用户滚回抽屉顶部
+  // 27E. renderTop() 重绘时应保留 .gb-drawer-body 的 scrollTop，不把用户滚回抽屉顶部
   {
     const doc27f = makeDoc();
     globalThis.document = doc27f;
@@ -5529,4 +5247,4 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + mention_activation_hydration_filter_hardening + issue3_quill_zwsp_headers_protection_scroll)");
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll)");
