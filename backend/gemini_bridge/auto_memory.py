@@ -697,3 +697,350 @@ def reset_session_anchor_cache() -> None:
     """Clear in-memory session counters (used by tests)."""
     with _SESSION_LOCK:
         _SESSION_STATES.clear()
+
+
+_VAULT_KIND_IMPORTANCE = {"pin": 10, "pitfall": 6, "asset": 6, "fact": 3}
+
+
+def _open_vault_db(directory=None, *, create: bool = False) -> sqlite3.Connection | None:
+    db_path = memory_dir(directory) / "memory.sqlite3"
+    if not create and not db_path.is_file():
+        return None
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    if create:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                project TEXT NOT NULL DEFAULT 'global',
+                project_display TEXT NOT NULL DEFAULT 'global',
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                refs_json TEXT NOT NULL DEFAULT '[]',
+                tags TEXT NOT NULL DEFAULT '',
+                importance INTEGER NOT NULL DEFAULT 3,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_proj_kind ON memories(project, kind, updated_at DESC)")
+    return conn
+
+
+def _vault_has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        is not None
+    )
+
+
+def list_memory_vault(
+    directory=None,
+    *,
+    query: str = "",
+    project: str = "",
+    kind: str = "",
+    limit: int = 200,
+) -> dict:
+    """List memories, project groups, and checkpoints for the visual Memory Vault UI."""
+    q = str(query or "").strip().casefold()
+    proj_filter = str(project or "").strip()
+    kind_filter = str(kind or "").strip().lower()
+    cap = max(1, min(500, int(limit or 200)))
+
+    memories: list[dict] = []
+    projects: list[dict] = []
+    conn = _open_vault_db(directory, create=False)
+    if conn is not None:
+        try:
+            if _vault_has_table(conn, "memories"):
+                p_rows = conn.execute(
+                    "SELECT COALESCE(NULLIF(project_display, ''), project, 'global') AS p, COUNT(*) AS cnt "
+                    "FROM memories GROUP BY p ORDER BY cnt DESC, p ASC"
+                ).fetchall()
+                projects = [{"name": str(r["p"]), "count": int(r["cnt"])} for r in p_rows]
+
+                rows = conn.execute(
+                    "SELECT id, project, project_display, kind, title, content, refs_json, tags, importance, created_at, updated_at "
+                    "FROM memories ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                    (cap,),
+                ).fetchall()
+                for r in rows:
+                    try:
+                        refs_raw = json.loads(r["refs_json"] or "[]")
+                        refs = [str(x).strip() for x in refs_raw if str(x).strip()] if isinstance(refs_raw, list) else []
+                    except ValueError:
+                        refs = []
+                    tags = [t.strip() for t in str(r["tags"] or "").split(",") if t.strip()]
+                    p_disp = str(r["project_display"] or r["project"] or "global")
+                    rec_kind = str(r["kind"] or "fact").lower()
+                    if kind_filter and kind_filter != "all" and rec_kind != kind_filter:
+                        continue
+                    if proj_filter and proj_filter != "all" and p_disp != proj_filter:
+                        continue
+                    title = str(r["title"] or "")
+                    content = str(r["content"] or "")
+                    if q:
+                        hay = " ".join([title, content, p_disp, " ".join(tags), " ".join(refs)]).casefold()
+                        if q not in hay:
+                            continue
+                    upd = float(r["updated_at"] or 0.0)
+                    memories.append({
+                        "id": str(r["id"]),
+                        "project": p_disp,
+                        "kind": rec_kind,
+                        "title": title,
+                        "content": content,
+                        "refs": refs,
+                        "tags": tags,
+                        "importance": int(r["importance"] or 3),
+                        "updatedAt": upd,
+                        "updatedText": time.strftime("%m-%d %H:%M", time.localtime(upd)) if upd > 0 else "",
+                    })
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+    checkpoints: list[dict] = []
+    cdir = checkpoint_dir(directory)
+    try:
+        raw_ckpts = json.loads((cdir / "index.json").read_text(encoding="utf-8"))
+        if isinstance(raw_ckpts, list):
+            for row in raw_ckpts:
+                if not isinstance(row, dict) or not row.get("id"):
+                    continue
+                cid = str(row.get("id") or "")
+                ctitle = str(row.get("title") or "").strip() or cid
+                cws = str(row.get("workspace") or "")
+                cprev = str(row.get("preview") or "")
+                if q and q not in f"{cid} {ctitle} {cws} {cprev}".casefold():
+                    continue
+                checkpoints.append({
+                    "id": cid,
+                    "title": ctitle,
+                    "workspace": cws,
+                    "createdAt": str(row.get("created_at") or ""),
+                    "chars": int(row.get("chars") or 0),
+                    "preview": cprev,
+                    "auto": bool(row.get("auto", False)),
+                })
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+
+    return {
+        "memories": memories,
+        "projects": projects,
+        "checkpoints": checkpoints[:80],
+        "memoryInfo": get_memory_summary(directory),
+    }
+
+
+def save_memory_vault_item(
+    directory=None,
+    *,
+    title: str,
+    content: str,
+    kind: str = "pin",
+    project_display: str = "global",
+    tags: str | list[str] = "",
+    refs: list[str] | tuple[str, ...] = (),
+    memory_id: str = "",
+) -> dict:
+    """Create or update a local memory item directly from the visual UI."""
+    clean_title = str(title or "").strip()[:120]
+    clean_content = str(content or "").strip()[:12_000]
+    if not clean_title:
+        raise ValueError("记忆标题不能为空。")
+    if not clean_content:
+        raise ValueError("记忆正文不能为空。")
+
+    clean_kind = str(kind or "pin").strip().lower()
+    if clean_kind not in _VAULT_KIND_IMPORTANCE:
+        clean_kind = "fact"
+    imp = _VAULT_KIND_IMPORTANCE[clean_kind]
+
+    proj_disp = str(project_display or "").strip() or "global"
+    proj_norm = normalize_workspace_key(proj_disp)
+    if isinstance(tags, str):
+        tag_list = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]
+    else:
+        tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
+    ref_list = [str(r).strip() for r in (refs or []) if str(r).strip()]
+
+    now = time.time()
+    mid = str(memory_id or "").strip() or f"mem_{uuid.uuid4().hex[:10]}"
+
+    conn = _open_vault_db(directory, create=True)
+    assert conn is not None
+    try:
+        existing = conn.execute("SELECT created_at FROM memories WHERE id=?", (mid,)).fetchone()
+        created_at = float(existing["created_at"]) if existing else now
+        conn.execute(
+            """
+            INSERT INTO memories(id, project, project_display, kind, title, content, refs_json, tags, importance, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                project=excluded.project,
+                project_display=excluded.project_display,
+                kind=excluded.kind,
+                title=excluded.title,
+                content=excluded.content,
+                refs_json=excluded.refs_json,
+                tags=excluded.tags,
+                importance=excluded.importance,
+                updated_at=excluded.updated_at
+            """,
+            (
+                mid,
+                proj_norm,
+                proj_disp,
+                clean_kind,
+                clean_title,
+                clean_content,
+                json.dumps(ref_list, ensure_ascii=False),
+                ",".join(tag_list),
+                imp,
+                created_at,
+                now,
+            ),
+        )
+        if _vault_has_table(conn, "memories_fts"):
+            try:
+                conn.execute("DELETE FROM memories_fts WHERE mem_id=?", (mid,))
+                conn.execute(
+                    "INSERT INTO memories_fts(mem_id, project, kind, title, content, refs_text, tags) VALUES (?,?,?,?,?,?,?)",
+                    (mid, proj_norm, clean_kind, clean_title, clean_content, " ".join(ref_list), ",".join(tag_list)),
+                )
+            except sqlite3.Error:
+                pass
+        conn.commit()
+    finally:
+        conn.close()
+
+    sync_memory_markdown_mirror(directory)
+    return {
+        "item": {
+            "id": mid,
+            "project": proj_disp,
+            "kind": clean_kind,
+            "title": clean_title,
+            "content": clean_content,
+            "refs": ref_list,
+            "tags": tag_list,
+            "importance": imp,
+            "updatedAt": now,
+            "updatedText": time.strftime("%m-%d %H:%M", time.localtime(now)),
+        },
+        "memoryInfo": get_memory_summary(directory),
+    }
+
+
+def delete_memory_vault_item(directory=None, memory_id: str = "") -> dict:
+    """Delete a memory item from memory.sqlite3 and refresh the readable mirror."""
+    mid = str(memory_id or "").strip()
+    if not mid:
+        raise ValueError("缺少记忆 ID。")
+    deleted = False
+    conn = _open_vault_db(directory, create=False)
+    if conn is not None:
+        try:
+            if _vault_has_table(conn, "memories"):
+                cur = conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+                if _vault_has_table(conn, "memories_fts"):
+                    try:
+                        conn.execute("DELETE FROM memories_fts WHERE mem_id=?", (mid,))
+                    except sqlite3.Error:
+                        pass
+                conn.commit()
+                deleted = cur.rowcount > 0
+        finally:
+            conn.close()
+    if deleted:
+        sync_memory_markdown_mirror(directory)
+    return {"deleted": deleted, "id": mid, "memoryInfo": get_memory_summary(directory)}
+
+
+def read_checkpoint_vault_item(directory=None, ckpt_id: str = "", *, max_chars: int = 8000) -> dict:
+    """Read a checkpoint snapshot body safely from checkpoint_dir."""
+    cid = str(ckpt_id or "").strip()
+    if not cid:
+        raise ValueError("缺少检查点 ID。")
+    cdir = checkpoint_dir(directory).resolve()
+    idx = cdir / "index.json"
+    if not idx.is_file():
+        raise ValueError("未找到检查点索引。")
+    try:
+        rows = json.loads(idx.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("检查点索引损坏。") from exc
+    entry = next((r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and str(r.get("id") or "") == cid), None)
+    if not entry:
+        raise ValueError(f"未找到检查点：{cid}")
+
+    cap = max(500, min(20000, int(max_chars or 8000)))
+    body = str(entry.get("preview") or "")
+    raw_path = str(entry.get("path") or "").strip()
+    if raw_path:
+        try:
+            p = Path(raw_path).resolve()
+            if p.is_file() and (p == cdir or cdir in p.parents):
+                text = p.read_text(encoding="utf-8", errors="replace").strip()
+                body = text[:cap] + ("\n...(内容较长，完整内容请调用 machine_load_checkpoint 读取)" if len(text) > cap else "")
+        except OSError:
+            pass
+    return {
+        "id": cid,
+        "title": str(entry.get("title") or "").strip() or cid,
+        "workspace": str(entry.get("workspace") or ""),
+        "createdAt": str(entry.get("created_at") or ""),
+        "chars": int(entry.get("chars") or len(body)),
+        "preview": str(entry.get("preview") or ""),
+        "auto": bool(entry.get("auto", False)),
+        "body": body,
+    }
+
+
+def delete_checkpoint_vault_item(directory=None, ckpt_id: str = "") -> dict:
+    """Delete a checkpoint snapshot from index.json and remove its markdown file safely."""
+    cid = str(ckpt_id or "").strip()
+    if not cid:
+        raise ValueError("缺少检查点 ID。")
+    cdir = checkpoint_dir(directory).resolve()
+    idx = cdir / "index.json"
+    if not idx.is_file():
+        return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
+    try:
+        rows = json.loads(idx.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
+    if not isinstance(rows, list):
+        return {"deleted": False, "id": cid, "memoryInfo": get_memory_summary(directory)}
+
+    kept = []
+    removed_path = ""
+    found = False
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("id") or "") == cid:
+            found = True
+            removed_path = str(row.get("path") or "").strip()
+            continue
+        kept.append(row)
+    if found:
+        tmp = cdir / "index.json.tmp"
+        tmp.write_text(json.dumps(kept, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(idx)
+        if removed_path:
+            try:
+                p = Path(removed_path).resolve()
+                if p.is_file() and cdir in p.parents:
+                    p.unlink()
+            except OSError:
+                pass
+    return {"deleted": found, "id": cid, "memoryInfo": get_memory_summary(directory)}

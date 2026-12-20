@@ -133,20 +133,18 @@ def memory_dir(directory=None) -> Path:
             return base
         except OSError:
             pass
+    default_os = _default_os_state_dir()
     env_state = os.environ.get("GEMINI_BRIDGE_STATE_DIR", "").strip()
+    candidate: Path | None = None
     if directory is not None:
-        base_dir = Path(directory).resolve()
-        default_state = state_dir().resolve()
-        if base_dir != default_state or env_state:
-            base = base_dir / "memory"
-            base.mkdir(parents=True, exist_ok=True)
-            _maybe_migrate_legacy_to_state(base_dir)
-            return base
+        candidate = Path(directory).resolve()
     elif env_state:
-        base_dir = Path(env_state).expanduser().resolve()
-        base = base_dir / "memory"
+        candidate = Path(env_state).expanduser().resolve()
+    # 仅当显式指向非系统默认状态目录（如测试临时目录或独立隔离实例）时才把记忆放进该状态目录；
+    # native-host.cmd 传入默认 %LOCALAPPDATA%\GeminiBridge 时与主服务/桌面端统一指向 ~/.gemini/bridge_memory，彻底杜绝双库分裂
+    if candidate is not None and candidate != default_os:
+        base = candidate / "memory"
         base.mkdir(parents=True, exist_ok=True)
-        _maybe_migrate_legacy_to_state(base_dir)
         return base
     base = Path.home() / ".gemini" / "bridge_memory"
     base.mkdir(parents=True, exist_ok=True)
@@ -167,20 +165,16 @@ def checkpoint_dir(directory=None) -> Path:
             return base
         except OSError:
             pass
+    default_os = _default_os_state_dir()
     env_state = os.environ.get("GEMINI_BRIDGE_STATE_DIR", "").strip()
+    candidate: Path | None = None
     if directory is not None:
-        base_dir = Path(directory).resolve()
-        default_state = state_dir().resolve()
-        if base_dir != default_state or env_state:
-            base = base_dir / "checkpoints"
-            base.mkdir(parents=True, exist_ok=True)
-            _maybe_migrate_legacy_to_state(base_dir)
-            return base
+        candidate = Path(directory).resolve()
     elif env_state:
-        base_dir = Path(env_state).expanduser().resolve()
-        base = base_dir / "checkpoints"
+        candidate = Path(env_state).expanduser().resolve()
+    if candidate is not None and candidate != default_os:
+        base = candidate / "checkpoints"
         base.mkdir(parents=True, exist_ok=True)
-        _maybe_migrate_legacy_to_state(base_dir)
         return base
     base = Path.home() / ".gemini" / "bridge_checkpoints"
     base.mkdir(parents=True, exist_ok=True)

@@ -5255,4 +5255,148 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll)");
+// --- 28. 可视化记忆库抽屉（搜索筛选 / 单条一键注入 / 勾选合并注入 / 新建记忆保存）---
+{
+  const scene28 = makeGeminiMentionScene(["Gemini Bridge"], "");
+  globalThis.location = { pathname: "/app" };
+  let savedItems28 = [];
+  let deletedIds28 = [];
+  const memItems28 = [
+    {
+      id: "mem_1",
+      project: "DemoProject",
+      kind: "pin",
+      title: "Live2D 衬衫规范",
+      content: "必须保留 2048px 透明背景，禁止覆写原网格。",
+      tags: ["live2d"],
+      refs: ["D:\\DemoProject\\shirt.png"],
+      updatedText: "12-20 23:00",
+    },
+    {
+      id: "mem_2",
+      project: "DemoProject",
+      kind: "pitfall",
+      title: "不要删软链目录",
+      content: "UserMigration 被 C 盘软链引用，严禁整目录删除。",
+      tags: ["disk"],
+      refs: [],
+      updatedText: "12-20 22:30",
+    },
+  ];
+  const transport28 = {
+    mode: "extension",
+    defaultConnectorName: "Gemini Bridge",
+    getConnectorName: async () => "Gemini Bridge",
+    setConnectorName: async () => {},
+    getDashboard: async () => ({
+      service: { state: "ready", version: "0.1.6", port: 47645 },
+      enforcement: "active",
+      capabilities: { workspaceAdd: true },
+      projects: [{ id: "demo-app", path: "/workspace/demo-app", tasks: [], isDefault: true }],
+      connections: [{ id: "conn-1", label: "Gemini · demo" }],
+      policies: [{ projectId: "demo-app", connectionId: "conn-1", revision: 1, policy: { read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} } }],
+      plugins: [],
+      memoryInfo: { enabled: true, memoryCount: memItems28.length, pinnedCount: 1, checkpointCount: 1, memoryDir: "C:\\mem", checkpointDir: "C:\\ckpt" },
+      pendingCount: 0,
+      activeCalls: [],
+      lastToolCall: null,
+    }),
+    listApprovals: async () => ({ items: [] }),
+    listActivity: async () => ({ items: [], nextCursor: null }),
+    listMemoryVault: async () => ({
+      memories: [...memItems28],
+      projects: [{ name: "DemoProject", count: memItems28.length }],
+      checkpoints: [{ id: "CKPT-1", title: "阶段交接快照", workspace: "D:\\DemoProject", createdAt: "2026-12-20 23:00", chars: 20, preview: "已完成贴图", auto: false }],
+    }),
+    saveMemoryVaultItem: async (item) => {
+      savedItems28.push(item);
+      memItems28.unshift({ id: "mem_new", ...item, tags: [], refs: [], updatedText: "刚刚" });
+      return { item: memItems28[0] };
+    },
+    deleteMemoryVaultItem: async (id) => {
+      deletedIds28.push(id);
+      return { deleted: true, id };
+    },
+    readCheckpointVaultItem: async (id) => ({ id, title: "阶段交接快照", body: "# 交接\n已完成贴图", chars: 12 }),
+  };
+
+  const ov28 = mountGeminiBridgeOverlay({ transport: transport28, shadowMode: "open" });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const bottom28 = scene28.doc.querySelector('[data-gemini-bridge-host="bottom"]');
+  const vaultBtn28 = bottom28._shadow.querySelector('[data-action="open-memory-vault"]');
+  assert.ok(vaultBtn28, "底栏应存在「记忆」可视化记忆库按钮");
+  assert.ok(vaultBtn28.textContent.includes("记忆 2"), "底栏记忆按钮应显示条数");
+
+  vaultBtn28.click();
+  await new Promise((r) => setTimeout(r, 40));
+
+  const top28 = scene28.doc.querySelector('[data-gemini-bridge-host="top"]');
+  const cards28 = top28._shadow.querySelectorAll(".gb-mv-card");
+  assert.equal(cards28.length, 2, "展开可视化记忆库应列出 2 条记忆卡片");
+
+  // 点击第 1 条的「⚡ 注入」按钮 -> 应自动激活 @Gemini Bridge 并把记忆正文填入输入框
+  const injBtn28 = top28._shadow.querySelector('[data-action="mv-inject-item"]');
+  assert.ok(injBtn28, "每张记忆卡片应有「⚡ 注入」按钮");
+  injBtn28.click();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(scene28.editor.value.includes("@Gemini Bridge "), "注入后输入框必须挂载 @Gemini Bridge");
+  assert.ok(scene28.editor.value.includes("Live2D 衬衫规范"), "注入后输入框必须包含选中记忆标题与正文");
+  assert.ok(scene28.editor.value.includes("2048px"), "注入后输入框必须包含选中记忆正文");
+
+  // 重新打开记忆库，测试「+ 新建」保存记忆
+  vaultBtn28.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const newBtn28 = top28._shadow.querySelector('[data-action="mv-new-btn"]');
+  assert.ok(newBtn28);
+  newBtn28.click();
+  const tInp = top28._shadow.querySelector('[data-action="mv-edit-title"]');
+  const cInp = top28._shadow.querySelector('[data-action="mv-edit-content"]');
+  assert.ok(tInp && cInp, "点「+ 新建」应展开内联编辑表单");
+  tInp.value = "新记忆测试";
+  tInp.dispatchEvent({ type: "input", target: tInp });
+  cInp.value = "这是网页端新建的记忆正文";
+  cInp.dispatchEvent({ type: "input", target: cInp });
+  const subBtn = top28._shadow.querySelector('[data-action="mv-save-submit"]');
+  subBtn.click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(savedItems28.length, 1, "点保存应调用 saveMemoryVaultItem");
+  assert.equal(savedItems28[0].title, "新记忆测试");
+
+  // 28B. 验证上下文抽屉内 3 个按钮均适配新记忆选择器（选存入目标项目与已有记忆 / 选拉取记忆库 / 选接取快照）
+  scene28.editor.value = "";
+  ov28.openDrawer("context");
+  await new Promise((r) => setTimeout(r, 40));
+  const ctxSaveCard = top28._shadow.querySelector('[data-action="ctx-mem-save"]');
+  assert.ok(ctxSaveCard);
+  ctxSaveCard.click();
+  await new Promise((r) => setTimeout(r, 40));
+  const targetMemBtn = top28._shadow.querySelector('[data-save-target-id="mem_1"]');
+  assert.ok(targetMemBtn, "存入记忆选择器应列出目标项目下可追加的已有记忆");
+  targetMemBtn.click();
+  const confirmSave28 = top28._shadow.querySelector('[data-action="ctx-save-confirm"]');
+  assert.ok(confirmSave28);
+  confirmSave28.click();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(scene28.editor.value.includes('memory_id="mem_1"'), "选定已有记忆后生成的指令应精确携带 memory_id");
+  assert.ok(scene28.editor.value.includes('project_scope="DemoProject"'), "存入指令应精确携带所选 project_scope");
+
+  scene28.editor.value = "";
+  ov28.openDrawer("context");
+  await new Promise((r) => setTimeout(r, 30));
+  const ctxRecallCard = top28._shadow.querySelector('[data-action="ctx-mem-recall"]');
+  ctxRecallCard.click();
+  await new Promise((r) => setTimeout(r, 40));
+  const recallProjTab = top28._shadow.querySelector('[data-recall-project="DemoProject"]');
+  assert.ok(recallProjTab, "拉取选择器应列出可选项目记忆库");
+  recallProjTab.click();
+  const recallToolBtn = top28._shadow.querySelector('[data-action="ctx-recall-project-tool"]');
+  assert.ok(recallToolBtn);
+  recallToolBtn.click();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(scene28.editor.value.includes('project_scope="DemoProject"'), "拉取指定项目记忆库应携带精确 project_scope");
+
+  ov28.destroy();
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker)");

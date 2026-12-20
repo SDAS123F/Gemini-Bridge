@@ -14,7 +14,15 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import __plus_repo__, __plus_version__, __version__
-from .auto_memory import get_memory_summary, sync_memory_markdown_mirror
+from .auto_memory import (
+    delete_checkpoint_vault_item,
+    delete_memory_vault_item,
+    get_memory_summary,
+    list_memory_vault,
+    read_checkpoint_vault_item,
+    save_memory_vault_item,
+    sync_memory_markdown_mirror,
+)
 from .control_store import Problem, Store
 from .settings import (
     StateBusy,
@@ -41,7 +49,7 @@ from .desktop_alert import (
     trigger_desktop_alert,
 )
 
-MAX_REQUEST = 8192
+MAX_REQUEST = 32768
 MAX_REPLY = 1024 * 1024 - 1
 COOKIE_SYNC_FILE = "synced_cookies.json"
 COOKIE_META_FILE = "cookies_sync_meta.json"
@@ -470,6 +478,11 @@ def dispatch(request, directory=None):
         "settings.set": set(),
         "memory.open_dir": set(),
         "memory.pick_dir": set(),
+        "memory.list": set(),
+        "memory.save": {"title", "content"},
+        "memory.delete": {"id"},
+        "memory.checkpoint_read": {"id"},
+        "memory.checkpoint_delete": {"id"},
         "ui.desktop_alert": {"title", "message"},
         "ui.desktop_alert_clear": set(),
         "ui.desktop_alert_consume_focus": set(),
@@ -521,6 +534,12 @@ def dispatch(request, directory=None):
         fields[op] |= set(request) & {"kind"}
     if op == "memory.pick_dir":
         fields[op] |= set(request) & {"initialPath"}
+    if op == "memory.list":
+        fields[op] |= set(request) & {"query", "project", "kind", "limit"}
+    if op == "memory.save":
+        fields[op] |= set(request) & {"kind", "project", "tags", "refs", "id"}
+    if op == "memory.checkpoint_read":
+        fields[op] |= set(request) & {"maxChars"}
     if op == "approvals.list" and "cursor" in request:
         fields[op] = {"cursor"}
     if request.keys() != fields[op] | {"v", "op"}:
@@ -603,6 +622,70 @@ def dispatch(request, directory=None):
             if init_path is not None and not isinstance(init_path, str):
                 return error("invalid_request", "无效的初始目录参数。")
             data = _pick_folder_dialog(init_path or str(memory_dir(directory)))
+        elif op == "memory.list":
+            q_val = request.get("query", "")
+            proj_val = request.get("project", "")
+            kind_val = request.get("kind", "")
+            limit_val = request.get("limit", 200)
+            if (
+                not isinstance(q_val, str)
+                or not isinstance(proj_val, str)
+                or not isinstance(kind_val, str)
+                or isinstance(limit_val, bool)
+                or not isinstance(limit_val, int)
+            ):
+                return error("invalid_request", "无效的记忆查询参数。")
+            data = list_memory_vault(directory, query=q_val, project=proj_val, kind=kind_val, limit=limit_val)
+        elif op == "memory.save":
+            title_val = request.get("title")
+            content_val = request.get("content")
+            kind_val = request.get("kind", "pin")
+            proj_val = request.get("project", "global")
+            tags_val = request.get("tags", "")
+            refs_val = request.get("refs", [])
+            id_val = request.get("id", "")
+            if (
+                not isinstance(title_val, str)
+                or not isinstance(content_val, str)
+                or not isinstance(kind_val, str)
+                or not isinstance(proj_val, str)
+                or not isinstance(tags_val, (str, list))
+                or not isinstance(refs_val, list)
+                or not isinstance(id_val, str)
+            ):
+                return error("invalid_request", "无效的记忆保存参数。")
+            try:
+                data = save_memory_vault_item(
+                    directory,
+                    title=title_val,
+                    content=content_val,
+                    kind=kind_val,
+                    project_display=proj_val,
+                    tags=tags_val,
+                    refs=refs_val,
+                    memory_id=id_val,
+                )
+            except ValueError as exc:
+                return error("invalid_request", str(exc))
+        elif op == "memory.delete":
+            mid = request.get("id")
+            if not isinstance(mid, str) or not mid.strip():
+                return error("invalid_request", "无效的记忆 ID。")
+            data = delete_memory_vault_item(directory, mid)
+        elif op == "memory.checkpoint_read":
+            cid = request.get("id")
+            max_c = request.get("maxChars", 8000)
+            if not isinstance(cid, str) or not cid.strip() or isinstance(max_c, bool) or not isinstance(max_c, int):
+                return error("invalid_request", "无效的检查点查询参数。")
+            try:
+                data = read_checkpoint_vault_item(directory, cid, max_chars=max_c)
+            except ValueError as exc:
+                return error("invalid_request", str(exc))
+        elif op == "memory.checkpoint_delete":
+            cid = request.get("id")
+            if not isinstance(cid, str) or not cid.strip():
+                return error("invalid_request", "无效的检查点 ID。")
+            data = delete_checkpoint_vault_item(directory, cid)
         elif op == "ui.desktop_alert":
             title_val = request.get("title")
             msg_val = request.get("message")

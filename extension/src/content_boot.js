@@ -207,6 +207,12 @@
       }
       return sendOp("memory.pick_dir", initialPath ? { initialPath: String(initialPath) } : {});
     },
+    listMemoryVault: (opts = {}) => sendOp("memory.list", opts && typeof opts === "object" ? opts : {}),
+    saveMemoryVaultItem: (item = {}) => sendOp("memory.save", item && typeof item === "object" ? item : {}),
+    deleteMemoryVaultItem: (id) => sendOp("memory.delete", { id: String(id ?? "") }),
+    readCheckpointVaultItem: (id, maxChars = 8000) =>
+      sendOp("memory.checkpoint_read", { id: String(id ?? ""), maxChars }),
+    deleteCheckpointVaultItem: (id) => sendOp("memory.checkpoint_delete", { id: String(id ?? "") }),
     reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),

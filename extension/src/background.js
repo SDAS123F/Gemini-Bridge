@@ -14,13 +14,18 @@ import {
   removeWorkspace,
   revealPath,
   decideApproval,
+  deleteCheckpointVaultItem,
+  deleteMemoryVaultItem,
   enqueueNote,
   getDashboard,
   listActivity,
   listApprovals,
+  listMemoryVault,
   openMemoryDir,
   pickMemoryDir,
   playNativeAlertSound,
+  readCheckpointVaultItem,
+  saveMemoryVaultItem,
   saveProjectPolicy,
   setBridgePreferences,
   setSessionMode,
@@ -329,6 +334,32 @@ async function handleOperation(message, sender) {
       return openMemoryDir(message.kind === "checkpoints" ? "checkpoints" : "memory");
     case "memory.pick_dir":
       return pickMemoryDir(typeof message.initialPath === "string" ? message.initialPath : "");
+    case "memory.list":
+      return listMemoryVault({
+        query: typeof message.query === "string" ? message.query : "",
+        project: typeof message.project === "string" ? message.project : "",
+        kind: typeof message.kind === "string" ? message.kind : "",
+        limit: Number.isInteger(message.limit) ? message.limit : 200,
+      });
+    case "memory.save":
+      invalidateDashboardCache();
+      return saveMemoryVaultItem({
+        id: typeof message.id === "string" ? message.id : "",
+        title: typeof message.title === "string" ? message.title : "",
+        content: typeof message.content === "string" ? message.content : "",
+        kind: typeof message.kind === "string" ? message.kind : "pin",
+        project: typeof message.project === "string" ? message.project : "global",
+        tags: Array.isArray(message.tags) || typeof message.tags === "string" ? message.tags : "",
+        refs: Array.isArray(message.refs) ? message.refs : [],
+      });
+    case "memory.delete":
+      invalidateDashboardCache();
+      return deleteMemoryVaultItem(message.id);
+    case "memory.checkpoint_read":
+      return readCheckpointVaultItem(message.id, Number.isInteger(message.maxChars) ? message.maxChars : 8000);
+    case "memory.checkpoint_delete":
+      invalidateDashboardCache();
+      return deleteCheckpointVaultItem(message.id);
     case "repo.reload_extension":
       setTimeout(() => {
         try {

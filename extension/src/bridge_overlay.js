@@ -2894,18 +2894,102 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 .gb-ctx-actions {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 .gb-ctx-btn-row {
   display: flex;
-  gap: 7px;
+  gap: 6px;
 }
 .gb-ctx-btn-row > button {
   flex: 1;
 }
+.gb-ctx-subbtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+.gb-ctx-subbtn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--cobalt) 45%, transparent);
+  color: var(--cobalt);
+  background: color-mix(in srgb, var(--cobalt) 6%, var(--bg));
+}
+.gb-ctx-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.gb-ctx-card-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+.gb-ctx-card-btn:hover,
+.gb-ctx-card-btn[data-active="true"] {
+  border-color: color-mix(in srgb, var(--cobalt) 55%, transparent);
+  background: color-mix(in srgb, var(--cobalt) 10%, var(--bg-deep));
+}
+.gb-ctx-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--cobalt) 38%, var(--border));
+  background: var(--bg-deep);
+}
+.gb-ctx-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gb-ctx-picker-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.gb-ctx-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.gb-ctx-card-btn-t {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.gb-ctx-card-btn-d {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
 .gb-ctx-tip {
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.45;
   color: var(--ink-muted);
   margin: 0;
 }
@@ -2977,6 +3061,228 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   font-size: 11px;
 }
 .gb-mem-input:focus {
+  outline: none;
+  border-color: var(--cobalt);
+}
+.gb-mv-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gb-mv-toolbar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.gb-mv-search {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12px;
+}
+.gb-mv-search:focus {
+  outline: none;
+  border-color: var(--cobalt);
+}
+.gb-mv-tabs {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.gb-mv-tab {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.gb-mv-tab[data-active="true"] {
+  border-color: color-mix(in srgb, var(--cobalt) 45%, transparent);
+  background: color-mix(in srgb, var(--cobalt) 12%, transparent);
+  color: var(--cobalt);
+  font-weight: 600;
+}
+.gb-mv-filters {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.gb-mv-select {
+  margin-left: auto;
+  max-width: 150px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 11px;
+}
+.gb-mv-batch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--cobalt) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cobalt) 28%, transparent);
+  font-size: 11px;
+  color: var(--ink);
+}
+.gb-mv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.gb-mv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+}
+.gb-mv-card[data-selected="true"] {
+  border-color: color-mix(in srgb, var(--cobalt) 55%, transparent);
+  background: color-mix(in srgb, var(--cobalt) 7%, var(--bg-deep));
+}
+.gb-mv-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.gb-mv-chk {
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--cobalt);
+}
+.gb-mv-kind {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--ink-soft);
+}
+.gb-mv-kind[data-kind="pin"] {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.gb-mv-kind[data-kind="pitfall"] {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.gb-mv-kind[data-kind="asset"] {
+  color: var(--cobalt);
+  border-color: color-mix(in srgb, var(--cobalt) 35%, transparent);
+  background: color-mix(in srgb, var(--cobalt) 10%, transparent);
+}
+.gb-mv-proj {
+  font-size: 10px;
+  color: var(--ink-muted);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gb-mv-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.gb-mv-mini-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-soft);
+  border-radius: 7px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gb-mv-mini-btn:hover {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+.gb-mv-mini-btn[data-tone="primary"] {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: #fff;
+  font-weight: 600;
+}
+.gb-mv-mini-btn[data-tone="primary"]:hover {
+  opacity: 0.92;
+  color: #fff;
+}
+.gb-mv-mini-btn[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+  font-weight: 600;
+}
+.gb-mv-mini-btn[data-tone="danger"]:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.gb-mv-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.gb-mv-snippet {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gb-mv-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+}
+.gb-mv-textarea {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+.gb-mv-textarea:focus {
   outline: none;
   border-color: var(--cobalt);
 }
@@ -6002,6 +6308,32 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     memoryDirDraft: "",
     memoryDirBusy: false,
     memoryDirError: "",
+    // 可视化记忆库抽屉状态（记忆列表 / 检查点快照 / 按项目打包 / 多选注入 / 内联编辑）
+    memoryVault: {
+      loaded: false,
+      loading: false,
+      error: "",
+      tab: "memories", // "memories" | "checkpoints" | "projects"
+      query: "",
+      kind: "all",
+      project: "all",
+      memories: [],
+      projects: [],
+      checkpoints: [],
+      selectedIds: new Set(),
+      editing: null, // null | { isNew, id, title, content, kind, project, tags, refs }
+      saving: false,
+    },
+    // 上下文抽屉内交互式记忆选择器（选接取哪个快照/记忆库、选存入哪个项目/记忆、选拉取哪个记忆库）
+    ctxPicker: {
+      mode: null, // null | "resume" | "save" | "recall"
+      resumeSub: "checkpoints", // "checkpoints" | "projects"
+      query: "",
+      saveProject: "",
+      saveKind: "auto", // "auto" | "pin" | "pitfall" | "asset" | "fact"
+      saveTargetId: "", // "" = 新建；否则更新/追加到已有 memory_id
+      recallProject: "all",
+    },
     // 长对话防忘词：自动为已激活长对话的空白输入框续挂 @ 连接器芯片
     autoRemention: true,
     autoRementionTurnKey: null,
@@ -6971,8 +7303,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const cur = getEditorPlainText(freshEditor);
     const prefix = cur.trim() ? " " : "";
     if (freshEditor.tagName === "TEXTAREA" || freshEditor.tagName === "INPUT") {
-      const len = String(freshEditor.value ?? "").length;
-      freshEditor.setRangeText(prefix + promptText, len, len, "end");
+      const curVal = String(freshEditor.value ?? "");
+      if (typeof freshEditor.setRangeText === "function") {
+        freshEditor.setRangeText(prefix + promptText, curVal.length, curVal.length, "end");
+      } else {
+        freshEditor.value = curVal + prefix + promptText;
+      }
       freshEditor.dispatchEvent?.(new Event("input", { bubbles: true }));
     } else {
       appendPlainLine(freshEditor, document, prefix + promptText);
@@ -6981,6 +7317,176 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     freshEditor.focus?.();
     closeDrawerWithSmoothIsland();
     showToast(toastMsg || "指令已填入输入框，按回车发送即可", "ok");
+  }
+
+  const PENDING_MEM_INJECT_KEY = "gemini_bridge_pending_mem_inject_v1";
+  const MV_KIND_META = {
+    pin: { label: "📌 置顶", kind: "pin" },
+    pitfall: { label: "⚠ 避坑", kind: "pitfall" },
+    asset: { label: "🎨 资产", kind: "asset" },
+    fact: { label: "📝 事实", kind: "fact" },
+  };
+
+  function buildWebMemoriesInjectPrompt(records, maxTotalChars = 5500) {
+    if (!Array.isArray(records) || records.length === 0) {
+      return "请先调用 machine_memory_recall 检索当前项目的长期记忆后继续。";
+    }
+    const header =
+      `以下是我从本机记忆库主动注入的上下文记忆（共 ${records.length} 条）。` +
+      "请直接吸收并严格遵守其中的规则、路径与经验，完成后简短确认「已加载记忆」即可等待我下一步指令：\n";
+    const parts = [header];
+    let used = header.length;
+    for (let i = 0; i < records.length; i++) {
+      const rec = records[i];
+      const meta = MV_KIND_META[rec.kind] || MV_KIND_META.fact;
+      const lines = [`\n### ${i + 1}. ${rec.title} [${meta.label} | 项目: ${rec.project || "global"}]`];
+      if (Array.isArray(rec.tags) && rec.tags.length > 0) lines.push(`标签：${rec.tags.join(", ")}`);
+      if (Array.isArray(rec.refs) && rec.refs.length > 0) lines.push(`关联文件：${rec.refs.slice(0, 5).join(" ; ")}`);
+      const remaining = maxTotalChars - used - 220;
+      if (remaining <= 120) {
+        lines.push(`（内容精简，详情可调 machine_memory_recall 搜索「${rec.title}」）`);
+        parts.push(lines.join("\n"));
+        break;
+      }
+      let body = String(rec.content || "").trim();
+      if (body.length > remaining) {
+        body = body.slice(0, remaining) + `\n...(已截断，完整内容可调 machine_memory_recall 搜索「${rec.title}」)`;
+      }
+      lines.push(body);
+      const chunk = lines.join("\n");
+      parts.push(chunk);
+      used += chunk.length;
+    }
+    return parts.join("\n");
+  }
+
+  function buildWebCheckpointInjectPrompt(ckpt, bodyText = "") {
+    const wsNote = ckpt.workspace ? `（工作区：${ckpt.workspace}）` : "";
+    const title = ckpt.title || ckpt.id;
+    const cleanBody = String(bodyText || ckpt.preview || "").trim();
+    if (Number(ckpt.chars || cleanBody.length) > 3200 || !cleanBody) {
+      return (
+        `请调用 machine_load_checkpoint(checkpoint_id="${ckpt.id}") 读取交接检查点「${title}」${wsNote}，` +
+        `然后简明总结当前进度与下一步计划，等待我指示继续。\n快照摘要：${String(ckpt.preview || "").slice(0, 300)}`
+      );
+    }
+    return (
+      `以下是我从本机检查点「${title}」（ID: ${ckpt.id}）${wsNote}注入的交接上下文，` +
+      `请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n${cleanBody}`
+    );
+  }
+
+  let pendingMemInjectBusy = false;
+  async function tryConsumePendingMemoryInject() {
+    if (pendingMemInjectBusy || destroyed) return false;
+    let raw = null;
+    try {
+      raw = globalThis.sessionStorage?.getItem(PENDING_MEM_INJECT_KEY);
+    } catch {}
+    if (!raw) return false;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      try {
+        globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
+      } catch {}
+      return false;
+    }
+    if (!parsed || !parsed.promptText || Date.now() - Number(parsed.at || 0) > 25_000) {
+      try {
+        globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
+      } catch {}
+      return false;
+    }
+    const pillEl = cachedFound?.pill || findComposerPill(document)?.pill || null;
+    const editor = findComposerEditor(document, pillEl);
+    if (!editor) return false;
+    // 若是从旧对话跳转新对话，等路由切到 /app（或已离开原路径）再注入，避免贴回旧对话
+    if (parsed.fromPath && parsed.fromPath !== "/app" && (location.pathname || "/") === parsed.fromPath) {
+      return false;
+    }
+    pendingMemInjectBusy = true;
+    try {
+      globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
+    } catch {}
+    try {
+      await fillComposerWithBridgePrompt(parsed.promptText, parsed.toastMsg || "已自动注入选中记忆，按回车发送即可");
+      return true;
+    } finally {
+      pendingMemInjectBusy = false;
+    }
+  }
+
+  async function injectMemoryInNewChat(promptText, toastMsg) {
+    const curPath = location.pathname || "/";
+    // 若本来就在空白 /app 新对话页且输入框为空，直接注入无需刷新页面
+    if (curPath === "/app" || curPath === "/") {
+      const editor = findComposerEditor(document, cachedFound?.pill || findComposerPill(document)?.pill || null);
+      if (editor && !stripInvisibleEditorText(getEditorPlainText(editor))) {
+        await fillComposerWithBridgePrompt(promptText, toastMsg);
+        return;
+      }
+    }
+    try {
+      globalThis.sessionStorage?.setItem(
+        PENDING_MEM_INJECT_KEY,
+        JSON.stringify({ promptText, toastMsg, fromPath: curPath, at: Date.now() })
+      );
+    } catch {}
+    closeDrawerWithSmoothIsland();
+    showToast("正在打开新对话并自动注入记忆…", "info");
+    // 优先触发页面内原生的「新对话」SPA 跳转（极快不整页刷新），找不到再跳转 /app
+    const newChatBtn =
+      document.querySelector('a[href="/app"]') ||
+      document.querySelector('[data-test-id="new-chat-button"] a, [data-test-id="new-chat-button"] button') ||
+      document.querySelector('button[aria-label*="New chat" i], button[aria-label*="新对话"]');
+    if (newChatBtn && typeof newChatBtn.click === "function") {
+      newChatBtn.click();
+      // SPA 切换后短轮询等待新输入框挂载并自动消费注入
+      let tries = 0;
+      const poll = () => {
+        if (destroyed || tries++ > 20) return;
+        tryConsumePendingMemoryInject().then((done) => {
+          if (!done && !destroyed) setTimeout(poll, 220);
+        });
+      };
+      setTimeout(poll, 260);
+    } else {
+      try {
+        location.assign("/app");
+      } catch {}
+    }
+  }
+
+  async function loadMemoryVault(force = false) {
+    const mv = state.memoryVault;
+    if (mv.loading) return;
+    if (mv.loaded && !force) return;
+    if (typeof transport.listMemoryVault !== "function") {
+      mv.error = "当前环境未提供记忆库检索接口（请确认本机 Bridge 已更新）";
+      mv.loaded = true;
+      renderTop();
+      return;
+    }
+    mv.loading = true;
+    mv.error = "";
+    renderTop();
+    try {
+      const data = await transport.listMemoryVault({ limit: 300 });
+      mv.memories = Array.isArray(data?.memories) ? data.memories : [];
+      mv.projects = Array.isArray(data?.projects) ? data.projects : [];
+      mv.checkpoints = Array.isArray(data?.checkpoints) ? data.checkpoints : [];
+      mv.loaded = true;
+      if (data?.memoryInfo && state.dashboard) {
+        state.dashboard = { ...state.dashboard, memoryInfo: data.memoryInfo };
+      }
+    } catch (err) {
+      mv.error = err?.message || "读取本机记忆库失败，请确认本机服务在线";
+    } finally {
+      mv.loading = false;
+      if (!destroyed) renderAll();
+    }
   }
 
   let wikiCategory = "all";
@@ -7319,6 +7825,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.connectorPicker = null;
     if (tab === "records" || tab === "notes" || tab === "context") {
       refreshAll(false, true);
+    }
+    if (tab === "context") {
+      state.ctxPicker.mode = null;
+      loadMemoryVault(false);
+    }
+    if (tab === "memory") {
+      loadMemoryVault(true);
     }
     renderAll();
   }
@@ -10255,6 +10768,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const isNotes = state.drawerTab === "notes";
     const isContext = state.drawerTab === "context";
     const isGuide = state.drawerTab === "guide";
+    const isMemory = state.drawerTab === "memory";
     const drawerTitle = isSetup
       ? needsPair
         ? "配对 Gemini 网页"
@@ -10265,9 +10779,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ? "中途插话"
           : isContext
             ? "上下文窗口与压缩"
-            : isGuide
-              ? "用法说明"
-              : "最近记录";
+            : isMemory
+              ? "可视化记忆库"
+              : isGuide
+                ? "用法说明"
+                : "最近记录";
     const drawer = el("section", {
       class: "gb-drawer",
       role: "dialog",
@@ -10278,7 +10794,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const dash = state.dashboard;
     const titleWrap = el("div", { class: "gb-drawer-title" }, [
       svgIcon(
-        isSetup ? "terminal" : isSettings ? "sliders" : isNotes ? "message" : isContext ? "bolt" : isGuide ? "book" : "clock",
+        isSetup
+          ? "terminal"
+          : isSettings
+            ? "sliders"
+            : isNotes
+              ? "message"
+              : isContext
+                ? "bolt"
+                : isMemory
+                  ? "folder"
+                  : isGuide
+                    ? "book"
+                    : "clock",
         14
       ),
       el("span", { text: drawerTitle }),
@@ -11383,21 +11911,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
 
       const pctText = `${m.pct.toFixed(1)}%`;
+      const levelBadge =
+        m.level === "danger" ? "建议压缩" : m.level === "warn" ? "已过半" : "充裕";
       const advice =
         m.level === "danger"
-          ? "水位偏高，建议立即点击下方「一键压缩」，换新对话无损续接"
+          ? "水位偏高，建议立刻点下方「一键压缩」落盘检查点，再换新对话无损续聊。"
           : m.level === "warn"
-            ? "上下文已过半，做完当前阶段后可压缩换新窗保持高智商"
-            : "上下文充裕，当前对话处于流畅高智商区间";
-      const precisionNote =
-        !dash?.capabilities?.sessionTickets && m.turns >= 3 && m.toolCallsCount === 0
-          ? "提示：当前为免会话编号模式，切换过对话或新开窗恢复的历史轮次仅计入可见正文；折叠思考与工具入参未计入，如需跨切窗追溯历史工具消耗可在设置关闭免会话编号。"
-          : "提示：按当前可见正文与本次工具返回值估算，Gemini 折叠思考与调用入参未暴露在网页中，实际消耗通常更高。";
+            ? "上下文已过半，做完当前阶段后可压缩换新窗保持高智商。"
+            : "上下文充裕（按可见正文 + 本次工具返回估算，未含折叠思考）。";
 
       const card = el("div", { class: "gb-ctx-card" }, [
         el("div", { class: "gb-ctx-head" }, [
           el("span", { class: "gb-ctx-big", text: `~${formatTokensShort(m.totalTokens)} / ${formatTokensShort(m.limitTokens)}` }),
-          el("span", { class: "gb-ctx-pct", "data-level": m.level, text: pctText }),
+          el("span", { class: "gb-ctx-pct", "data-level": m.level, text: `${levelBadge} · ${pctText}` }),
         ]),
         el("div", { class: "gb-ctx-track" }, [
           el("div", {
@@ -11425,13 +11951,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           limitSeg,
         ]),
         el("p", { class: "gb-ctx-tip", text: advice }),
-        el("p", { class: "gb-ctx-tip", style: "margin-top:4px;opacity:0.86;", text: precisionNote }),
       ]);
 
       const compactBtn = el(
         "button",
         { type: "button", class: "gb-btn-primary", "data-action": "ctx-compact" },
-        [el("span", { text: "一键压缩并保存检查点 (/compact)" })]
+        [el("span", { text: "📦 一键压缩并保存检查点 (/compact)" })]
       );
       compactBtn.addEventListener("click", () => {
         fillComposerWithBridgePrompt(
@@ -11440,62 +11965,83 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
       });
 
-      const resumeBtn = el(
-        "button",
-        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-resume" },
-        [el("span", { text: "新对话续接最新检查点" })]
-      );
-      resumeBtn.addEventListener("click", () => {
-        fillComposerWithBridgePrompt(
-          "请调用 machine_load_checkpoint(checkpoint_id=\"latest\") 读取我最新的本地上下文检查点，简要确认进度后无缝继续工作。",
-          "已填入续接指令，按回车发送即可恢复上下文"
+      const makeCtxCardBtn = (action, title, desc, active, onClick) => {
+        const b = el(
+          "button",
+          { type: "button", class: "gb-ctx-card-btn", "data-action": action, "data-active": String(Boolean(active)) },
+          [
+            el("span", { class: "gb-ctx-card-btn-t", text: title }),
+            el("span", { class: "gb-ctx-card-btn-d", text: desc }),
+          ]
         );
-      });
+        b.addEventListener("click", onClick);
+        return b;
+      };
 
-      const listBtn = el(
-        "button",
-        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-list" },
-        [el("span", { text: "查看历史检查点" })]
+      const cp = state.ctxPicker;
+      const mv = state.memoryVault;
+      const toggleCtxPicker = (mode) => {
+        if (cp.mode === mode) {
+          cp.mode = null;
+        } else {
+          cp.mode = mode;
+          cp.query = "";
+          if (mode === "save" && !cp.saveProject) {
+            cp.saveProject = mv.projects[0]?.name || state.selectedProjectId || "global";
+          }
+          if (typeof transport.listMemoryVault === "function") {
+            loadMemoryVault(true);
+          }
+        }
+        renderTop();
+      };
+
+      const resumeBtn = makeCtxCardBtn(
+        "ctx-resume",
+        "🚀 选择续接记忆库 / 快照",
+        "挑选指定检查点或项目记忆接入新对话",
+        cp.mode === "resume",
+        () => toggleCtxPicker("resume")
       );
-      listBtn.addEventListener("click", () => {
-        fillComposerWithBridgePrompt(
-          "请调用 machine_list_checkpoints 列出我最近保存的上下文检查点。",
-          "已填入查询指令，按回车发送即可查看列表"
-        );
-      });
+
+      const openVaultBtn = makeCtxCardBtn(
+        "ctx-open-vault",
+        "🧠 打开可视化记忆库",
+        "完整浏览 / 多选 / 新建 / 编辑删除",
+        false,
+        () => openOrToggleDrawer("memory")
+      );
+
+      const memSaveBtn = makeCtxCardBtn(
+        "ctx-mem-save",
+        "📌 存入指定项目记忆库",
+        "选定目标项目或追加到某条已有记忆",
+        cp.mode === "save",
+        () => toggleCtxPicker("save")
+      );
+
+      const memRecallBtn = makeCtxCardBtn(
+        "ctx-mem-recall",
+        "🔍 选择拉取项目记忆",
+        "按项目或单条记忆精准注入 / 拉取",
+        cp.mode === "recall",
+        () => toggleCtxPicker("recall")
+      );
 
       const reawakeBtn = el(
         "button",
-        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-reawake" },
-        [el("span", { text: "重新唤醒 @ 工作区" })]
+        {
+          type: "button",
+          class: "gb-ctx-subbtn",
+          "data-action": "ctx-reawake",
+          style: "flex:0 0 auto;padding:8px 12px;",
+          title: "重新挂载 @Gemini Bridge 连接器",
+        },
+        [el("span", { text: "⚡ 唤醒 @" })]
       );
       reawakeBtn.addEventListener("click", async () => {
         closeDrawerWithSmoothIsland();
         await triggerActivateConnector();
-      });
-
-      const memSaveBtn = el(
-        "button",
-        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-mem-save" },
-        [el("span", { text: "存入项目记忆库" })]
-      );
-      memSaveBtn.addEventListener("click", () => {
-        fillComposerWithBridgePrompt(
-          "请提炼当前项目的核心规则（kind=pin）、参考图/关键文件路径（kind=asset，填入 refs）及已踩坑点（kind=pitfall），调用 machine_memory_save 永久存入本地记忆库。",
-          "已填入「存入项目记忆库」指令，按回车发送即可保存"
-        );
-      });
-
-      const memRecallBtn = el(
-        "button",
-        { type: "button", class: "gb-btn-ghost", "data-action": "ctx-mem-recall" },
-        [el("span", { text: "拉取项目记忆" })]
-      );
-      memRecallBtn.addEventListener("click", () => {
-        fillComposerWithBridgePrompt(
-          "请调用 machine_memory_recall 检索本项目全部置顶规则、参考图与避坑记忆；如有返回图片路径请顺手用 machine_read_image 重看确认。",
-          "已填入「拉取项目记忆」指令，按回车发送即可恢复"
-        );
       });
 
       const memInfo = dash?.memoryInfo || null;
@@ -11526,7 +12072,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       const autoMemToggle = el("button", {
         type: "button",
-        class: "gb-switch",
+        class: "gb-toggle-pill",
         role: "switch",
         "data-action": "toggle-auto-memory",
         "aria-checked": String(autoMemOn),
@@ -11559,11 +12105,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "button",
         {
           type: "button",
-          class: "gb-btn-ghost",
+          class: "gb-ctx-subbtn",
           "data-action": "ctx-open-memory-dir",
           title: `在文件管理器中打开：${memDirDisplay}`,
         },
-        [svgIcon("folder", 12), el("span", { text: "打开记忆文件夹" })]
+        [svgIcon("folder", 12), el("span", { text: "记忆文件夹" })]
       );
       openMemFolderBtn.addEventListener("click", () => handleOpenMemoryDir("memory"));
 
@@ -11571,11 +12117,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "button",
         {
           type: "button",
-          class: "gb-btn-ghost",
+          class: "gb-ctx-subbtn",
           "data-action": "ctx-open-checkpoint-dir",
           title: `在文件管理器中打开：${ckptDirDisplay}`,
         },
-        [svgIcon("folder", 12), el("span", { text: "检查点文件夹" })]
+        [svgIcon("folder", 12), el("span", { text: "检查点目录" })]
       );
       openCkptFolderBtn.addEventListener("click", () => handleOpenMemoryDir("checkpoints"));
 
@@ -11583,11 +12129,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         "button",
         {
           type: "button",
-          class: "gb-btn-ghost",
+          class: "gb-ctx-subbtn",
           "data-action": "ctx-edit-memory-dir",
           "aria-expanded": String(state.memoryDirEditing),
         },
-        [el("span", { text: state.memoryDirEditing ? "收起位置设置" : "更改位置" })]
+        [el("span", { text: state.memoryDirEditing ? "收起设置" : "更改位置" })]
       );
       editMemDirBtn.addEventListener("click", () => {
         state.memoryDirEditing = !state.memoryDirEditing;
@@ -11610,8 +12156,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         el("p", {
           class: "gb-ctx-tip",
           text: autoMemOn
-            ? `已开启：记忆 ${memCount} 条（置顶 ${pinCount}）· 检查点 ${ckptCount} 份 · 自动追踪 ${trackedCount} 个改动文件（长对话与新窗口自动回灌）`
-            : `已关闭自动回灌 · 当前记忆 ${memCount} 条（置顶 ${pinCount}）· 检查点 ${ckptCount} 份`,
+            ? `已开启 · 记忆 ${memCount} 条（置顶 ${pinCount}）· 快照 ${ckptCount} 份 · 追踪 ${trackedCount} 文件`
+            : `已关闭回灌 · 记忆 ${memCount} 条（置顶 ${pinCount}）· 快照 ${ckptCount} 份`,
         }),
         el("div", { class: "gb-mem-path-box", title: `记忆库目录：${memDirDisplay}` }, [
           el("span", { text: memDirDisplay }),
@@ -11749,15 +12295,399 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       const memCard = el("div", { class: "gb-mem-card", "data-section": "auto-memory" }, memCardChildren);
 
-      const actions = el("div", { class: "gb-ctx-actions" }, [
-        compactBtn,
-        el("div", { class: "gb-ctx-btn-row" }, [resumeBtn, listBtn, reawakeBtn]),
-        el("div", { class: "gb-ctx-btn-row" }, [memSaveBtn, memRecallBtn]),
-        el("p", {
-          class: "gb-ctx-tip",
-          text: `用法：旧对话点「一键压缩」落盘到本机 ${ckptDirDisplay} 后，新开空白对话点「新对话续接」即可无损续聊；开启上方自动防失忆后，改文件与长对话也会自动记录并回灌。`,
-        }),
-      ]);
+      const actionsChildren = [
+        el("div", { class: "gb-ctx-btn-row" }, [compactBtn, reawakeBtn]),
+        el("div", { class: "gb-ctx-action-grid" }, [resumeBtn, openVaultBtn, memSaveBtn, memRecallBtn]),
+      ];
+
+      if (cp.mode) {
+        const picker = el("div", { class: "gb-ctx-picker", "data-section": `ctx-picker-${cp.mode}` });
+        const closeP = el("button", { type: "button", class: "gb-mv-mini-btn", text: "收起" });
+        closeP.addEventListener("click", () => {
+          cp.mode = null;
+          renderTop();
+        });
+
+        if (cp.mode === "resume") {
+          picker.append(
+            el("div", { class: "gb-ctx-picker-head" }, [
+              el("span", { class: "gb-ctx-picker-title", text: "🚀 选择要接取的检查点或项目记忆库" }),
+              closeP,
+            ])
+          );
+          const subTabs = el("div", { class: "gb-mv-tabs" });
+          for (const [sid, slbl] of [
+            ["checkpoints", `📦 检查点快照 (${mv.checkpoints.length})`],
+            ["projects", `📂 项目记忆库 (${mv.projects.length})`],
+          ]) {
+            const tb = el("button", {
+              type: "button",
+              class: "gb-mv-tab",
+              "data-active": String(cp.resumeSub === sid),
+              text: slbl,
+            });
+            tb.addEventListener("click", () => {
+              cp.resumeSub = sid;
+              renderTop();
+            });
+            subTabs.append(tb);
+          }
+          picker.append(subTabs);
+
+          const pSearch = el("input", {
+            type: "text",
+            class: "gb-mv-search",
+            "data-action": "ctx-picker-search",
+            placeholder: cp.resumeSub === "projects" ? "筛选项目记忆库…" : "搜索检查点标题 / 工作区…",
+            value: cp.query || "",
+          });
+          pSearch.value = cp.query || "";
+          const pList = el("div", { class: "gb-ctx-picker-list" });
+          const renderResumeList = () => {
+            pList.replaceChildren();
+            const q = String(cp.query || "").trim().toLowerCase();
+            if (cp.resumeSub === "projects") {
+              const projs = mv.projects.filter((pr) => !q || String(pr.name).toLowerCase().includes(q));
+              if (!projs.length) {
+                pList.append(el("p", { class: "gb-ctx-tip", text: "暂无可选项目记忆库" }));
+                return;
+              }
+              for (const pr of projs) {
+                const runProjResume = (newChat) => {
+                  const inProj = mv.memories.filter((x) => x.project === pr.name);
+                  const pins = inProj.filter((x) => x.kind === "pin");
+                  const extras = inProj.filter((x) => x.kind !== "pin").slice(0, 3);
+                  const chosen = pins.length ? [...pins.slice(0, 8), ...extras].slice(0, 10) : inProj.slice(0, 8);
+                  const prompt = buildWebMemoriesInjectPrompt(chosen);
+                  const msg = `已接取「${pr.name}」记忆库（${chosen.length} 条），按回车发送即可`;
+                  if (newChat) injectMemoryInNewChat(prompt, msg);
+                  else fillComposerWithBridgePrompt(prompt, msg);
+                };
+                const bNew = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", "data-action": "ctx-resume-project-new", text: "🚀 新对话接取" });
+                bNew.addEventListener("click", () => runProjResume(true));
+                const bCur = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "ok", text: "⚡ 当前接取" });
+                bCur.addEventListener("click", () => runProjResume(false));
+                pList.append(
+                  el("div", { class: "gb-mv-card" }, [
+                    el("div", { class: "gb-mv-card-head" }, [
+                      el("span", { class: "gb-mv-title", text: `📂 ${pr.name}` }),
+                      el("span", { class: "gb-mv-proj", text: `${pr.count} 条` }),
+                      el("div", { class: "gb-mv-actions" }, [bCur, bNew]),
+                    ]),
+                  ])
+                );
+              }
+            } else {
+              const ckpts = mv.checkpoints.filter((ck) => !q || `${ck.id} ${ck.title} ${ck.workspace} ${ck.preview}`.toLowerCase().includes(q));
+              if (!ckpts.length) {
+                pList.append(el("p", { class: "gb-ctx-tip", text: mv.loading ? "读取检查点中…" : "暂无匹配的检查点快照" }));
+                return;
+              }
+              for (const ck of ckpts.slice(0, 25)) {
+                const runCk = async (newChat) => {
+                  let bodyText = ck.preview || "";
+                  if (typeof transport.readCheckpointVaultItem === "function") {
+                    try {
+                      const res = await transport.readCheckpointVaultItem(ck.id, 6000);
+                      if (res?.body) bodyText = res.body;
+                    } catch {}
+                  }
+                  const prompt = buildWebCheckpointInjectPrompt(ck, bodyText);
+                  const msg = `已接取检查点「${ck.title || ck.id}」，按回车发送即可`;
+                  if (newChat) await injectMemoryInNewChat(prompt, msg);
+                  else await fillComposerWithBridgePrompt(prompt, msg);
+                };
+                const bNew = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", "data-action": "ctx-resume-ckpt-new", text: "🚀 新对话接取" });
+                bNew.addEventListener("click", () => runCk(true));
+                const bCur = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "ok", text: "⚡ 当前接取" });
+                bCur.addEventListener("click", () => runCk(false));
+                pList.append(
+                  el("div", { class: "gb-mv-card" }, [
+                    el("div", { class: "gb-mv-card-head" }, [
+                      el("span", { class: "gb-mv-kind", "data-kind": "asset", text: ck.auto ? "🤖 自动" : "📦 手动" }),
+                      el("span", { class: "gb-mv-proj", text: String(ck.createdAt || "").slice(0, 16) }),
+                      el("div", { class: "gb-mv-actions" }, [bCur, bNew]),
+                    ]),
+                    el("div", { class: "gb-mv-title", text: ck.title || ck.id }),
+                    ck.preview ? el("p", { class: "gb-mv-snippet", text: ck.preview }) : null,
+                  ])
+                );
+              }
+            }
+          };
+          pSearch.addEventListener("input", (ev) => {
+            cp.query = ev.target?.value ?? "";
+            renderResumeList();
+          });
+          renderResumeList();
+          picker.append(pSearch, pList);
+        } else if (cp.mode === "save") {
+          picker.append(
+            el("div", { class: "gb-ctx-picker-head" }, [
+              el("span", { class: "gb-ctx-picker-title", text: "📌 选择要存入的项目记忆库 / 追加目标" }),
+              closeP,
+            ])
+          );
+          // 1. 现有项目记忆库快捷选择 + 自定义输入
+          const projPills = el("div", { class: "gb-mv-tabs" });
+          const projNames = [...new Set([...mv.projects.map((x) => x.name), "global"])];
+          for (const pn of projNames.slice(0, 12)) {
+            const cnt = mv.projects.find((x) => x.name === pn)?.count;
+            const pb = el("button", {
+              type: "button",
+              class: "gb-mv-tab",
+              "data-save-project": pn,
+              "data-active": String(cp.saveProject === pn),
+              text: cnt ? `${pn} (${cnt})` : pn,
+            });
+            pb.addEventListener("click", () => {
+              cp.saveProject = pn;
+              cp.saveTargetId = "";
+              renderTop();
+            });
+            projPills.append(pb);
+          }
+          picker.append(projPills);
+
+          const customProjRow = el("div", { class: "gb-mv-toolbar" });
+          const customProjInput = el("input", {
+            type: "text",
+            class: "gb-mv-search",
+            "data-action": "ctx-save-project-input",
+            placeholder: "目标项目库名（可点上方已有库或输入新名称）",
+            value: cp.saveProject || "global",
+          });
+          customProjInput.value = cp.saveProject || "global";
+          customProjInput.addEventListener("input", (ev) => {
+            cp.saveProject = ev.target?.value ?? "";
+            cp.saveTargetId = "";
+          });
+          customProjRow.append(customProjInput);
+          picker.append(customProjRow);
+
+          // 2. 选择类型
+          const kindRow = el("div", { class: "gb-mv-tabs" });
+          for (const [kv, kl] of [
+            ["auto", "✨ 智能分类"],
+            ["pin", "📌 置顶规则"],
+            ["pitfall", "⚠ 避坑"],
+            ["asset", "🎨 资产路径"],
+            ["fact", "📝 阶段事实"],
+          ]) {
+            const kb = el("button", {
+              type: "button",
+              class: "gb-mv-tab",
+              "data-active": String(cp.saveKind === kv),
+              text: kl,
+            });
+            kb.addEventListener("click", () => {
+              cp.saveKind = kv;
+              renderTop();
+            });
+            kindRow.append(kb);
+          }
+          picker.append(kindRow);
+
+          // 3. 选择新建或追加到该项目已有记忆
+          const targetProj = String(cp.saveProject || "global").trim() || "global";
+          const projMems = mv.memories.filter((x) => x.project === targetProj);
+          const targetList = el("div", { class: "gb-ctx-picker-list" });
+          const newEntryBtn = el("button", {
+            type: "button",
+            class: "gb-mv-card",
+            "data-selected": String(!cp.saveTargetId),
+            style: "cursor:pointer;text-align:left;",
+          }, [
+            el("div", { class: "gb-mv-title", text: `➕ 在「${targetProj}」库中新建一条记忆` }),
+            el("p", { class: "gb-mv-snippet", text: "不覆盖原有条目，提炼本次对话的规则/路径/经验存入该项目库" }),
+          ]);
+          newEntryBtn.addEventListener("click", () => {
+            cp.saveTargetId = "";
+            renderTop();
+          });
+          targetList.append(newEntryBtn);
+
+          for (const rec of projMems.slice(0, 15)) {
+            const picked = cp.saveTargetId === rec.id;
+            const rCard = el("button", {
+              type: "button",
+              class: "gb-mv-card",
+              "data-selected": String(picked),
+              "data-save-target-id": rec.id,
+              style: "cursor:pointer;text-align:left;",
+            }, [
+              el("div", { class: "gb-mv-card-head" }, [
+                el("span", { class: "gb-mv-kind", "data-kind": rec.kind, text: (MV_KIND_META[rec.kind] || MV_KIND_META.fact).label }),
+                el("span", { class: "gb-mv-proj", text: `更新/追加 · ${rec.id}` }),
+              ]),
+              el("div", { class: "gb-mv-title", text: rec.title }),
+            ]);
+            rCard.addEventListener("click", () => {
+              cp.saveTargetId = rec.id;
+              renderTop();
+            });
+            targetList.append(rCard);
+          }
+          picker.append(targetList);
+
+          const targetRec = cp.saveTargetId ? mv.memories.find((x) => x.id === cp.saveTargetId) : null;
+          const confirmSaveBtn = el("button", {
+            type: "button",
+            class: "gb-btn-primary",
+            "data-action": "ctx-save-confirm",
+            text: targetRec
+              ? `⚡ 填入指令：更新「${targetRec.title.slice(0, 18)}」`
+              : `⚡ 填入指令：存入「${targetProj}」记忆库`,
+          });
+          confirmSaveBtn.addEventListener("click", () => {
+            const pScope = String(cp.saveProject || "global").trim() || "global";
+            const kindHint =
+              cp.saveKind === "auto"
+                ? "按内容自动选择合适的 kind（置顶规则 pin / 参考图与路径 asset / 踩坑 pitfall / 阶段事实 fact）"
+                : `kind="${cp.saveKind}"`;
+            const prompt = targetRec
+              ? `请提炼当前对话的新结论并融合原记忆，调用 machine_memory_save(memory_id="${targetRec.id}", project_scope="${pScope}", ${kindHint}) 更新已有记忆「${targetRec.title}」（保留原有有效信息，补充最新规则/路径/避坑）。`
+              : `请提炼当前对话的核心结论、关键文件路径（填入 refs）或避坑经验，调用 machine_memory_save(project_scope="${pScope}", ${kindHint}) 永久存入「${pScope}」项目记忆库。`;
+            cp.mode = null;
+            fillComposerWithBridgePrompt(prompt, `已填入存入「${pScope}」的指令，按回车发送即可`);
+          });
+          picker.append(confirmSaveBtn);
+        } else if (cp.mode === "recall") {
+          picker.append(
+            el("div", { class: "gb-ctx-picker-head" }, [
+              el("span", { class: "gb-ctx-picker-title", text: "🔍 选择要拉取的项目记忆库或具体记忆" }),
+              closeP,
+            ])
+          );
+          const projTabs = el("div", { class: "gb-mv-tabs" });
+          const allB = el("button", {
+            type: "button",
+            class: "gb-mv-tab",
+            "data-active": String(cp.recallProject === "all"),
+            text: `全部 (${mv.memories.length})`,
+          });
+          allB.addEventListener("click", () => {
+            cp.recallProject = "all";
+            renderTop();
+          });
+          projTabs.append(allB);
+          for (const pr of mv.projects.slice(0, 10)) {
+            const pb = el("button", {
+              type: "button",
+              class: "gb-mv-tab",
+              "data-recall-project": pr.name,
+              "data-active": String(cp.recallProject === pr.name),
+              text: `${pr.name} (${pr.count})`,
+            });
+            pb.addEventListener("click", () => {
+              cp.recallProject = pr.name;
+              renderTop();
+            });
+            projTabs.append(pb);
+          }
+          picker.append(projTabs);
+
+          if (cp.recallProject && cp.recallProject !== "all") {
+            const chosenP = cp.recallProject;
+            const pActionRow = el("div", { class: "gb-ctx-btn-row" });
+            const bAiRecall = el("button", {
+              type: "button",
+              class: "gb-mv-mini-btn",
+              "data-tone": "primary",
+              "data-action": "ctx-recall-project-tool",
+              text: `🔍 让 AI 拉取「${chosenP}」整库`,
+            });
+            bAiRecall.addEventListener("click", () => {
+              cp.mode = null;
+              fillComposerWithBridgePrompt(
+                `请调用 machine_memory_recall(project_scope="${chosenP}", include_pins=True) 检索「${chosenP}」记忆库的全部置顶规则、参考图与避坑记忆；如有返回参考图路径请顺手用 machine_read_image 复看确认。`,
+                `已填入拉取「${chosenP}」记忆库指令，按回车发送即可`
+              );
+            });
+            const bDirectPack = el("button", {
+              type: "button",
+              class: "gb-mv-mini-btn",
+              "data-tone": "ok",
+              "data-action": "ctx-recall-project-inject",
+              text: `⚡ 直接注入「${chosenP}」置顶包`,
+            });
+            bDirectPack.addEventListener("click", () => {
+              const inP = mv.memories.filter((x) => x.project === chosenP);
+              const pins = inP.filter((x) => x.kind === "pin");
+              const chosen = pins.length ? pins.slice(0, 10) : inP.slice(0, 8);
+              cp.mode = null;
+              fillComposerWithBridgePrompt(
+                buildWebMemoriesInjectPrompt(chosen),
+                `已直接注入「${chosenP}」核心记忆（${chosen.length} 条），按回车发送即可`
+              );
+            });
+            pActionRow.append(bDirectPack, bAiRecall);
+            picker.append(pActionRow);
+          }
+
+          const rSearch = el("input", {
+            type: "text",
+            class: "gb-mv-search",
+            placeholder: "搜索要拉取的记忆标题 / 内容…",
+            value: cp.query || "",
+          });
+          rSearch.value = cp.query || "";
+          const rList = el("div", { class: "gb-ctx-picker-list" });
+          const renderRecallList = () => {
+            rList.replaceChildren();
+            const q = String(cp.query || "").trim().toLowerCase();
+            const items = mv.memories.filter((rec) => {
+              if (cp.recallProject !== "all" && rec.project !== cp.recallProject) return false;
+              if (!q) return true;
+              return `${rec.title} ${rec.content} ${rec.project}`.toLowerCase().includes(q);
+            });
+            if (!items.length) {
+              rList.append(el("p", { class: "gb-ctx-tip", text: "暂无匹配的记忆条目" }));
+              return;
+            }
+            for (const rec of items.slice(0, 30)) {
+              const bInj = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "ok", "data-action": "ctx-recall-item-inject", text: "⚡ 注入" });
+              bInj.addEventListener("click", () => {
+                cp.mode = null;
+                fillComposerWithBridgePrompt(buildWebMemoriesInjectPrompt([rec]), `已注入记忆「${rec.title}」，按回车发送即可`);
+              });
+              const bNew = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", text: "🚀 新对话" });
+              bNew.addEventListener("click", () => {
+                cp.mode = null;
+                injectMemoryInNewChat(buildWebMemoriesInjectPrompt([rec]), `已在新对话注入记忆「${rec.title}」，按回车发送即可`);
+              });
+              const bTool = el("button", { type: "button", class: "gb-mv-mini-btn", text: "🔍 AI读", title: "让 AI 调用 machine_memory_recall 并自动看关联参考图" });
+              bTool.addEventListener("click", () => {
+                cp.mode = null;
+                fillComposerWithBridgePrompt(
+                  `请调用 machine_memory_recall(project_scope="${rec.project || "global"}", query="${rec.title}") 读取记忆「${rec.title}」；若包含关联参考图请顺手用 machine_read_image 复看。`,
+                  `已填入拉取「${rec.title}」指令，按回车发送即可`
+                );
+              });
+              rList.append(
+                el("div", { class: "gb-mv-card" }, [
+                  el("div", { class: "gb-mv-card-head" }, [
+                    el("span", { class: "gb-mv-kind", "data-kind": rec.kind, text: (MV_KIND_META[rec.kind] || MV_KIND_META.fact).label }),
+                    el("span", { class: "gb-mv-proj", text: rec.project || "global" }),
+                    el("div", { class: "gb-mv-actions" }, [bInj, bNew, bTool]),
+                  ]),
+                  el("div", { class: "gb-mv-title", text: rec.title }),
+                ])
+              );
+            }
+          };
+          rSearch.addEventListener("input", (ev) => {
+            cp.query = ev.target?.value ?? "";
+            renderRecallList();
+          });
+          renderRecallList();
+          picker.append(rSearch, rList);
+        }
+
+        actionsChildren.push(picker);
+      }
+
+      const actions = el("div", { class: "gb-ctx-actions" }, actionsChildren);
 
       wrap.append(card, memCard, actions);
       body.append(wrap);
@@ -11812,6 +12742,548 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           text: "提示：点右上角「一键填入」会自动挂载连接器并填进输入框；单轮调用步数有限，长任务中途停下时直接回复「继续」即可。",
         })
       );
+      body.append(wrap);
+    } else if (isMemory) {
+      const mv = state.memoryVault;
+      const wrap = el("div", { class: "gb-mv-wrap" });
+
+      if (mv.editing) {
+        const ed = mv.editing;
+        const form = el("div", { class: "gb-mv-form" });
+        form.append(
+          el("div", { class: "gb-mem-head" }, [
+            el("span", { class: "gb-mem-title", text: ed.isNew ? "✨ 新建长期记忆" : "✏ 编辑记忆" }),
+            el("span", { class: "gb-mv-proj", text: ed.id || "" }),
+          ])
+        );
+
+        const titleInput = el("input", {
+          type: "text",
+          class: "gb-mv-search",
+          "data-action": "mv-edit-title",
+          placeholder: "记忆标题（必填，如：项目构建与测试规范）",
+          value: ed.title || "",
+        });
+        titleInput.value = ed.title || "";
+        titleInput.addEventListener("input", (ev) => {
+          ed.title = ev.target?.value ?? "";
+        });
+
+        const metaRow = el("div", { class: "gb-mv-toolbar" });
+        const projInput = el("input", {
+          type: "text",
+          class: "gb-mv-search",
+          "data-action": "mv-edit-project",
+          placeholder: "所属项目（留空为 global）",
+          value: ed.project || "global",
+        });
+        projInput.value = ed.project || "global";
+        projInput.addEventListener("input", (ev) => {
+          ed.project = ev.target?.value ?? "";
+        });
+
+        const kindSel = el("select", { class: "gb-mv-select", "data-action": "mv-edit-kind" });
+        for (const [k, meta] of Object.entries(MV_KIND_META)) {
+          const opt = el("option", { value: k, text: meta.label });
+          if (k === (ed.kind || "pin")) opt.selected = true;
+          kindSel.append(opt);
+        }
+        kindSel.value = ed.kind || "pin";
+        kindSel.addEventListener("change", (ev) => {
+          ed.kind = ev.target?.value || "pin";
+        });
+        metaRow.append(projInput, kindSel);
+
+        const tagsInput = el("input", {
+          type: "text",
+          class: "gb-mv-search",
+          "data-action": "mv-edit-tags",
+          placeholder: "标签（逗号分隔，可选）",
+          value: ed.tags || "",
+        });
+        tagsInput.value = ed.tags || "";
+        tagsInput.addEventListener("input", (ev) => {
+          ed.tags = ev.target?.value ?? "";
+        });
+
+        const contentArea = el("textarea", {
+          class: "gb-mv-textarea",
+          "data-action": "mv-edit-content",
+          placeholder: "输入记忆正文（规则、路径、踩坑经验、参考图说明等）…",
+        });
+        contentArea.value = ed.content || "";
+        contentArea.addEventListener("input", (ev) => {
+          ed.content = ev.target?.value ?? "";
+        });
+
+        const btnRow = el("div", { class: "gb-mv-toolbar" });
+        const saveBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          "data-tone": "primary",
+          "data-action": "mv-save-submit",
+          disabled: mv.saving,
+          text: mv.saving ? "保存中…" : "💾 保存记忆",
+        });
+        saveBtn.addEventListener("click", async () => {
+          if (mv.saving || typeof transport.saveMemoryVaultItem !== "function") return;
+          if (!String(ed.title || "").trim() || !String(ed.content || "").trim()) {
+            showToast("请填写记忆标题和正文", "error");
+            return;
+          }
+          mv.saving = true;
+          renderTop();
+          try {
+            await transport.saveMemoryVaultItem({
+              id: ed.isNew ? "" : ed.id || "",
+              title: ed.title,
+              content: ed.content,
+              kind: ed.kind || "pin",
+              project: ed.project || "global",
+              tags: ed.tags || "",
+              refs: Array.isArray(ed.refs) ? ed.refs : [],
+            });
+            mv.editing = null;
+            showToast("记忆已保存到本机记忆库", "ok");
+            await loadMemoryVault(true);
+            refreshAll(false, true);
+          } catch (err) {
+            showToast(err?.message || "保存记忆失败", "error");
+          } finally {
+            mv.saving = false;
+            if (!destroyed) renderTop();
+          }
+        });
+
+        const cancelBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          text: "取消",
+        });
+        cancelBtn.addEventListener("click", () => {
+          mv.editing = null;
+          renderTop();
+        });
+        btnRow.append(saveBtn, cancelBtn);
+        form.append(titleInput, metaRow, tagsInput, contentArea, btnRow);
+        wrap.append(form);
+      } else {
+        // 顶栏：实时搜索 + 新建 + 刷新
+        const toolbar = el("div", { class: "gb-mv-toolbar" });
+        const searchInput = el("input", {
+          type: "text",
+          class: "gb-mv-search",
+          "data-action": "mv-search-input",
+          placeholder: "搜索标题 / 项目 / 关键词…",
+          value: mv.query || "",
+        });
+        searchInput.value = mv.query || "";
+
+        const newBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          "data-tone": "primary",
+          "data-action": "mv-new-btn",
+          text: "+ 新建",
+        });
+        newBtn.addEventListener("click", () => {
+          mv.editing = {
+            isNew: true,
+            id: "",
+            title: "",
+            content: "",
+            kind: "pin",
+            project: mv.project !== "all" ? mv.project : state.selectedProjectId || "global",
+            tags: "",
+            refs: [],
+          };
+          renderTop();
+        });
+
+        const reloadBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          "data-action": "mv-refresh-btn",
+          title: "重新读取本机记忆库",
+          text: mv.loading ? "…" : "↻",
+        });
+        reloadBtn.addEventListener("click", () => loadMemoryVault(true));
+        toolbar.append(searchInput, newBtn, reloadBtn);
+        wrap.append(toolbar);
+
+        // 3 个主视图标签
+        const tabsRow = el("div", { class: "gb-mv-tabs" });
+        const mainTabs = [
+          { id: "memories", label: `📌 记忆 (${mv.memories.length})` },
+          { id: "checkpoints", label: `📦 快照 (${mv.checkpoints.length})` },
+          { id: "projects", label: `📂 项目包 (${mv.projects.length})` },
+        ];
+        for (const t of mainTabs) {
+          const tb = el("button", {
+            type: "button",
+            class: "gb-mv-tab",
+            "data-mv-tab": t.id,
+            "data-active": String(mv.tab === t.id),
+            text: t.label,
+          });
+          tb.addEventListener("click", () => {
+            mv.tab = t.id;
+            renderTop();
+          });
+          tabsRow.append(tb);
+        }
+        wrap.append(tabsRow);
+
+        // 记忆页签下的类型筛选 + 项目下拉
+        if (mv.tab === "memories") {
+          const filtersRow = el("div", { class: "gb-mv-filters" });
+          const kindChoices = [
+            { id: "all", label: "全部" },
+            { id: "pin", label: "置顶" },
+            { id: "pitfall", label: "避坑" },
+            { id: "asset", label: "资产" },
+            { id: "fact", label: "事实" },
+          ];
+          for (const kc of kindChoices) {
+            const kb = el("button", {
+              type: "button",
+              class: "gb-mv-tab",
+              "data-active": String(mv.kind === kc.id),
+              text: kc.label,
+            });
+            kb.addEventListener("click", () => {
+              mv.kind = kc.id;
+              renderTop();
+            });
+            filtersRow.append(kb);
+          }
+
+          if (mv.projects.length > 0) {
+            const projSel = el("select", { class: "gb-mv-select", "data-action": "mv-project-select" });
+            const allOpt = el("option", { value: "all", text: "全部项目" });
+            if (mv.project === "all") allOpt.selected = true;
+            projSel.append(allOpt);
+            for (const pr of mv.projects) {
+              const o = el("option", { value: pr.name, text: `${pr.name} (${pr.count})` });
+              if (mv.project === pr.name) o.selected = true;
+              projSel.append(o);
+            }
+            projSel.value = mv.project || "all";
+            projSel.addEventListener("change", (ev) => {
+              mv.project = ev.target?.value || "all";
+              renderTop();
+            });
+            filtersRow.append(projSel);
+          }
+          wrap.append(filtersRow);
+        }
+
+        // 多选批量注入栏
+        if (mv.tab === "memories" && mv.selectedIds.size > 0) {
+          const batchBar = el("div", { class: "gb-mv-batch" });
+          batchBar.append(el("span", { text: `已勾选 ${mv.selectedIds.size} 条记忆` }));
+          const getSelectedRecs = () => mv.memories.filter((m) => mv.selectedIds.has(m.id));
+          const bInjectCur = el("button", {
+            type: "button",
+            class: "gb-mv-mini-btn",
+            "data-tone": "ok",
+            "data-action": "mv-batch-inject",
+            text: "⚡ 合并注入",
+          });
+          bInjectCur.addEventListener("click", () => {
+            const picked = getSelectedRecs();
+            if (!picked.length) return;
+            fillComposerWithBridgePrompt(
+              buildWebMemoriesInjectPrompt(picked),
+              `已合并注入 ${picked.length} 条记忆，按回车发送即可`
+            );
+          });
+          const bInjectNew = el("button", {
+            type: "button",
+            class: "gb-mv-mini-btn",
+            "data-tone": "primary",
+            "data-action": "mv-batch-inject-new",
+            text: "🚀 新对话注入",
+          });
+          bInjectNew.addEventListener("click", () => {
+            const picked = getSelectedRecs();
+            if (!picked.length) return;
+            injectMemoryInNewChat(
+              buildWebMemoriesInjectPrompt(picked),
+              `已在新对话注入 ${picked.length} 条记忆，按回车发送即可`
+            );
+          });
+          const bClear = el("button", {
+            type: "button",
+            class: "gb-mv-mini-btn",
+            text: "清空",
+          });
+          bClear.addEventListener("click", () => {
+            mv.selectedIds.clear();
+            renderTop();
+          });
+          batchBar.append(el("div", { class: "gb-mv-actions" }, [bInjectCur, bInjectNew, bClear]));
+          wrap.append(batchBar);
+        }
+
+        const listBox = el("div", { class: "gb-mv-list" });
+        const populateList = () => {
+          listBox.replaceChildren();
+          const q = String(mv.query || "").trim().toLowerCase();
+
+          if (mv.loading && !mv.loaded) {
+            listBox.append(el("p", { class: "gb-ctx-tip", text: "正在读取本机记忆库…" }));
+            return;
+          }
+          if (mv.error) {
+            listBox.append(el("p", { class: "gb-ctx-tip", text: mv.error }));
+            return;
+          }
+
+          if (mv.tab === "checkpoints") {
+            const ckpts = mv.checkpoints.filter((ck) => {
+              if (!q) return true;
+              return `${ck.id} ${ck.title} ${ck.workspace} ${ck.preview}`.toLowerCase().includes(q);
+            });
+            if (!ckpts.length) {
+              listBox.append(el("p", { class: "gb-ctx-tip", text: "暂无匹配的检查点快照" }));
+              return;
+            }
+            for (const ck of ckpts.slice(0, 40)) {
+              const card = el("div", { class: "gb-mv-card" });
+              const runCkptInject = async (newChat) => {
+                let bodyText = ck.preview || "";
+                if (typeof transport.readCheckpointVaultItem === "function") {
+                  try {
+                    const res = await transport.readCheckpointVaultItem(ck.id, 6000);
+                    if (res?.body) bodyText = res.body;
+                  } catch {}
+                }
+                const prompt = buildWebCheckpointInjectPrompt(ck, bodyText);
+                const msg = `已注入快照「${ck.title || ck.id}」，按回车发送即可`;
+                if (newChat) await injectMemoryInNewChat(prompt, msg);
+                else await fillComposerWithBridgePrompt(prompt, msg);
+              };
+
+              const injectBtn = el("button", {
+                type: "button",
+                class: "gb-mv-mini-btn",
+                "data-tone": "ok",
+                "data-action": "mv-ckpt-inject",
+                text: "⚡ 注入",
+              });
+              injectBtn.addEventListener("click", () => runCkptInject(false));
+
+              const newBtn2 = el("button", {
+                type: "button",
+                class: "gb-mv-mini-btn",
+                "data-tone": "primary",
+                "data-action": "mv-ckpt-inject-new",
+                text: "🚀 新对话",
+              });
+              newBtn2.addEventListener("click", () => runCkptInject(true));
+
+              const delBtn = el("button", {
+                type: "button",
+                class: "gb-mv-mini-btn",
+                "data-tone": "danger",
+                text: "删",
+                title: "删除此检查点快照",
+              });
+              delBtn.addEventListener("click", async () => {
+                if (typeof transport.deleteCheckpointVaultItem !== "function") return;
+                try {
+                  await transport.deleteCheckpointVaultItem(ck.id);
+                  showToast("已删除检查点快照", "ok");
+                  await loadMemoryVault(true);
+                } catch (err) {
+                  showToast(err?.message || "删除失败", "error");
+                }
+              });
+
+              card.append(
+                el("div", { class: "gb-mv-card-head" }, [
+                  el("span", { class: "gb-mv-kind", "data-kind": "asset", text: ck.auto ? "🤖 自动" : "📦 手动" }),
+                  el("span", { class: "gb-mv-proj", text: String(ck.createdAt || "").slice(0, 16) }),
+                  el("div", { class: "gb-mv-actions" }, [injectBtn, newBtn2, delBtn]),
+                ]),
+                el("div", { class: "gb-mv-title", text: ck.title || ck.id }),
+                ck.preview ? el("p", { class: "gb-mv-snippet", text: ck.preview }) : null
+              );
+              listBox.append(card);
+            }
+            return;
+          }
+
+          if (mv.tab === "projects") {
+            const projs = mv.projects.filter((pr) => !q || String(pr.name || "").toLowerCase().includes(q));
+            if (!projs.length) {
+              listBox.append(el("p", { class: "gb-ctx-tip", text: "暂无项目记忆分组" }));
+              return;
+            }
+            for (const pr of projs) {
+              const card = el("div", { class: "gb-mv-card" });
+              const runPack = (newChat) => {
+                const allInProj = mv.memories.filter((m) => m.project === pr.name);
+                const pins = allInProj.filter((m) => m.kind === "pin");
+                const extras = allInProj.filter((m) => m.kind !== "pin").slice(0, 3);
+                const picked = pins.length ? [...pins.slice(0, 8), ...extras].slice(0, 10) : allInProj.slice(0, 8);
+                const prompt = buildWebMemoriesInjectPrompt(picked);
+                const msg = `已注入「${pr.name}」核心记忆包（${picked.length} 条），按回车发送即可`;
+                if (newChat) injectMemoryInNewChat(prompt, msg);
+                else fillComposerWithBridgePrompt(prompt, msg);
+              };
+              const curBtn = el("button", {
+                type: "button",
+                class: "gb-mv-mini-btn",
+                "data-tone": "ok",
+                text: "⚡ 注入置顶包",
+              });
+              curBtn.addEventListener("click", () => runPack(false));
+              const newBtn3 = el("button", {
+                type: "button",
+                class: "gb-mv-mini-btn",
+                "data-tone": "primary",
+                text: "🚀 新对话注入",
+              });
+              newBtn3.addEventListener("click", () => runPack(true));
+
+              card.append(
+                el("div", { class: "gb-mv-card-head" }, [
+                  el("span", { class: "gb-mv-title", text: `📂 ${pr.name}` }),
+                  el("span", { class: "gb-mv-proj", text: `${pr.count} 条记忆` }),
+                  el("div", { class: "gb-mv-actions" }, [curBtn, newBtn3]),
+                ])
+              );
+              listBox.append(card);
+            }
+            return;
+          }
+
+          // 默认：记忆卡片列表
+          const items = mv.memories.filter((rec) => {
+            if (mv.kind !== "all" && rec.kind !== mv.kind) return false;
+            if (mv.project !== "all" && rec.project !== mv.project) return false;
+            if (!q) return true;
+            const hay = `${rec.title} ${rec.content} ${rec.project} ${(rec.tags || []).join(" ")}`.toLowerCase();
+            return hay.includes(q);
+          });
+          if (!items.length) {
+            listBox.append(el("p", { class: "gb-ctx-tip", text: "没有匹配的记忆条目，点右上角「+ 新建」可手动添加" }));
+            return;
+          }
+          for (const rec of items.slice(0, 60)) {
+            const isSel = mv.selectedIds.has(rec.id);
+            const meta = MV_KIND_META[rec.kind] || MV_KIND_META.fact;
+            const card = el("div", { class: "gb-mv-card", "data-selected": String(isSel) });
+
+            const chk = el("input", { type: "checkbox", class: "gb-mv-chk", "data-action": "mv-select-item" });
+            chk.checked = isSel;
+            chk.addEventListener("change", () => {
+              if (chk.checked) mv.selectedIds.add(rec.id);
+              else mv.selectedIds.delete(rec.id);
+              renderTop();
+            });
+
+            const injBtn = el("button", {
+              type: "button",
+              class: "gb-mv-mini-btn",
+              "data-tone": "ok",
+              "data-action": "mv-inject-item",
+              text: "⚡ 注入",
+            });
+            injBtn.addEventListener("click", () => {
+              fillComposerWithBridgePrompt(
+                buildWebMemoriesInjectPrompt([rec]),
+                `已注入记忆「${rec.title}」，按回车发送即可`
+              );
+            });
+
+            const newBtn4 = el("button", {
+              type: "button",
+              class: "gb-mv-mini-btn",
+              "data-tone": "primary",
+              "data-action": "mv-inject-new",
+              text: "🚀 新对话",
+            });
+            newBtn4.addEventListener("click", () => {
+              injectMemoryInNewChat(
+                buildWebMemoriesInjectPrompt([rec]),
+                `已在新对话注入记忆「${rec.title}」，按回车发送即可`
+              );
+            });
+
+            const editBtn = el("button", {
+              type: "button",
+              class: "gb-mv-mini-btn",
+              "data-action": "mv-edit-item",
+              text: "编",
+              title: "编辑这条记忆",
+            });
+            editBtn.addEventListener("click", () => {
+              mv.editing = {
+                isNew: false,
+                id: rec.id,
+                title: rec.title,
+                content: rec.content,
+                kind: rec.kind || "fact",
+                project: rec.project || "global",
+                tags: Array.isArray(rec.tags) ? rec.tags.join(", ") : "",
+                refs: Array.isArray(rec.refs) ? [...rec.refs] : [],
+              };
+              renderTop();
+            });
+
+            const delBtn2 = el("button", {
+              type: "button",
+              class: "gb-mv-mini-btn",
+              "data-tone": "danger",
+              "data-action": "mv-delete-item",
+              text: "删",
+              title: "删除这条记忆",
+            });
+            delBtn2.addEventListener("click", async () => {
+              if (typeof transport.deleteMemoryVaultItem !== "function") return;
+              try {
+                await transport.deleteMemoryVaultItem(rec.id);
+                mv.selectedIds.delete(rec.id);
+                showToast(`已删除记忆「${rec.title}」`, "ok");
+                await loadMemoryVault(true);
+                refreshAll(false, true);
+              } catch (err) {
+                showToast(err?.message || "删除记忆失败", "error");
+              }
+            });
+
+            card.append(
+              el("div", { class: "gb-mv-card-head" }, [
+                chk,
+                el("span", { class: "gb-mv-kind", "data-kind": meta.kind, text: meta.label }),
+                el("span", { class: "gb-mv-proj", text: rec.project || "global", title: rec.project || "global" }),
+                el("div", { class: "gb-mv-actions" }, [injBtn, newBtn4, editBtn, delBtn2]),
+              ]),
+              el("div", { class: "gb-mv-title", text: rec.title }),
+              el("p", { class: "gb-mv-snippet", text: String(rec.content || "").replace(/\s+/g, " ").trim() })
+            );
+            listBox.append(card);
+          }
+        };
+
+        // 输入搜索词时只原地刷新列表节点，绝不销毁输入框导致失焦或打断中文输入法
+        searchInput.addEventListener("input", (ev) => {
+          mv.query = ev.target?.value ?? "";
+          populateList();
+        });
+
+        populateList();
+        wrap.append(listBox);
+
+        const tipRow = el("div", { class: "gb-mv-toolbar" }, [
+          el("span", { class: "gb-ctx-tip", text: "勾选可合并多条；点「🚀 新对话」自动开新窗并贴入" }),
+        ]);
+        wrap.append(tipRow);
+      }
+
       body.append(wrap);
     } else if (isNotes) {
       const notes = Array.isArray(dash.ownerNotes) ? dash.ownerNotes : [];
@@ -13088,11 +14560,26 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ctxBtn.addEventListener("click", () => openOrToggleDrawer("context"));
         right.append(ctxBtn);
 
-        // 紧邻上下文水位 UI 旁的「记忆文件夹」快捷入口：悬停看位置与条数，点击直接打开本机记忆目录
+        // 可视化记忆库快捷入口：点击展开记忆卡片选择器，支持按条/多选/项目包一键注入当前或新对话
         const memInfoBar = dash?.memoryInfo || null;
         const memBarDir = memInfoBar?.memoryDir || "~/.gemini/bridge_memory";
         const memBarCount = Number(memInfoBar?.memoryCount || 0);
         const memBarPins = Number(memInfoBar?.pinnedCount || 0);
+        const memVaultBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-bar-btn",
+            "data-action": "open-memory-vault",
+            "data-active": String(state.drawerTab === "memory"),
+            title: `打开可视化记忆库（${memBarCount} 条记忆 · ${memBarPins} 条置顶）\n可按条/多选/项目包一键注入当前或新对话`,
+          },
+          [el("span", { text: memBarCount > 0 ? `记忆 ${memBarCount}` : "记忆" })]
+        );
+        memVaultBtn.addEventListener("click", () => openOrToggleDrawer("memory"));
+        right.append(memVaultBtn);
+
+        // 紧邻其旁的「记忆文件夹」快捷入口：悬停看位置与条数，点击直接打开本机记忆目录
         const memBarTitle =
           `打开本地记忆文件夹（${memBarCount} 条记忆 · ${memBarPins} 条置顶）\n位置：${memBarDir}\n（如需修改存放位置，点左侧水位按钮 → 更改位置）`;
         const memDirBtn = el(
@@ -14385,6 +15872,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       scanToolLimitInReply();
       scanDomMcpActivity();
       syncConnectorActiveState(true);
+      tryConsumePendingMemoryInject();
     }, 260);
   });
   observer.observe(document.body, { childList: true, subtree: true });
@@ -14522,6 +16010,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     destroyOverlay();
   };
   document.addEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
+
+  // 若刚通过「🚀 新对话注入」跳到新页面，挂载后自动消费待注入记忆
+  setTimeout(() => {
+    if (!destroyed) tryConsumePendingMemoryInject();
+  }, 240);
 
   return {
     refresh: (reset = false) => refreshAll(reset, false),

@@ -2,7 +2,7 @@
 
 [English Overview](#english-overview) · [中文说明](#中文说明)
 
-> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.11`**.
+> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.12`**.
 
 <a id="english-overview"></a>
 ## English Overview
@@ -32,7 +32,7 @@
 <a id="中文说明"></a>
 ## 中文说明
 
-基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.11`。
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.12`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
@@ -41,6 +41,12 @@
 ---
 
 ## 更新记录
+
+### `v0.1.6-plus.12`
+- **可视化记忆库与一键自动注入**：灵动岛底栏新增「记忆 N」可视化记忆库抽屉，支持实时关键词搜索（不打断中文输入法）、三视图切换（`📌 记忆` / `📦 快照` / `📂 项目包`）、按项目与类型筛选、多选勾选合并注入，以及内联新建、编辑与删除记忆/检查点；点击 **`⚡ 注入`** 直接在当前对话挂载 `@Gemini Bridge` 并贴入结构化正文，点击 **`🚀 新对话`** 自动跳转到新对话并在输入框就绪后自动注入记忆。
+- **上下文抽屉全面升级交互式记忆选择器**：重构「上下文窗口与压缩」面板排版与 `.gb-toggle-pill` 开关视觉，除「打开可视化记忆库」外，其余三个高频动作全部接入可视化选择器——**「存入指定项目记忆库」**可选定目标项目库、分类及新建/更新已有条目（精确携带 `project_scope` 与 `memory_id`）；**「选择拉取项目记忆」**可按项目库或单条记忆直贴正文或触发精准召回；**「选择续接记忆库 / 快照」**可自由挑选任意检查点快照或项目记忆库一键新开对话接取。
+- **纯本地记忆库控制接口（零 Schema 变动）**：本机 Native Host 新增 `memory.list`、`memory.save`、`memory.delete`、`memory.checkpoint_read`、`memory.checkpoint_delete` 五个纯本地控制操作，不改动 MCP 工具定义、零 `Reconnecting` 风险。
+- **修复默认状态目录下记忆库分裂问题**：修正 `settings.py` 在 `native-host.cmd` 传入系统默认 `GEMINI_BRIDGE_STATE_DIR` 时错误指向 `AppData\Local\GeminiBridge\memory` 旧副本的问题，确保网页端、MCP 主服务与本地工具统一读写同一份 `~/.gemini/bridge_memory` 记忆库（自定义目录设置仍优先）。
 
 ### `v0.1.6-plus.11`
 - **全自动防失忆账本与静默快照**：每次实质修改文件或跑命令时，本机后端自动维护工作账本并滚动更新检查点快照，无需手点 `/compact` 也会自动留档；新对话首次调工具或长对话每调几次工具时，后端自动在工具返回值末尾回灌极简 `_workspace_anchor`（含置顶规则、近期改动文件、命令结果与最新快照编号），全在本机完成，对谷歌 0 风控。

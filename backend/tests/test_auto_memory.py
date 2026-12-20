@@ -206,6 +206,83 @@ class AutoMemoryAndCustomDirTests(unittest.TestCase):
             self.assertEqual(res_reset["data"]["customMemoryDir"], "")
             self.assertFalse(res_reset["data"]["memoryInfo"]["isCustomDir"])
 
+    def test_native_host_memory_vault_crud_and_checkpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir()
+            saved = native_host.dispatch(
+                {
+                    "v": 1,
+                    "op": "memory.save",
+                    "title": "网页版可视化记忆规范",
+                    "content": "新建对话可一键注入记忆正文。",
+                    "kind": "pin",
+                    "project": "DemoProj",
+                    "tags": "web,ui",
+                },
+                directory=state_dir,
+            )
+            self.assertTrue(saved["ok"])
+            mid = saved["data"]["item"]["id"]
+
+            listed = native_host.dispatch(
+                {"v": 1, "op": "memory.list", "query": "可视化", "project": "DemoProj", "kind": "pin"},
+                directory=state_dir,
+            )
+            self.assertTrue(listed["ok"])
+            self.assertEqual(len(listed["data"]["memories"]), 1)
+            self.assertEqual(listed["data"]["memories"][0]["id"], mid)
+            self.assertEqual(listed["data"]["projects"], [{"name": "DemoProj", "count": 1}])
+
+            # Seed checkpoint & verify read + delete
+            cdir = settings.checkpoint_dir(state_dir)
+            cdir.mkdir(parents=True, exist_ok=True)
+            ckpt_file = cdir / "CKPT-web1.md"
+            ckpt_file.write_text("# 交接\n网页版测试进度 100%", encoding="utf-8")
+            (cdir / "index.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": "CKPT-web1",
+                            "title": "网页交接快照",
+                            "workspace": "D:\\DemoProj",
+                            "created_at": "2026-12-20 23:55:00",
+                            "chars": 20,
+                            "path": str(ckpt_file),
+                            "preview": "网页版测试进度 100%",
+                            "auto": False,
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            ck_read = native_host.dispatch({"v": 1, "op": "memory.checkpoint_read", "id": "CKPT-web1"}, directory=state_dir)
+            self.assertTrue(ck_read["ok"])
+            self.assertIn("网页版测试进度 100%", ck_read["data"]["body"])
+
+            ck_del = native_host.dispatch({"v": 1, "op": "memory.checkpoint_delete", "id": "CKPT-web1"}, directory=state_dir)
+            self.assertTrue(ck_del["ok"])
+            self.assertTrue(ck_del["data"]["deleted"])
+            self.assertFalse(ckpt_file.exists())
+
+            deleted = native_host.dispatch({"v": 1, "op": "memory.delete", "id": mid}, directory=state_dir)
+            self.assertTrue(deleted["ok"])
+            self.assertTrue(deleted["data"]["deleted"])
+            after = native_host.dispatch({"v": 1, "op": "memory.list"}, directory=state_dir)
+            self.assertEqual(after["data"]["memories"], [])
+
+    def test_default_os_state_dir_env_does_not_split_memory_dir(self):
+        default_os = settings._default_os_state_dir()
+        with mock.patch.dict(os.environ, {"GEMINI_BRIDGE_STATE_DIR": str(default_os)}, clear=False):
+            m_with_env = settings.memory_dir(default_os)
+            c_with_env = settings.checkpoint_dir(default_os)
+        with mock.patch.dict(os.environ, {"GEMINI_BRIDGE_STATE_DIR": ""}, clear=False):
+            m_without_env = settings.memory_dir(default_os)
+            c_without_env = settings.checkpoint_dir(default_os)
+        self.assertEqual(m_with_env.resolve(), m_without_env.resolve())
+        self.assertEqual(c_with_env.resolve(), c_without_env.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

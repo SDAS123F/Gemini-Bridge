@@ -459,6 +459,38 @@ export const openMemoryDir = (kind = "memory") =>
 export const pickMemoryDir = (initialPath = "") =>
   request("memory.pick_dir", initialPath ? { initialPath: String(initialPath) } : {});
 
+export const listMemoryVault = ({ query = "", project = "", kind = "", limit = 200 } = {}) => {
+  const payload = {};
+  if (query) payload.query = String(query);
+  if (project && project !== "all") payload.project = String(project);
+  if (kind && kind !== "all") payload.kind = String(kind);
+  if (Number.isInteger(limit) && limit > 0) payload.limit = limit;
+  return request("memory.list", payload);
+};
+
+export const saveMemoryVaultItem = ({ id = "", title = "", content = "", kind = "pin", project = "global", tags = "", refs = [] } = {}) => {
+  const payload = {
+    title: String(title ?? ""),
+    content: String(content ?? ""),
+    kind: String(kind || "pin"),
+    project: String(project || "global"),
+    tags: Array.isArray(tags) ? tags : String(tags ?? ""),
+    refs: Array.isArray(refs) ? refs : [],
+  };
+  if (id) payload.id = String(id);
+  return request("memory.save", payload);
+};
+
+export const deleteMemoryVaultItem = (id) => request("memory.delete", { id: String(id ?? "") });
+
+export const readCheckpointVaultItem = (id, maxChars = 8000) =>
+  request("memory.checkpoint_read", {
+    id: String(id ?? ""),
+    ...(Number.isInteger(maxChars) && maxChars > 0 ? { maxChars } : {}),
+  });
+
+export const deleteCheckpointVaultItem = (id) => request("memory.checkpoint_delete", { id: String(id ?? "") });
+
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 
