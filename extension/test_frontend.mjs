@@ -5399,4 +5399,140 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   ov28.destroy();
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker)");
+// =========================================================================
+// 29. Issue #4 回归：初始占位 workspace 新增默认勾选 + 免会话编号模式下拉切换同步默认工作区 + 有会话模式显式「设为默认」
+// =========================================================================
+{
+  const makeWsSwitchDoc = () => {
+    const d = makeDoc();
+    globalThis.document = d;
+    const main = d.createElement("main");
+    const editor = d.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    editor.setAttribute("role", "textbox");
+    editor.className = "ql-editor textarea";
+    const sendBtn = d.createElement("button");
+    sendBtn.setAttribute("aria-label", "Send message");
+    main.append(editor, sendBtn);
+    d.body.append(main);
+    return d;
+  };
+
+  let disableTickets = true;
+  const setDefaultCalls = [];
+  let wsList = [
+    { id: "workspace", path: "/home/demo/workspace", tasks: [], isDefault: true },
+  ];
+  const makeSwitchTransport = () => ({
+    mode: "extension",
+    getDashboard: async () => ({
+      service: { state: "ready", origin: "https://bridge.example.com" },
+      connections: [{ id: "conn_1", label: "Gemini" }],
+      projects: wsList.map((p) => ({ ...p })),
+      policies: wsList.map((p) => ({
+        connectionId: "conn_1",
+        projectId: p.id,
+        revision: 1,
+        policy: {
+          read: "allow", write: "ask", delete: "deny", push: "deny",
+          power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {},
+        },
+      })),
+      pendingCount: 0,
+      capabilities: {
+        command: true,
+        workspaceAdd: true,
+        workspaceRemove: true,
+        workspaceSetDefault: true,
+        sessionTickets: !disableTickets,
+        preferencesToggle: true,
+      },
+      preferences: { disableSessionTickets: disableTickets },
+      ownerNotes: [],
+      chatSessions: [],
+      activeCalls: [],
+      plugins: [],
+    }),
+    listApprovals: async () => ({ items: [] }),
+    listActivity: async () => ({ items: [], nextCursor: null }),
+    saveProjectPolicy: async () => ({ revision: 2 }),
+    addWorkspace: async (rawPath, rawName = "", makeDefault = false) => {
+      const id = rawName || rawPath.split("/").filter(Boolean).pop();
+      if (makeDefault) {
+        for (const p of wsList) p.isDefault = false;
+      }
+      const item = { id, path: rawPath, tasks: [], isDefault: Boolean(makeDefault) };
+      wsList.push(item);
+      return { ...item };
+    },
+    setDefaultWorkspace: async (projectId) => {
+      setDefaultCalls.push(projectId);
+      for (const p of wsList) p.isDefault = p.id === projectId;
+      const target = wsList.find((p) => p.id === projectId);
+      return { ...target, defaultProjectId: projectId };
+    },
+  });
+
+  // 29A. 仅剩初始占位 workspace 时，点「＋ 添加工作区」默认勾选「设为默认」
+  const doc29 = makeWsSwitchDoc();
+  const ov29 = mountGeminiBridgeOverlay({ transport: makeSwitchTransport(), shadowMode: "open" });
+  await new Promise((r) => setTimeout(r, 30));
+  const bottom29 = doc29.querySelector('[data-gemini-bridge-host="bottom"]');
+  const top29 = doc29.querySelector('[data-gemini-bridge-host="top"]');
+  bottom29._shadow.querySelectorAll(".gb-bar-btn").find((b) => b.textContent.includes("workspace")).click();
+  top29._shadow.querySelector(".gb-proj-trigger").click();
+  top29._shadow.querySelector('[data-action="open-workspace-add"]').click();
+  const defCheck29 = top29._shadow.querySelector('[data-field="workspace-default"]');
+  assert.equal(defCheck29.checked, true, "仅剩初始占位 workspace 时，新增工作区应默认勾选「设为默认」");
+
+  // 取消勾选添加第二个工作区 my-app，再通过下拉菜单切换到 my-app -> 免会话编号模式下自动同步后端默认工作区
+  const fire = (node, type) => node.dispatchEvent({ type, target: node, preventDefault() {}, stopPropagation() {} });
+  const path29 = top29._shadow.querySelector('[data-field="workspace-path"]');
+  path29.value = "/workspace/my-app";
+  fire(path29, "input");
+  defCheck29.checked = false;
+  fire(defCheck29, "change");
+  fire(top29._shadow.querySelector(".gb-ws-box"), "submit");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(wsList.find((p) => p.id === "workspace")?.isDefault, true);
+  assert.equal(wsList.find((p) => p.id === "my-app")?.isDefault, false);
+
+  top29._shadow.querySelector(".gb-proj-trigger").click();
+  const optMyApp = top29._shadow.querySelectorAll('[role="option"]').find((x) => x.textContent.includes("my-app"));
+  assert.ok(optMyApp, "下拉菜单应列出 my-app");
+  optMyApp.click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(setDefaultCalls, ["my-app"], "免会话编号模式下，底栏下拉切换工作区必须同步更新后端默认工作区");
+  assert.equal(wsList.find((p) => p.id === "my-app")?.isDefault, true, "切换后 my-app 应变为默认工作区");
+  ov29.destroy();
+
+  // 29B. 开启会话编号模式下：下拉切换仅切视图，不擅自覆盖默认，但行内提供显式「设为默认」按钮
+  disableTickets = false;
+  setDefaultCalls.length = 0;
+  const doc29b = makeWsSwitchDoc();
+  const ov29b = mountGeminiBridgeOverlay({ transport: makeSwitchTransport(), shadowMode: "open" });
+  await new Promise((r) => setTimeout(r, 30));
+  const bottom29b = doc29b.querySelector('[data-gemini-bridge-host="bottom"]');
+  const top29b = doc29b.querySelector('[data-gemini-bridge-host="top"]');
+  bottom29b._shadow.querySelectorAll(".gb-bar-btn").find((b) => b.textContent.includes("my-app")).click();
+  top29b._shadow.querySelector(".gb-proj-trigger").click();
+  const optWs = top29b._shadow.querySelectorAll('[role="option"]').find((x) => x.textContent.includes("workspace"));
+  const findSetDefBtn = (pid) =>
+    top29b._shadow
+      .querySelectorAll('[data-action="set-workspace-default"]')
+      .find((b) => b.getAttribute("data-project-id") === pid);
+  const setDefBtn = findSetDefBtn("workspace");
+  assert.ok(setDefBtn, "开启会话编号模式下，非默认工作区应提供显式「设为默认」按钮");
+  optWs.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(setDefaultCalls.length, 0, "开启会话编号模式下点击选项只切权限视图，不擅自更改全局默认");
+
+  top29b._shadow.querySelector(".gb-proj-trigger").click();
+  findSetDefBtn("workspace").click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(setDefaultCalls, ["workspace"], "点击显式「设为默认」按钮应触发后端默认工作区切换");
+  assert.equal(wsList.find((p) => p.id === "workspace")?.isDefault, true);
+  ov29b.destroy();
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove/setDefault 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker + issue4_default_workspace_sync)");

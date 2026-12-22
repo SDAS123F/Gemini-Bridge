@@ -52,6 +52,10 @@ def native_remove(catalog, request):
     return native_workspace_request(catalog, {"op": "projects.remove", "projectId": request["projectId"]})
 
 
+def native_set_default(catalog, request):
+    return native_workspace_request(catalog, {"op": "projects.set_default", "projectId": request["projectId"]})
+
+
 def native_workspace_request(catalog, message):
     endpoint = catalog.get("workspaceEndpoint")
     if not endpoint:
@@ -120,6 +124,8 @@ class WorkspaceAdmin:
                     fields, required_key = {"path", "projectId"}, "path"
                 elif action == "projects.remove":
                     fields, required_key = {"projectId"}, "projectId"
+                elif action == "projects.set_default":
+                    fields, required_key = {"projectId"}, "projectId"
                 elif action == "projects.add":
                     fields, required_key = {"path", "name", "makeDefault"}, "path"
                 else:
@@ -133,6 +139,8 @@ class WorkspaceAdmin:
                         data = await asyncio.to_thread(self.resolve_reveal, request)
                     elif action == "projects.remove":
                         data = await asyncio.to_thread(self.remove, request["projectId"])
+                    elif action == "projects.set_default":
+                        data = await asyncio.to_thread(self.set_default, request["projectId"])
                     else:
                         data = await asyncio.to_thread(self.add, request["path"], request.get("name", ""),
                                                        request.get("makeDefault", False))
@@ -230,3 +238,26 @@ class WorkspaceAdmin:
 
         self._persist_projects(current, entries, default, on_tx=on_tx, remove_base_check=project_id)
         return {"removedId": project_id, "defaultProjectId": default, "projectsCount": len(entries)}
+
+    def set_default(self, project_id):
+        """将已登记的指定工作区设为默认工作区，并立即热刷新运行中的默认项目指向。"""
+        if not isinstance(project_id, str) or not NAME.fullmatch(project_id):
+            raise WorkspaceError("invalid_name", "工作区名称格式无效。")
+        current = self.projects.config
+        entries = dict(current["projects"])
+        if project_id not in entries:
+            raise WorkspaceError("not_found", f"工作区「{project_id}」不存在或已被移除。")
+        if current.get("default") != project_id:
+            def on_tx(db):
+                if self.on_default:
+                    self.on_default(db, project_id)
+
+            self._persist_projects(current, entries, project_id, on_tx=on_tx)
+        spec = entries[project_id]
+        return {
+            "id": project_id,
+            "path": str(spec["root"]),
+            "tasks": list(spec.get("tasks") or ()),
+            "isDefault": True,
+            "defaultProjectId": project_id,
+        }

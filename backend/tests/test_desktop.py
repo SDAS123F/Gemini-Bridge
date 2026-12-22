@@ -718,6 +718,55 @@ class DesktopUiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 admin.remove("missing-ws")
 
+    def test_set_default_workspace_offline_and_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            ws1 = root / "ws-one"
+            ws2 = root / "ws-two"
+            ws1.mkdir()
+            ws2.mkdir()
+            registry_path = state / "projects.json"
+            write_json(registry_path, {
+                "default": "ws-one",
+                "projects": {
+                    "ws-one": {"root": str(ws1), "instructions": [], "tasks": {}},
+                    "ws-two": {"root": str(ws2), "instructions": [], "tasks": {}},
+                },
+            })
+
+            # 1) 离线桌面 API 切换默认工作区
+            api = DesktopBridgeApi(state)
+            res_off = api.set_default_project("ws-two")
+            self.assertTrue(res_off["ok"], res_off)
+            self.assertEqual(res_off["defaultProjectId"], "ws-two")
+            self.assertEqual(read_json(registry_path, {})["default"], "ws-two")
+
+            # 2) 在线热管理 WorkspaceAdmin 切换默认工作区：同步落盘、更新 catalog 与内存 projects.config
+            origin = "https://bridge.example.com"
+            store = Store(state / "control.sqlite3")
+            projects_map = {
+                "ws-one": {"root": str(ws1), "tasks": {}},
+                "ws-two": {"root": str(ws2), "tasks": {}},
+            }
+            store.register_catalog(
+                origin,
+                {"default": "ws-two", "projects": projects_map, "plugins": [], "commands": True},
+                {"conn_test": "Test"},
+            )
+            catalog = Projects(registry_path, state, state)
+            admin = WorkspaceAdmin(catalog, store, origin, registry_path, write_json)
+            live_res = admin.set_default("ws-one")
+            self.assertEqual(live_res["id"], "ws-one")
+            self.assertTrue(live_res["isDefault"])
+            self.assertEqual(catalog.config["default"], "ws-one")
+            self.assertEqual(store.catalog(origin)["default"], "ws-one")
+            self.assertEqual(read_json(registry_path, {})["default"], "ws-one")
+
+            with self.assertRaises(ValueError):
+                admin.set_default("not-exists")
+
 
 if __name__ == "__main__":
     unittest.main()

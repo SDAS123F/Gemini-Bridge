@@ -1068,6 +1068,34 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   opacity: 0.38;
   cursor: wait;
 }
+.gb-proj-setdef-btn {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 20px;
+  white-space: nowrap;
+  opacity: 0.78;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+.gb-proj-row:hover .gb-proj-setdef-btn,
+.gb-proj-setdef-btn:focus-visible {
+  opacity: 1;
+}
+.gb-proj-setdef-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  opacity: 1;
+}
+.gb-proj-setdef-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
 
 .gb-proj-confirm-row {
   display: flex;
@@ -6274,6 +6302,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     // 移除工作区二次确认/提交状态
     removingProjectConfirmId: null,
     removingProjectId: null,
+    settingDefaultProjectId: null,
 
     selectedConnectionId: "",
     selectedProjectId: "",
@@ -8806,6 +8835,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Boolean(dash?.capabilities?.workspaceRemove) && typeof transport.removeWorkspace === "function";
   }
 
+  function canSetDefaultWorkspace(dash = state.dashboard) {
+    if (!dash || dash.service?.state !== "ready") return false;
+    if (Boolean(dash?.capabilities?.workspaceSetDefault) && typeof transport.setDefaultWorkspace === "function") {
+      return true;
+    }
+    return Boolean(dash?.capabilities?.workspaceAdd) && typeof transport.addWorkspace === "function";
+  }
+
+  function isSessionTicketsDisabled(dash = state.dashboard) {
+    return typeof dash?.preferences?.disableSessionTickets === "boolean"
+      ? dash.preferences.disableSessionTickets
+      : !dash?.capabilities?.sessionTickets;
+  }
+
   function openWorkspaceAddForm() {
     const dash = state.dashboard;
     if (!canAddWorkspace(dash)) return;
@@ -8813,14 +8856,67 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.projectMenuOpen = false;
     state.riskConfirm = null;
     state.removingProjectConfirmId = null;
+    const projs = dash?.projects ?? [];
+    // 若尚无工作区，或仅剩安装器创建的初始默认占位 workspace，新增工作区时默认勾选「设为默认」
+    const onlyInitialWorkspace =
+      projs.length === 1 && projs[0]?.id === "workspace" && projs[0]?.isDefault === true;
     state.workspaceAddForm = {
       path: "",
       name: "",
-      makeDefault: (dash?.projects?.length ?? 0) === 0,
+      makeDefault: projs.length === 0 || onlyInitialWorkspace,
       submitting: false,
       error: "",
     };
     renderAll();
+  }
+
+  async function applyDefaultWorkspace(project, { closeMenu = true } = {}) {
+    const targetId = String(project?.id ?? "").trim();
+    if (!targetId || state.settingDefaultProjectId || !canSetDefaultWorkspace(state.dashboard)) return false;
+    state.settingDefaultProjectId = targetId;
+    if (closeMenu) state.projectMenuOpen = false;
+    renderTop();
+    try {
+      const dash = state.dashboard;
+      let synced = false;
+      if (Boolean(dash?.capabilities?.workspaceSetDefault) && typeof transport.setDefaultWorkspace === "function") {
+        try {
+          await transport.setDefaultWorkspace(targetId);
+          synced = true;
+        } catch (err) {
+          if (err?.code !== "unsupported") throw err;
+        }
+      }
+      if (!synced) {
+        if (project?.path && typeof transport.addWorkspace === "function") {
+          await transport.addWorkspace(project.path, targetId, true);
+          synced = true;
+        } else if (typeof transport.setDefaultWorkspace === "function") {
+          await transport.setDefaultWorkspace(targetId);
+          synced = true;
+        }
+      }
+      if (destroyed) return false;
+      state.settingDefaultProjectId = null;
+      if (synced) {
+        state.selectedProjectId = targetId;
+        await refreshAll(true, false);
+        if (destroyed) return false;
+        if (state.dashboard?.projects?.some((item) => item.id === targetId)) {
+          state.selectedProjectId = targetId;
+          syncPolicySelection(true);
+          renderAll();
+        }
+        showToast(`已切换默认工作区为「${targetId}」`);
+      }
+      return synced;
+    } catch (err) {
+      if (destroyed) return false;
+      state.settingDefaultProjectId = null;
+      renderTop();
+      showToast(err?.message || `切换默认工作区「${targetId}」失败，请重试。`, "error");
+      return false;
+    }
   }
 
   async function submitWorkspaceAdd() {
@@ -10912,30 +11008,57 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             state.removingProjectConfirmId = null;
             syncPolicySelection(true);
             renderAll();
+            // 免会话编号模式下，底栏切换工作区同步更新后端默认工作区，避免界面显示与实际工具指向脱节
+            if (!p.isDefault && isSessionTicketsDisabled(dash) && canSetDefaultWorkspace(dash)) {
+              applyDefaultWorkspace(p, { closeMenu: true });
+            }
           });
 
-          if (!allowWorkspaceRemove) {
+          const showExplicitSetDefault =
+            !p.isDefault && !isSessionTicketsDisabled(dash) && canSetDefaultWorkspace(dash);
+
+          if (!allowWorkspaceRemove && !showExplicitSetDefault) {
             menu.append(item);
           } else {
-            const delBtn = el(
-              "button",
-              {
+            const rowChildren = [item];
+            if (showExplicitSetDefault) {
+              const setDefBtn = el("button", {
                 type: "button",
-                class: "gb-proj-del-btn",
-                "data-action": "request-workspace-remove",
+                class: "gb-proj-setdef-btn",
+                "data-action": "set-workspace-default",
                 "data-project-id": p.id,
-                disabled: Boolean(state.removingProjectId),
-                title: `移除工作区「${p.id}」（仅从列表移除，不删本地目录）`,
-                "aria-label": `移除工作区 ${p.id}`,
-              },
-              [svgIcon("trash", 12)]
-            );
-            delBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              state.removingProjectConfirmId = p.id;
-              renderTop();
-            });
-            menu.append(el("div", { class: "gb-proj-row" }, [item, delBtn]));
+                disabled: Boolean(state.settingDefaultProjectId),
+                title: `将「${p.id}」设为新对话默认工作区`,
+                text: state.settingDefaultProjectId === p.id ? "切换中…" : "设为默认",
+              });
+              setDefBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                applyDefaultWorkspace(p, { closeMenu: true });
+              });
+              rowChildren.push(setDefBtn);
+            }
+            if (allowWorkspaceRemove) {
+              const delBtn = el(
+                "button",
+                {
+                  type: "button",
+                  class: "gb-proj-del-btn",
+                  "data-action": "request-workspace-remove",
+                  "data-project-id": p.id,
+                  disabled: Boolean(state.removingProjectId),
+                  title: `移除工作区「${p.id}」（仅从列表移除，不删本地目录）`,
+                  "aria-label": `移除工作区 ${p.id}`,
+                },
+                [svgIcon("trash", 12)]
+              );
+              delBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                state.removingProjectConfirmId = p.id;
+                renderTop();
+              });
+              rowChildren.push(delBtn);
+            }
+            menu.append(el("div", { class: "gb-proj-row" }, rowChildren));
           }
         }
         if (allowWorkspaceAdd) {

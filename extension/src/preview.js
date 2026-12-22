@@ -17,6 +17,8 @@ const transport = {
   decideApproval: (id, decision) => mock.decideApproval(id, decision),
   listActivity: (cursor = null) => mock.listActivity(cursor),
   addWorkspace: (path, name = "", makeDefault = false) => mock.addWorkspace(path, name, makeDefault),
+  removeWorkspace: (projectId) => mock.removeWorkspace(projectId),
+  setDefaultWorkspace: (projectId) => mock.setDefaultWorkspace(projectId),
   revealPath: (path, projectId = null) => mock.revealPath(path, projectId),
   enqueueNote: (text, mode = "note", cid = "*") => mock.enqueueNote(text, mode, cid),
   cancelNote: (id) => mock.cancelNote(id),

@@ -701,6 +701,40 @@ class DesktopBridgeApi:
                 return {"ok": False, "error": str(exc)}
         return {"ok": False, "error": reply.get("error", {}).get("message") or "移除工作区失败。"}
 
+    def set_default_project(self, project_id: str) -> dict:
+        """将指定工作区设为默认工作区（在线热切换，离线直接更新 projects.json）。"""
+        cleaned = (project_id or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "未指定要设为默认的工作区。"}
+        reply = self.dispatch({"v": 1, "op": "projects.set_default", "projectId": cleaned})
+        if reply.get("ok"):
+            return {"ok": True, **(reply.get("data") or {})}
+        if reply.get("error", {}).get("code") == "unavailable":
+            from .cli import config as read_projects_config
+            from .settings import write_json
+
+            directory = self.directory
+            try:
+                with state_lock(directory):
+                    registry = read_projects_config(directory)
+                    projects = registry.get("projects") or {}
+                    if cleaned not in projects:
+                        return {"ok": False, "error": f"工作区「{cleaned}」不存在。"}
+                    registry["default"] = cleaned
+                    write_json(directory / "projects.json", registry)
+                    spec = projects[cleaned]
+                return {
+                    "ok": True,
+                    "id": cleaned,
+                    "path": str(spec["root"]),
+                    "tasks": list(spec.get("tasks") or ()),
+                    "isDefault": True,
+                    "defaultProjectId": cleaned,
+                }
+            except (ValueError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": reply.get("error", {}).get("message") or "切换默认工作区失败。"}
+
     def pick_folder_and_add(self) -> dict:
         if self._window is None:
             return {"ok": False, "error": "窗口尚未初始化。"}

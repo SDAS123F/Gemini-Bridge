@@ -39,7 +39,7 @@ from .settings import (
     write_preferences,
 )
 
-from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
+from .workspace_admin import WorkspaceError, native_add, native_remove, native_set_default, native_workspace_request
 from .path_reveal import MAX_ATTACHMENT_CHUNK_BYTES, RevealError, desktop_available, read_attachment_chunk, show_target
 from .self_updater import RollbackError, apply_plus_update, check_plus_update
 from .desktop_alert import (
@@ -403,6 +403,7 @@ def dashboard(directory, store, instance, service):
         raw_caps, tickets_disabled = _ticket_capabilities(directory, raw_caps)
         capabilities = dict(raw_caps, workspaceAdd=bool(data.get("workspaceEndpoint")),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
+                            workspaceSetDefault=bool(data.get("workspaceEndpoint")),
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             pathAttach=bool(data.get("revealSupported")),
                             preferencesToggle=True,
@@ -470,6 +471,7 @@ def dispatch(request, directory=None):
         "dashboard.get": set(),
         "projects.add": {"path"},
         "projects.remove": {"projectId"},
+        "projects.set_default": {"projectId"},
         "path.reveal": {"path"},
         "path.read_attachment": {"path"},
         "repo.check_update": set(),
@@ -790,6 +792,8 @@ def dispatch(request, directory=None):
             data = native_add(store.catalog(instance), request)
         elif op == "projects.remove":
             data = native_remove(store.catalog(instance), request)
+        elif op == "projects.set_default":
+            data = native_set_default(store.catalog(instance), request)
         elif op == "policy.save":
             catalog = store.catalog(instance)
             data = store.save(

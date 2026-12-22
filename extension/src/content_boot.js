@@ -144,6 +144,7 @@
     },
     addWorkspace: (path, name = "", makeDefault = false) => sendOp("projects.add", { path, name, makeDefault }),
     removeWorkspace: (projectId) => sendOp("projects.remove", { projectId }),
+    setDefaultWorkspace: (projectId) => sendOp("projects.set_default", { projectId }),
     getDashboard: () => sendOp("dashboard.get"),
     saveProjectPolicy: (projectId, policy, revision) =>
       sendOp("policy.save", { projectId, policy, revision }),

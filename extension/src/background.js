@@ -28,6 +28,7 @@ import {
   saveMemoryVaultItem,
   saveProjectPolicy,
   setBridgePreferences,
+  setDefaultWorkspace,
   setSessionMode,
   stopCall,
   syncBrowserCookiesPhase,
@@ -373,6 +374,9 @@ async function handleOperation(message, sender) {
     case "projects.remove":
       invalidateDashboardCache();
       return removeWorkspace(message.projectId);
+    case "projects.set_default":
+      invalidateDashboardCache();
+      return setDefaultWorkspace(message.projectId);
     case "policy.save":
       invalidateDashboardCache();
       return saveProjectPolicy(message.projectId, message.policy, message.revision);

@@ -819,6 +819,30 @@ export class MockWorkbenchBackend {
     };
   }
 
+  async setDefaultWorkspace(rawProjectId) {
+    await new Promise((r) => setTimeout(r, 80));
+    this._checkTransport();
+    const dash = this.state.dashboard;
+    if (!dash || dash.service?.state !== "ready") {
+      throw makeErr("unavailable", "本机权限服务未就绪。");
+    }
+    const id = String(rawProjectId ?? "").trim();
+    const target = dash.projects.find((p) => p.id === id);
+    if (!target) {
+      throw makeErr("not_found", `未找到工作区：${id}`);
+    }
+    for (const p of dash.projects) {
+      p.isDefault = p.id === id;
+    }
+    return {
+      id: target.id,
+      path: target.path,
+      tasks: clone(target.tasks ?? []),
+      isDefault: true,
+      defaultProjectId: target.id,
+    };
+  }
+
   async revealPath(rawPath, projectId = null) {
     await new Promise((r) => setTimeout(r, 80));
     this._checkTransport();

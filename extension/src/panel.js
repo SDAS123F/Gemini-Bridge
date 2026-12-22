@@ -22,6 +22,7 @@ import {
   saveProjectPolicy,
   setAlwaysOnTop,
   setBridgePreferences,
+  setDefaultWorkspace,
   setPreviewScenario,
   startDesktopService,
   stopCall,
@@ -491,6 +492,17 @@ const handlers = {
     state.policySaveCode = null;
     syncPolicySelection(true);
     renderPermissionsPanel($("panel-permissions"), state, handlers);
+    const dash = state.dashboard;
+    const ticketsDisabled =
+      typeof dash?.preferences?.disableSessionTickets === "boolean"
+        ? dash.preferences.disableSessionTickets
+        : !dash?.capabilities?.sessionTickets;
+    const target = dash?.projects?.find((p) => p.id === projectId);
+    if (ticketsDisabled && target && !target.isDefault && dash?.service?.state === "ready") {
+      setDefaultWorkspace(projectId)
+        .then(() => refreshDashboard(false))
+        .catch(() => {});
+    }
   },
 
   onOpenProjectPermissions(projectId) {
