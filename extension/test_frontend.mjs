@@ -5535,4 +5535,79 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   ov29b.destroy();
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove/setDefault 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker + issue4_default_workspace_sync)");
+// =========================================================================
+// 30. Antigravity 风格工作区选择器：底栏「工作区」入口、切换优先、填入开场提示、新对话启动
+// =========================================================================
+{
+  const doc30 = makeDoc();
+  globalThis.document = doc30;
+  const main30 = doc30.createElement("main");
+  const editor30 = doc30.createElement("textarea");
+  editor30.className = "ql-editor textarea";
+  const sendBtn30 = doc30.createElement("button");
+  sendBtn30.setAttribute("aria-label", "Send message");
+  main30.append(editor30, sendBtn30);
+  doc30.body.append(main30);
+
+  const wsProjects30 = [
+    { id: "rp1", path: "D:\\rp1", tasks: [], isDefault: true },
+    { id: "novel", path: "D:\\Novel", tasks: [], isDefault: false },
+  ];
+  const setDefCalls30 = [];
+  const transport30 = {
+    mode: "extension",
+    getDashboard: async () => ({
+      service: { state: "ready", origin: "https://bridge.example.com" },
+      connections: [{ id: "conn_1", label: "Gemini" }],
+      projects: wsProjects30.map((p) => ({ ...p })),
+      policies: wsProjects30.map((p) => ({
+        connectionId: "conn_1",
+        projectId: p.id,
+        revision: 1,
+        policy: {
+          read: "allow", write: "allow", delete: "allow", push: "allow",
+          power: "allow", command: "allow", commandAllowPrefixes: [], tasks: {}, plugins: {},
+        },
+      })),
+      pendingCount: 0,
+      capabilities: { command: true, workspaceAdd: true, workspaceRemove: true, workspaceSetDefault: true, sessionTickets: false, preferencesToggle: true },
+      preferences: { disableSessionTickets: true },
+      ownerNotes: [],
+      chatSessions: [],
+      activeCalls: [],
+      plugins: [],
+    }),
+    listApprovals: async () => ({ items: [] }),
+    listActivity: async () => ({ items: [], nextCursor: null }),
+    saveProjectPolicy: async () => ({ revision: 2 }),
+    setDefaultWorkspace: async (pid) => {
+      setDefCalls30.push(pid);
+      for (const p of wsProjects30) p.isDefault = p.id === pid;
+      return { id: pid, isDefault: true, defaultProjectId: pid };
+    },
+  };
+
+  const ov30 = mountGeminiBridgeOverlay({ transport: transport30, shadowMode: "open" });
+  await new Promise((r) => setTimeout(r, 35));
+  const bottom30 = doc30.querySelector('[data-gemini-bridge-host="bottom"]');
+  const top30 = doc30.querySelector('[data-gemini-bridge-host="top"]');
+  const wsBtn30 = bottom30._shadow.querySelector('[data-action="open-workspace-picker"]');
+  assert.ok(wsBtn30, "底栏应展示「工作区」选择器入口");
+  wsBtn30.click();
+  await new Promise((r) => setTimeout(r, 25));
+
+  const picker30 = top30._shadow.querySelector('[data-section="workspace-picker"]');
+  assert.ok(picker30, "点击「工作区」后应渲染工作区选择器抽屉");
+  const novelCard = picker30.querySelector('[data-workspace-id="novel"]');
+  assert.ok(novelCard, "应列出 novel 工作区");
+
+  // 点击 novel 的「⚡ 填入」-> 自动切换默认工作区并往当前输入框写入含优先提示与全机可见说明的文本
+  novelCard.querySelector('[data-action="ws-pick-fill"]').click();
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(setDefCalls30, ["novel"], "填入工作区时应同步切换后端默认优先工作区");
+  assert.ok(editor30.value.includes("Novel"), "应写入目标工作区名称");
+  assert.ok(editor30.value.includes("全机访问") || editor30.value.includes("工作区以外"), "应保留工作区外全机可见说明");
+  ov30.destroy();
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove/setDefault 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker + issue4_default_workspace_sync + antigravity_workspace_picker)");

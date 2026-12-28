@@ -50,6 +50,8 @@ COMMAND_TOOLS = frozenset({
 SKIP_ANCHOR_TOOLS = frozenset({
     "approval_status",
     "cancel_approval",
+    "read_image",
+    "window_screenshot",
     "machine_memory_recall",
     "machine_memory_save",
     "machine_memory_manage",
@@ -619,7 +621,7 @@ def build_anchor_if_due(
             if snap.get("id"):
                 latest_ckpt_id = str(snap["id"])
 
-    if not pinned_rules and not recent_files and not recent_cmds and not latest_ckpt_id:
+    if not pinned_rules and not recent_files and not recent_cmds and not latest_ckpt_id and not (project_id and project_root):
         return None
 
     with _SESSION_LOCK:
@@ -629,6 +631,12 @@ def build_anchor_if_due(
     anchor: dict = {
         "mode": "new_chat_handoff" if is_first else "periodic_refresh",
     }
+    if project_id and project_root:
+        anchor["active_workspace"] = {
+            "id": str(project_id),
+            "root": str(project_root),
+            "priority": "prefer_workspace_allow_external",
+        }
     if ws_label:
         anchor["workspace"] = ws_label
     if pinned_rules:
@@ -639,9 +647,16 @@ def build_anchor_if_due(
         anchor["recent_commands"] = recent_cmds
     if latest_ckpt_id:
         anchor["latest_checkpoint_id"] = latest_ckpt_id
-    anchor["hint"] = (
-        "本机自动防失忆锚点：请遵守 pinned_rules 并参考近期改动；如需完整前文进度可调 machine_load_checkpoint。"
-    )
+    if project_id and project_root:
+        anchor["hint"] = (
+            f"当前优先工作区：{project_id}（{project_root}）。默认优先在此工作区内查找、读写与执行操作；"
+            "仍保留全机访问能力，必要时或用户指定路径时也可查看和处理工作区以外的内容。"
+            "同时请遵守 pinned_rules 并参考近期改动；如需完整前文进度可调 machine_load_checkpoint。"
+        )
+    else:
+        anchor["hint"] = (
+            "本机自动防失忆锚点：请遵守 pinned_rules 并参考近期改动；如需完整前文进度可调 machine_load_checkpoint。"
+        )
     return anchor
 
 

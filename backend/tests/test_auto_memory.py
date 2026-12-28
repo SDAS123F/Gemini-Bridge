@@ -283,6 +283,32 @@ class AutoMemoryAndCustomDirTests(unittest.TestCase):
         self.assertEqual(m_with_env.resolve(), m_without_env.resolve())
         self.assertEqual(c_with_env.resolve(), c_without_env.resolve())
 
+    def test_anchor_emits_active_workspace_even_without_prior_memories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir()
+            ws_root = str((Path(tmp) / "rp1").resolve())
+            anchor = auto_memory.build_anchor_if_due(
+                state_dir,
+                cid="conn_1",
+                session_key="sess_ws_fresh",
+                tool_name="machine_list_dir",
+                project_root=ws_root,
+                project_id="rp1",
+            )
+            self.assertIsNotNone(anchor)
+            self.assertEqual(anchor["mode"], "new_chat_handoff")
+            self.assertEqual(
+                anchor["active_workspace"],
+                {
+                    "id": "rp1",
+                    "root": ws_root,
+                    "priority": "prefer_workspace_allow_external",
+                },
+            )
+            self.assertIn("优先", anchor["hint"])
+            self.assertIn("工作区以外", anchor["hint"])
+
 
 if __name__ == "__main__":
     unittest.main()

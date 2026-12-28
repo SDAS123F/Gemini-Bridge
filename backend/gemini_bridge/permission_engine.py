@@ -648,16 +648,17 @@ class Permissions:
             anchor = None
             try:
                 state_path = Path(self.store.path).resolve().parent
-                proj_cfg = self.projects.config.get("projects", {}).get(scope.project) if scope.project else None
+                eff_project_id = scope.project or self.projects.config.get("default")
+                proj_cfg = self.projects.config.get("projects", {}).get(eff_project_id) if eff_project_id else None
                 proj_root = proj_cfg.get("root") if isinstance(proj_cfg, dict) else None
-                session_key = session["token"] if session else (scope.project or "default")
+                session_key = session["token"] if session else (eff_project_id or "default")
                 anchor = build_anchor_if_due(
                     state_path,
                     cid=cid,
                     session_key=session_key,
                     tool_name=name,
                     project_root=proj_root,
-                    project_id=scope.project,
+                    project_id=eff_project_id,
                 )
                 record_tool_activity(
                     state_path,
@@ -665,7 +666,7 @@ class Permissions:
                     args=args,
                     raw_result=raw,
                     project_root=proj_root,
-                    project_id=scope.project,
+                    project_id=eff_project_id,
                 )
             except Exception:
                 pass

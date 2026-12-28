@@ -2,7 +2,7 @@
 
 [English Overview](#english-overview) · [中文说明](#中文说明)
 
-> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.12`**.
+> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.13`**.
 
 <a id="english-overview"></a>
 ## English Overview
@@ -32,7 +32,7 @@
 <a id="中文说明"></a>
 ## 中文说明
 
-基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.12`。
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.13`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
@@ -41,6 +41,10 @@
 ---
 
 ## 更新记录
+
+### `v0.1.6-plus.13`
+- **Antigravity 风格「工作区」选择器（优先当前工作区 · 保留全机可见）**：底栏新增 **`工作区`** 快捷入口，展开后可查看全部已登记本地工作区，支持一键 **`切换优先`**、**`⚡ 填入`**（切换优先工作区并向当前输入框写入工作区开场提示，不自动回车）、**`🚀 新对话`**（一键在目标工作区新开对话并自动注入开场说明）及 **`＋ 添加工作区`**。
+- **后端自动注入 `active_workspace` 优先锚点（零 MCP Schema 改动）**：新对话首轮及长对话定期刷新 `_workspace_anchor` 时，即使该工作区尚无历史记忆或改动记录，也会自动携带 `active_workspace`（`id` / `root` / `priority: prefer_workspace_allow_external`），并在 `machine_*` 全机调用下回退绑定当前默认工作区——指导模型优先在选定工作区内操作，同时保留全机文件访问能力；已将 `read_image`、`window_screenshot` 加入 `SKIP_ANCHOR_TOOLS` 保持图片工具 2 块返回契约不变。
 
 ### `v0.1.6-plus.12`
 - **可视化记忆库与一键自动注入**：灵动岛底栏新增「记忆 N」可视化记忆库抽屉，支持实时关键词搜索（不打断中文输入法）、三视图切换（`📌 记忆` / `📦 快照` / `📂 项目包`）、按项目与类型筛选、多选勾选合并注入，以及内联新建、编辑与删除记忆/检查点；点击 **`⚡ 注入`** 直接在当前对话挂载 `@Gemini Bridge` 并贴入结构化正文，点击 **`🚀 新对话`** 自动跳转到新对话并在输入框就绪后自动注入记忆。
