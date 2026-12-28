@@ -166,18 +166,59 @@ class BuiltinBrowserTests(unittest.TestCase):
                     btn_ref = next(el["ref"] for el in snap["elements"] if el["kind"] == "button")
                     link_ref = next(el["ref"] for el in snap["elements"] if el["kind"] == "a")
 
-                    # 2. Batch fill + click + extract via @e refs
+                    # 2. Batch fill + click + extract via @e refs with AI cursor trace enabled for test
+                    mgr._cursor_force_in_headless = True
                     snap2, webp2 = await mgr.run_actions(
                         cid="c1",
                         steps=[
                             {"action": "fill", "ref": input_ref, "value": "Antigravity"},
                             {"action": "click", "ref": btn_ref},
+                            {"action": "scroll", "direction": "down", "amount": 200},
                             {"action": "extract", "selector": "#out"},
                         ],
                         include_screenshot=True,
                     )
                     self.assertTrue(webp2 and len(webp2) > 200)
                     self.assertEqual(snap2["extracted"][0]["text"], "结果:Antigravity")
+                    cursor_state = await mgr._active_page.evaluate(
+                        """() => ({
+                            hasRoot: Boolean(document.getElementById('__gb_agent_hl_root')),
+                            hasCanvas: Boolean(document.getElementById('__gb_agent_trail')),
+                            hasCursor: Boolean(document.getElementById('__gb_agent_cursor_el')),
+                            visibility: document.getElementById('__gb_agent_hl_root')?.style?.visibility || 'visible',
+                            lastAction: window.__gb_agent_cursor?.lastAction || '',
+                            lastLabel: window.__gb_agent_cursor?.lastLabel || '',
+                            lastX: window.__gb_agent_cursor?.lastX || 0,
+                            lastY: window.__gb_agent_cursor?.lastY || 0,
+                        })"""
+                    )
+                    self.assertTrue(cursor_state["hasRoot"])
+                    self.assertTrue(cursor_state["hasCanvas"])
+                    self.assertTrue(cursor_state["hasCursor"])
+                    self.assertEqual(cursor_state["visibility"], "visible")
+                    self.assertEqual(cursor_state["lastAction"], "scroll")
+                    self.assertGreater(cursor_state["lastX"], 0)
+                    self.assertGreater(cursor_state["lastY"], 0)
+
+                    # 2.1 Verify text-locator click also moves virtual cursor (no css selector needed)
+                    await mgr.run_actions(
+                        cid="c1",
+                        steps=[{"action": "click", "text": "提交搜索"}],
+                        include_screenshot=False,
+                    )
+                    text_click_state = await mgr._active_page.evaluate(
+                        "() => ({ lastAction: window.__gb_agent_cursor?.lastAction || '', lastLabel: window.__gb_agent_cursor?.lastLabel || '' })"
+                    )
+                    self.assertEqual(text_click_state["lastAction"], "click")
+                    self.assertIn("提交搜索", text_click_state["lastLabel"])
+
+                    # 2.2 Verify cursor_settings.json dynamically disables/enables cursor without restart
+                    cursor_cfg = mgr.profile_dir / agent_browser.CURSOR_SETTINGS_FILE
+                    cursor_cfg.write_text('{"enabled": false}', encoding="utf-8")
+                    self.assertFalse(mgr.is_cursor_enabled())
+                    cursor_cfg.write_text('{"enabled": true}', encoding="utf-8")
+                    self.assertTrue(mgr.is_cursor_enabled())
+                    mgr._cursor_force_in_headless = False
 
                     # 2.5 Native HTML <form> submit=True navigates cleanly even without JS submit handlers
                     form_input_ref = next(el["ref"] for el in snap2["elements"] if el["kind"] == "input:search")

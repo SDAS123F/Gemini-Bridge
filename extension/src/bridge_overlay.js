@@ -6332,6 +6332,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       count: 0,
       syncedAt: 0,
     },
+    // 内置浏览器 AI 鼠标轨迹状态
+    browserCursor: {
+      loaded: false,
+      busy: false,
+      enabled: true,
+    },
+    // 半自动双窗口子代理队列（Neon ↔ Helium）
+    subagentQueue: {
+      loaded: false,
+      loading: false,
+      adding: false,
+      tasks: [],
+      counts: { pending: 0, running: 0, done: 0, failed: 0, total: 0 },
+      settings: { orchestratorEnabled: false, delegateBrowser: true, delegateHeavy: true },
+    },
     autoMemorySaving: false,
     memoryDirEditing: false,
     memoryDirDraft: "",
@@ -6544,6 +6559,111 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         renderTop();
       })
       .catch(() => {});
+  }
+
+  function refreshBrowserCursorStatus() {
+    if (typeof transport.getBrowserCursorStatus !== "function") return;
+    Promise.resolve(transport.getBrowserCursorStatus())
+      .then((res) => {
+        if (destroyed || !res || typeof res !== "object") return;
+        state.browserCursor = {
+          loaded: true,
+          busy: false,
+          enabled: res.cursorEnabled !== false,
+        };
+        renderTop();
+      })
+      .catch(() => {});
+  }
+
+  function refreshSubagentQueue() {
+    if (typeof transport.listSubagentTasks !== "function") return;
+    state.subagentQueue = { ...state.subagentQueue, loading: true };
+    Promise.resolve(transport.listSubagentTasks("", 20))
+      .then((res) => {
+        if (destroyed || !res) return;
+        state.subagentQueue = {
+          ...state.subagentQueue,
+          loaded: true,
+          loading: false,
+          tasks: Array.isArray(res.tasks) ? res.tasks : [],
+          counts: res.counts && typeof res.counts === "object" ? res.counts : {},
+          settings: res.settings && typeof res.settings === "object"
+            ? {
+                orchestratorEnabled: Boolean(res.settings.orchestratorEnabled),
+                delegateBrowser: res.settings.delegateBrowser !== false,
+                delegateHeavy: res.settings.delegateHeavy !== false,
+              }
+            : state.subagentQueue.settings,
+        };
+        renderTop();
+      })
+      .catch(() => {
+        if (!destroyed) state.subagentQueue = { ...state.subagentQueue, loading: false };
+      });
+  }
+
+  async function updateSubagentOrchestrator(patch) {
+    if (typeof transport.setSubagentSettings !== "function") return;
+    try {
+      const res = await transport.setSubagentSettings(patch);
+      if (destroyed) return;
+      const next = res?.settings && typeof res.settings === "object" ? res.settings : { ...state.subagentQueue.settings, ...patch };
+      state.subagentQueue = { ...state.subagentQueue, settings: next };
+      showToast(
+        next.orchestratorEnabled ? "已开启主代理编排模式：Neon 会自觉把执行活派给 Helium（双端互通）" : "已关闭主代理编排模式：恢复单窗直接执行",
+        "ok"
+      );
+      renderTop();
+    } catch (err) {
+      if (!destroyed) showToast(`保存编排设置失败：${err?.message || err}`, "error");
+    }
+  }
+
+  function buildSubagentWorkerPrompt(task) {
+    const tid = String(task?.id || "");
+    const title = String(task?.title || "");
+    const ws = String(task?.workspace || "");
+    const wsPath = String(task?.workspacePath || "");
+    const fromM = String(task?.fromModel || "neon").toUpperCase();
+    const lines = [`你现在作为执行子代理，接手来自 ${fromM} 的子任务 \`${tid}\`：${title}`];
+    if (ws || wsPath) {
+      lines.push(`优先工作区：${ws && wsPath ? `\`${ws}\` (${wsPath})` : `\`${ws || wsPath}\``}（优先处理该目录，必要时仍可查看外部路径）`);
+    }
+    lines.push("", "执行要求：", String(task?.instructions || "").trim(), "", `完成后请务必调用 \`subagent_report(task_id="${tid}", status="done"|"failed", summary="精简结果", artifacts_csv="产出文件路径")\` 回报队列，并用简短中文说明结果。`);
+    return lines.join("\n");
+  }
+
+  function buildSubagentReviewPrompt(task) {
+    const tid = String(task?.id || "");
+    const title = String(task?.title || "");
+    const tm = String(task?.targetModel || "helium").toUpperCase();
+    const st = task?.status === "done" ? "已完成" : task?.status === "failed" ? "执行失败/受阻" : String(task?.status || "");
+    const lines = [`子代理 ${tm} 的任务 \`${tid}\`（${title}）${st}。`, `执行摘要：${String(task?.summary || "").trim() || "（无摘要）"}`];
+    if (Array.isArray(task?.artifacts) && task.artifacts.length) {
+      lines.push("相关产出文件：" + task.artifacts.slice(0, 10).map((a) => `\`${a}\``).join("、"));
+    }
+    lines.push(`请先核对结果（必要时调 \`subagent_status(task_id="${tid}")\`），决定验收通过还是继续用 \`subagent_dispatch\` 派发下一步子任务。`);
+    return lines.join("\n");
+  }
+
+  async function toggleBrowserCursorTrace() {
+    if (state.browserCursor.busy || typeof transport.setBrowserCursorEnabled !== "function") return;
+    const target = !state.browserCursor.enabled;
+    state.browserCursor = { ...state.browserCursor, busy: true };
+    renderTop();
+    try {
+      const res = await transport.setBrowserCursorEnabled(target);
+      if (destroyed) return;
+      const enabled = res && typeof res.cursorEnabled === "boolean" ? res.cursorEnabled : target;
+      state.browserCursor = { loaded: true, busy: false, enabled };
+      showToast(enabled ? "已开启内置浏览器 AI 鼠标轨迹与点击波纹（实时生效）" : "已关闭内置浏览器 AI 鼠标轨迹（实时生效）", "ok");
+    } catch (err) {
+      if (destroyed) return;
+      state.browserCursor = { ...state.browserCursor, busy: false };
+      showToast(`切换鼠标轨迹失败：${err?.message || err}`, "error");
+    }
+    renderTop();
   }
 
   async function runSyncBrowserCookies() {
@@ -7456,33 +7576,84 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return false;
     }
     pendingMemInjectBusy = true;
+  function isBlankNewChatPath(pathname) {
+    const p = String(pathname || location.pathname || "/").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
+    if (p === "/" || p === "/app") return true;
+    return /^\/u\/\d+\/app$/.test(p);
+  }
+
+  function isModeBtnActive(btn) {
+    if (!btn) return false;
+    if (btn.getAttribute("aria-pressed") === "true") return true;
+    if (btn.getAttribute("aria-selected") === "true") return true;
+    if (btn.getAttribute("aria-checked") === "true") return true;
+    const cls = String(btn.className || "").toLowerCase();
+    if (/\b(active|selected|checked|mat-button-toggle-checked|mdc-tab--active)\b/.test(cls)) return true;
+    const host = btn.closest?.('mat-button-toggle, [role="tab"], [role="radio"]');
+    if (host && host !== btn) {
+      if (host.getAttribute("aria-selected") === "true" || host.getAttribute("aria-checked") === "true") return true;
+      const hcls = String(host.className || "").toLowerCase();
+      if (/\b(active|selected|checked|mat-button-toggle-checked|mdc-tab--active)\b/.test(hcls)) return true;
+    }
+    return false;
+  }
+
+  async function ensureGeminiTaskModeOnNewChat() {
+    if (!isBlankNewChatPath(location.pathname)) return { switched: false, reason: "not_new_chat" };
+    const candidates = Array.from(document.querySelectorAll('button, [role="tab"], [role="radio"]')).filter((node) => {
+      if (!node || typeof node.getBoundingClientRect !== "function") return false;
+      const r = node.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const labelOf = (node) => String(node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+    const taskBtn = candidates.find((node) => /^(Task|任务)$/i.test(labelOf(node)));
+    const chatBtn = candidates.find((node) => /^(Chat|对话)$/i.test(labelOf(node)));
+    // 双重防误点：必须同时存在可见的 Chat/对话 切换按钮
+    if (!taskBtn || !chatBtn) return { switched: false, reason: "not_found" };
+    if (isModeBtnActive(taskBtn)) return { switched: false, reason: "already_task" };
     try {
-      globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
-    } catch {}
-    try {
-      await fillComposerWithBridgePrompt(parsed.promptText, parsed.toastMsg || "已自动注入选中记忆，按回车发送即可");
-      return true;
-    } finally {
-      pendingMemInjectBusy = false;
+      taskBtn.click();
+      await new Promise((r) => setTimeout(r, 120));
+      return { switched: true, reason: "clicked" };
+    } catch {
+      return { switched: false, reason: "click_failed" };
     }
   }
 
-  async function injectMemoryInNewChat(promptText, toastMsg) {
-    const curPath = location.pathname || "/";
-    // 若本来就在空白 /app 新对话页且输入框为空，直接注入无需刷新页面
-    if (curPath === "/app" || curPath === "/") {
-      const editor = findComposerEditor(document, cachedFound?.pill || findComposerPill(document)?.pill || null);
-      if (editor && !stripInvisibleEditorText(getEditorPlainText(editor))) {
-        await fillComposerWithBridgePrompt(promptText, toastMsg);
-        return;
-      }
+  try {
+    globalThis.sessionStorage?.removeItem(PENDING_MEM_INJECT_KEY);
+  } catch {}
+  try {
+    if (parsed.switchTaskMode) {
+      await ensureGeminiTaskModeOnNewChat();
     }
-    try {
-      globalThis.sessionStorage?.setItem(
-        PENDING_MEM_INJECT_KEY,
-        JSON.stringify({ promptText, toastMsg, fromPath: curPath, at: Date.now() })
-      );
-    } catch {}
+    await fillComposerWithBridgePrompt(parsed.promptText, parsed.toastMsg || "已自动注入选中记忆，按回车发送即可");
+    return true;
+  } finally {
+    pendingMemInjectBusy = false;
+  }
+}
+
+async function injectMemoryInNewChat(promptText, toastMsg, opts = {}) {
+  const switchTaskMode = Boolean(opts?.switchTaskMode);
+  const curPath = location.pathname || "/";
+  // 若本来就在空白 /app 新对话页且输入框为空，直接注入无需刷新页面
+  if (curPath === "/app" || curPath === "/") {
+    const editor = findComposerEditor(document, cachedFound?.pill || findComposerPill(document)?.pill || null);
+    if (editor && !stripInvisibleEditorText(getEditorPlainText(editor))) {
+      if (switchTaskMode) {
+        await ensureGeminiTaskModeOnNewChat();
+      }
+      await fillComposerWithBridgePrompt(promptText, toastMsg);
+      return;
+    }
+  }
+  try {
+    globalThis.sessionStorage?.setItem(
+      PENDING_MEM_INJECT_KEY,
+      JSON.stringify({ promptText, toastMsg, fromPath: curPath, switchTaskMode, at: Date.now() })
+    );
+  } catch {}
     closeDrawerWithSmoothIsland();
     showToast("正在打开新对话并自动注入记忆…", "info");
     // 优先触发页面内原生的「新对话」SPA 跳转（极快不整页刷新），找不到再跳转 /app
@@ -7881,6 +8052,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     if (tab === "memory") {
       loadMemoryVault(true);
+    }
+    if (tab === "subagent") {
+      refreshSubagentQueue();
     }
     renderAll();
   }
@@ -10886,6 +11060,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const isGuide = state.drawerTab === "guide";
     const isMemory = state.drawerTab === "memory";
     const isWorkspace = state.drawerTab === "workspace";
+    const isSubagent = state.drawerTab === "subagent";
     const drawerTitle = isSetup
       ? needsPair
         ? "配对 Gemini 网页"
@@ -10900,9 +11075,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               ? "可视化记忆库"
               : isWorkspace
                 ? "选择优先工作区"
-                : isGuide
-                  ? "用法说明"
-                  : "最近记录";
+                : isSubagent
+                  ? "子代理队列（Neon ↔ Helium）"
+                  : isGuide
+                    ? "用法说明"
+                    : "最近记录";
     const drawer = el("section", {
       class: "gb-drawer",
       role: "dialog",
@@ -11879,6 +12056,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             if (!state.cookieSync.loaded && installedPlugins.some((pl) => pl?.permissionKey === "web")) {
               refreshCookieSyncStatus();
             }
+            if (!state.browserCursor.loaded && installedPlugins.some((pl) => pl?.permissionKey === "web")) {
+              refreshBrowserCursorStatus();
+            }
             const pluginNodes = [];
             for (const pl of installedPlugins) {
               pluginNodes.push(
@@ -11940,6 +12120,42 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                       el("div", { style: "display:flex;align-items:center;gap:6px;flex:0 0 auto;" }, [
                         syncCookiesBtn,
                         clearCookiesBtn,
+                      ]),
+                    ]
+                  )
+                );
+              }
+              if (pl?.permissionKey === "web" && typeof transport.setBrowserCursorEnabled === "function") {
+                const bc = state.browserCursor;
+                const toggleCursorBtn = el("button", {
+                  type: "button",
+                  class: bc.enabled ? "gb-btn-primary" : "gb-btn-ghost",
+                  "data-action": "toggle-browser-cursor",
+                  disabled: bc.busy,
+                  text: bc.busy ? "切换中…" : bc.enabled ? "鼠标轨迹：开" : "鼠标轨迹：关",
+                });
+                toggleCursorBtn.addEventListener("click", () => toggleBrowserCursorTrace());
+                pluginNodes.push(
+                  el(
+                    "div",
+                    {
+                      "data-section": "web-cursor-trace",
+                      style:
+                        "display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px;padding:7px 10px;border-radius:10px;background:var(--surface-soft, rgba(127,127,127,0.06));border:1px solid var(--hairline);",
+                    },
+                    [
+                      el("div", { style: "min-width:0;flex:1 1 auto;" }, [
+                        el("div", {
+                          style: "font-size:11.5px;font-weight:600;color:var(--ink);",
+                          text: "内置浏览器 · AI 鼠标轨迹",
+                        }),
+                        el("div", {
+                          style: "font-size:11px;color:var(--ink-muted);margin-top:2px;line-height:1.4;",
+                          text: "可见内置浏览器操作时显示平滑箭头、蓝色拖尾、点击波纹与滚动指示（截图自动隐藏，双端实时互通）",
+                        }),
+                      ]),
+                      el("div", { style: "display:flex;align-items:center;gap:6px;flex:0 0 auto;" }, [
+                        toggleCursorBtn,
                       ]),
                     ]
                   )
@@ -13023,6 +13239,198 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         });
         addWsBtn.addEventListener("click", () => openWorkspaceAddForm());
         foot.append(addWsBtn);
+      }
+      wrap.append(foot);
+      body.append(wrap);
+    } else if (isSubagent) {
+      const sq = state.subagentQueue;
+      const counts = sq.counts || {};
+      const tasks = Array.isArray(sq.tasks) ? sq.tasks : [];
+      const cfg = sq.settings || { orchestratorEnabled: false, delegateBrowser: true, delegateHeavy: true };
+      const wrap = el("div", { class: "gb-mv-wrap", "data-section": "subagent-queue" });
+
+      if (typeof transport.setSubagentSettings === "function") {
+        const modeBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          "data-tone": cfg.orchestratorEnabled ? "primary" : null,
+          "data-action": "sa-toggle-orchestrator",
+          text: cfg.orchestratorEnabled ? "🧭 主代理模式：开" : "🧭 主代理模式：关",
+        });
+        modeBtn.addEventListener("click", () =>
+          updateSubagentOrchestrator({ orchestratorEnabled: !cfg.orchestratorEnabled })
+        );
+        const brBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          "data-tone": cfg.orchestratorEnabled && cfg.delegateBrowser ? "primary" : null,
+          "data-action": "sa-toggle-browser",
+          disabled: !cfg.orchestratorEnabled,
+          text: cfg.delegateBrowser ? "🌐 浏览器派 Helium" : "🌐 浏览器自己做",
+        });
+        brBtn.addEventListener("click", () =>
+          updateSubagentOrchestrator({ delegateBrowser: !cfg.delegateBrowser })
+        );
+        const hvBtn = el("button", {
+          type: "button",
+          class: "gb-mv-mini-btn",
+          "data-tone": cfg.orchestratorEnabled && cfg.delegateHeavy ? "primary" : null,
+          "data-action": "sa-toggle-heavy",
+          disabled: !cfg.orchestratorEnabled,
+          text: cfg.delegateHeavy ? "⚙ 重活派 Helium" : "⚙ 重活自己做",
+        });
+        hvBtn.addEventListener("click", () =>
+          updateSubagentOrchestrator({ delegateHeavy: !cfg.delegateHeavy })
+        );
+        wrap.append(
+          el("div", { class: "gb-mv-item", style: "margin-bottom:6px;padding:7px 9px;" }, [
+            el("div", { class: "gb-mv-acts", style: "margin-top:0;flex-wrap:wrap;gap:5px;" }, [modeBtn, brBtn, hvBtn]),
+            el("div", {
+              class: "gb-ctx-tip",
+              style: "margin-top:5px;",
+              text: cfg.orchestratorEnabled
+                ? "开启后 Neon 会在工具调用时收到路由指令，遇到对应任务自觉调 subagent_dispatch 派给 Helium；执行子代理自带防套娃保护。"
+                : "平时单窗建议关闭；双开 Neon + Helium 时打开，让主代理自觉把执行任务派给 Helium。",
+            }),
+          ])
+        );
+      }
+
+      wrap.append(
+        el("div", { class: "gb-mv-item", style: "margin-bottom:6px;padding:7px 9px;" }, [
+          el("div", {
+            class: "gb-ctx-tip",
+            text: `Neon 规划 ↔ Helium 执行 · 待接单 ${counts.pending || 0} · 执行中 ${counts.running || 0} · 待验收 ${(counts.done || 0) + (counts.failed || 0)} · 由你手动按 Enter 发送`,
+          }),
+        ])
+      );
+
+      if (sq.adding) {
+        const titleInput = el("input", { type: "text", class: "gb-mv-search", placeholder: "子任务标题（例：修复登录页按钮）" });
+        const instInput = el("textarea", { class: "gb-mv-search", rows: "3", style: "margin-top:5px;resize:vertical;", placeholder: "具体执行要求、目标文件与验收标准…" });
+        const submitBtn = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", text: "加入队列" });
+        submitBtn.addEventListener("click", async () => {
+          const title = titleInput.value.trim();
+          const instructions = instInput.value.trim();
+          if (!title || !instructions) {
+            showToast("请填写任务标题和执行说明", "error");
+            return;
+          }
+          const curWs = (dash?.projects || []).find((p) => p.isDefault) || (dash?.projects || [])[0] || null;
+          try {
+            await transport.enqueueSubagentTask({
+              title,
+              instructions,
+              targetModel: "helium",
+              fromModel: "neon",
+              workspace: curWs?.id || "",
+              workspacePath: curWs?.path || "",
+            });
+            state.subagentQueue = { ...state.subagentQueue, adding: false };
+            showToast("已加入子代理队列，切到 Helium 窗口点「⚡ 填入」即可", "ok");
+            refreshSubagentQueue();
+          } catch (err) {
+            showToast(`派单失败：${err?.message || err}`, "error");
+          }
+        });
+        const cancelBtn = el("button", { type: "button", class: "gb-mv-mini-btn", text: "取消" });
+        cancelBtn.addEventListener("click", () => {
+          state.subagentQueue = { ...state.subagentQueue, adding: false };
+          renderTop();
+        });
+        wrap.append(
+          el("div", { class: "gb-mv-item", style: "margin-bottom:6px;padding:8px;" }, [
+            titleInput,
+            instInput,
+            el("div", { class: "gb-mv-acts", style: "margin-top:6px;" }, [submitBtn, cancelBtn]),
+          ])
+        );
+      }
+
+      const listBox = el("div", { class: "gb-mv-list" });
+      if (tasks.length === 0) {
+        listBox.append(el("div", { class: "gb-mv-empty", text: "队列为空。在 Neon 对话里说「派给 Helium 执行」，或点下方「＋ 手动派单」。" }));
+      } else {
+        for (const task of tasks.slice(0, 8)) {
+          const st = String(task.status || "pending");
+          const tm = String(task.targetModel || "helium").toUpperCase();
+          const fm = String(task.fromModel || "neon").toUpperCase();
+          const stLabel = st === "pending" ? `待 ${tm} 接单` : st === "running" ? `${tm} 执行中` : st === "done" ? "已完成·待验收" : st === "failed" ? "失败/受阻" : st;
+          const card = el("div", { class: "gb-mv-item", "data-subagent-id": task.id });
+          card.append(
+            el("div", { class: "gb-mv-item-head" }, [
+              el("span", { class: "gb-mv-title", text: `${task.id} · ${task.title}` }),
+              el("span", { class: "gb-mv-proj", text: stLabel }),
+            ]),
+            el("div", { class: "gb-mv-snippet", text: String(task.summary || task.instructions || "").slice(0, 120) })
+          );
+          const acts = el("div", { class: "gb-mv-acts" });
+          if (st === "pending" || st === "running") {
+            const fillBtn = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", "data-action": "sa-fill-worker", text: `⚡ 填入 ${tm}` });
+            fillBtn.addEventListener("click", async () => {
+              if (typeof transport.claimSubagentTask === "function") {
+                await transport.claimSubagentTask(task.id).catch(() => {});
+              }
+              closeDrawerWithSmoothIsland();
+              const sw = await ensureGeminiTaskModeOnNewChat();
+              const tip = sw.switched
+                ? `已切到 Task 模式并填入 ${tm} 子任务草稿，按 Enter 启动`
+                : `已填入 ${tm} 子任务草稿，按 Enter 启动`;
+              await fillComposerWithBridgePrompt(buildSubagentWorkerPrompt(task), tip);
+              refreshSubagentQueue();
+            });
+            const newBtn = el("button", { type: "button", class: "gb-mv-mini-btn", "data-action": "sa-new-chat", text: "🚀 新对话派发" });
+            newBtn.addEventListener("click", async () => {
+              if (typeof transport.claimSubagentTask === "function") {
+                await transport.claimSubagentTask(task.id).catch(() => {});
+              }
+              await injectMemoryInNewChat(
+                buildSubagentWorkerPrompt(task),
+                `已在新对话切至 Task 模式并填入 ${tm} 子任务，按 Enter 启动`,
+                { switchTaskMode: true }
+              );
+              refreshSubagentQueue();
+            });
+            acts.append(fillBtn, newBtn);
+          } else {
+            const revBtn = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", "data-action": "sa-review", text: `✅ 交回 ${fm} 验收` });
+            revBtn.addEventListener("click", async () => {
+              closeDrawerWithSmoothIsland();
+              await fillComposerWithBridgePrompt(buildSubagentReviewPrompt(task), `已填入 ${fm} 验收草稿，按 Enter 验收`);
+            });
+            acts.append(revBtn);
+          }
+          if (typeof transport.deleteSubagentTask === "function") {
+            const delBtn = el("button", { type: "button", class: "gb-mv-mini-btn", text: "删除" });
+            delBtn.addEventListener("click", async () => {
+              await transport.deleteSubagentTask(task.id).catch(() => {});
+              refreshSubagentQueue();
+            });
+            acts.append(delBtn);
+          }
+          card.append(acts);
+          listBox.append(card);
+        }
+      }
+      wrap.append(listBox);
+
+      const foot = el("div", { class: "gb-mv-toolbar", style: "margin-top:6px;justify-content:space-between;" });
+      if (typeof transport.enqueueSubagentTask === "function") {
+        const addBtn = el("button", { type: "button", class: "gb-mv-mini-btn", "data-tone": "primary", "data-action": "sa-add", text: "＋ 手动派单" });
+        addBtn.addEventListener("click", () => {
+          state.subagentQueue = { ...state.subagentQueue, adding: !state.subagentQueue.adding };
+          renderTop();
+        });
+        foot.append(addBtn);
+      }
+      const finN = (counts.done || 0) + (counts.failed || 0) + (counts.cancelled || 0);
+      if (finN > 0 && typeof transport.clearDoneSubagentTasks === "function") {
+        const clrBtn = el("button", { type: "button", class: "gb-mv-mini-btn", text: "🧹 清理已完成" });
+        clrBtn.addEventListener("click", async () => {
+          await transport.clearDoneSubagentTasks().catch(() => {});
+          refreshSubagentQueue();
+        });
+        foot.append(clrBtn);
       }
       wrap.append(foot);
       body.append(wrap);
@@ -14909,6 +15317,30 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
         wsPickerBtn.addEventListener("click", () => openOrToggleDrawer("workspace"));
         right.append(wsPickerBtn);
+
+        if (typeof transport.listSubagentTasks === "function") {
+          if (!state.subagentQueue.loaded && !state.subagentQueue.loading) {
+            refreshSubagentQueue();
+          }
+          const saC = state.subagentQueue?.counts || {};
+          const saN = (saC.pending || 0) + (saC.done || 0) + (saC.failed || 0);
+          const saOrchOn = Boolean(state.subagentQueue?.settings?.orchestratorEnabled);
+          const saBtnText = saN > 0 ? `子代理 ${saN}` : saOrchOn ? "子代理·主" : "子代理";
+          const saBtn = el(
+            "button",
+            {
+              type: "button",
+              class: "gb-bar-btn",
+              "data-action": "open-subagent-queue",
+              "data-active": String(state.drawerTab === "subagent" || saOrchOn),
+              title: "半自动子代理队列（Neon 规划 ↔ Helium 执行，点击开关主代理编排模式或一键填入草稿）",
+              "aria-label": "子代理队列",
+            },
+            [el("span", { text: saBtnText })]
+          );
+          saBtn.addEventListener("click", () => openOrToggleDrawer("subagent"));
+          right.append(saBtn);
+        }
       }
 
       // 唯一的权限与项目设置入口：用语义图标 + 色彩表达权限状态，文字仅保留项目名（仅会话覆盖时附短标）

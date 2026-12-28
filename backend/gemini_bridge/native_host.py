@@ -48,6 +48,15 @@ from .desktop_alert import (
     play_native_chime,
     trigger_desktop_alert,
 )
+from .subagent_queue import (
+    claim_task as subagent_claim_task,
+    clear_finished_tasks as subagent_clear_finished_tasks,
+    delete_task as subagent_delete_task,
+    enqueue_task as subagent_enqueue_task,
+    get_subagent_settings,
+    list_tasks as subagent_list_tasks,
+    set_subagent_settings,
+)
 
 MAX_REQUEST = 32768
 MAX_REPLY = 1024 * 1024 - 1
@@ -115,6 +124,27 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
     target_path = profile_dir / COOKIE_SYNC_FILE
     meta_path = profile_dir / COOKIE_META_FILE
     clear_marker = profile_dir / COOKIE_CLEAR_MARKER
+
+    if phase == "cursor_status":
+        cursor_path = profile_dir / "cursor_settings.json"
+        enabled = True
+        try:
+            if cursor_path.is_file():
+                raw = json.loads(cursor_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    enabled = bool(raw.get("enabled", True))
+        except (OSError, ValueError):
+            enabled = True
+        return {"cursorEnabled": enabled}
+
+    if phase == "cursor_set":
+        enabled = bool(request.get("enabled", True))
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        cursor_path = profile_dir / "cursor_settings.json"
+        tmp_cursor = profile_dir / ".cursor_settings.tmp"
+        tmp_cursor.write_text(json.dumps({"enabled": enabled, "updatedAt": time.time()}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_cursor, cursor_path)
+        return {"cursorEnabled": enabled}
 
     if phase == "status":
         for p in (meta_path, target_path):
@@ -490,6 +520,13 @@ def dispatch(request, directory=None):
         "ui.desktop_alert_consume_focus": set(),
         "ui.alert_sound": set(),
         "ui.browser_cookies_sync": {"phase"},
+        "subagent.list": set(),
+        "subagent.enqueue": {"title", "instructions"},
+        "subagent.claim": {"id"},
+        "subagent.delete": {"id"},
+        "subagent.clear_done": set(),
+        "subagent.settings_get": set(),
+        "subagent.settings_set": set(),
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -526,7 +563,13 @@ def dispatch(request, directory=None):
     if op == "ui.alert_sound":
         fields[op] |= set(request) & {"level", "volume"}
     if op == "ui.browser_cookies_sync":
-        fields[op] |= set(request) & {"batchId", "cookies"}
+        fields[op] |= set(request) & {"batchId", "cookies", "enabled"}
+    if op == "subagent.list":
+        fields[op] |= set(request) & {"status", "limit"}
+    if op == "subagent.enqueue":
+        fields[op] |= set(request) & {"targetModel", "fromModel", "workspace", "workspacePath"}
+    if op == "subagent.settings_set":
+        fields[op] |= set(request) & {"orchestratorEnabled", "delegateBrowser", "delegateHeavy"}
     if op == "settings.set":
         allowed_pref_keys = set(request) & {"disableSessionTickets", "autoMemoryAnchor", "customMemoryDir"}
         if not allowed_pref_keys:
@@ -735,6 +778,41 @@ def dispatch(request, directory=None):
             data = play_native_chime(level_val, volume=float(vol_val))
         elif op == "ui.browser_cookies_sync":
             data = _handle_browser_cookies_sync(directory, request)
+        elif op == "subagent.list":
+            data = subagent_list_tasks(
+                directory,
+                status=str(request.get("status") or ""),
+                limit=int(request.get("limit") or 25),
+            )
+            data["settings"] = get_subagent_settings(directory)
+        elif op == "subagent.settings_get":
+            data = {"settings": get_subagent_settings(directory)}
+        elif op == "subagent.settings_set":
+            updates = {
+                k: request[k]
+                for k in ("orchestratorEnabled", "delegateBrowser", "delegateHeavy")
+                if k in request
+            }
+            data = {"settings": set_subagent_settings(directory, updates)}
+        elif op == "subagent.enqueue":
+            try:
+                data = subagent_enqueue_task(
+                    directory,
+                    title=str(request.get("title") or ""),
+                    instructions=str(request.get("instructions") or ""),
+                    target_model=str(request.get("targetModel") or "helium"),
+                    from_model=str(request.get("fromModel") or "neon"),
+                    workspace=str(request.get("workspace") or ""),
+                    workspace_path=str(request.get("workspacePath") or ""),
+                )
+            except ValueError as exc:
+                return error("invalid_request", str(exc))
+        elif op == "subagent.claim":
+            data = subagent_claim_task(directory, task_id=str(request.get("id") or ""))
+        elif op == "subagent.delete":
+            data = subagent_delete_task(directory, str(request.get("id") or ""))
+        elif op == "subagent.clear_done":
+            data = subagent_clear_finished_tasks(directory)
         elif not store:
             return error("unavailable", "本机权限服务未就绪。")
         elif op == "session.ticket":

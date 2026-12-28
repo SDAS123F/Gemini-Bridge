@@ -359,6 +359,33 @@ export const playNativeAlertSound = (level = "normal", volume = 80) =>
 
 export const syncBrowserCookiesPhase = (payload) => request("ui.browser_cookies_sync", payload);
 
+export const listSubagentTasks = (status = "", limit = 25) =>
+  request("subagent.list", { ...(status ? { status: String(status) } : {}), limit: Number(limit) || 25 });
+
+export const enqueueSubagentTask = (payload = {}) =>
+  request("subagent.enqueue", {
+    title: String(payload.title || ""),
+    instructions: String(payload.instructions || ""),
+    ...(payload.targetModel ? { targetModel: String(payload.targetModel) } : {}),
+    ...(payload.fromModel ? { fromModel: String(payload.fromModel) } : {}),
+    ...(payload.workspace ? { workspace: String(payload.workspace) } : {}),
+    ...(payload.workspacePath ? { workspacePath: String(payload.workspacePath) } : {}),
+  });
+
+export const claimSubagentTask = (id) => request("subagent.claim", { id: String(id || "") });
+
+export const deleteSubagentTask = (id) => request("subagent.delete", { id: String(id || "") });
+
+export const clearDoneSubagentTasks = () => request("subagent.clear_done");
+
+export const setSubagentSettings = (updates = {}) => {
+  const payload = {};
+  for (const k of ["orchestratorEnabled", "delegateBrowser", "delegateHeavy"]) {
+    if (k in updates) payload[k] = Boolean(updates[k]);
+  }
+  return request("subagent.settings_set", payload);
+};
+
 const COOKIE_CHUNK_MAX_BYTES = 4600;
 const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
 

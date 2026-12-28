@@ -4,8 +4,8 @@ Features:
 - Reuses locally installed Chrome/Edge (zero extra Chromium download)
 - Isolated persistent profile under <state_dir>/browser-profile/ (never touches user's main Chrome)
 - Visible headed window by default (or optional headless mode)
-- Visual blue pulse highlight overlay when AI clicks/fills/hovers elements
-- Compact @e1/@e2 interactive element ref indexing + readable text preview + WebP screenshot
+- Antigravity-style virtual AI cursor with smooth bezier glide, glowing trail, click ripples, and scroll indicator
+- Compact @e1/@e2 interactive element ref indexing + readable text preview + clean WebP screenshot (overlay auto-hidden)
 - Multi-tab management & CAPTCHA / login / payment human-handoff detection
 """
 from __future__ import annotations
@@ -243,57 +243,287 @@ SNAPSHOT_JS = r"""(opts) => {
   };
 }"""
 
-HIGHLIGHT_JS = r"""(payload) => {
+CURSOR_SETTINGS_FILE = "cursor_settings.json"
+
+AGENT_CURSOR_JS = r"""(payload) => new Promise((resolve) => {
   try {
-    const sel = payload.selector;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const mode = String(payload.mode || 'move');
     const label = String(payload.label || '').slice(0, 40);
-    const el = sel ? document.querySelector(sel) : null;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    const sel = payload.selector || null;
+    const isDouble = Boolean(payload.double);
+    const isClick = mode === 'click';
+    const isScroll = mode === 'scroll';
+    const skipWait = Boolean(payload.skipWait);
+    const boxInput = payload.box && typeof payload.box.x === 'number' ? payload.box : null;
 
     let root = document.getElementById('__gb_agent_hl_root');
     if (!root) {
       root = document.createElement('div');
       root.id = '__gb_agent_hl_root';
-      root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+      root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
       (document.documentElement || document.body).appendChild(root);
     }
-    const box = document.createElement('div');
-    box.style.cssText = [
-      'position:fixed',
-      `left:${Math.max(0, rect.left - 3)}px`,
-      `top:${Math.max(0, rect.top - 3)}px`,
-      `width:${rect.width + 6}px`,
-      `height:${rect.height + 6}px`,
-      'border:2px solid #3b82f6',
-      'border-radius:6px',
-      'background:rgba(59,130,246,0.14)',
-      'box-shadow:0 0 0 4px rgba(59,130,246,0.22)',
-      'transition:opacity 240ms ease-out',
-      'pointer-events:none',
-    ].join(';');
-    if (label) {
-      const tag = document.createElement('div');
-      tag.textContent = label;
-      tag.style.cssText = [
-        'position:absolute',
-        'left:0',
-        `top:${rect.top > 26 ? '-22px' : `${rect.height + 6}px`}`,
-        'padding:1px 6px',
-        'border-radius:4px',
-        'background:#2563eb',
-        'color:#fff',
-        'font:600 11px/16px system-ui,-apple-system,sans-serif',
-        'white-space:nowrap',
-      ].join(';');
-      box.appendChild(tag);
+
+    if (!document.getElementById('__gb_agent_cursor_style')) {
+      const style = document.createElement('style');
+      style.id = '__gb_agent_cursor_style';
+      style.textContent = `
+        @keyframes __gb_ripple {
+          0% { transform: translate(-50%, -50%) scale(0.2); opacity: 0.92; }
+          100% { transform: translate(-50%, -50%) scale(2.85); opacity: 0; }
+        }
+        @keyframes __gb_box_pulse {
+          0% { box-shadow: 0 0 0 0 rgba(59,130,246,0.45); opacity: 0.95; }
+          65% { box-shadow: 0 0 0 7px rgba(59,130,246,0.0); opacity: 1; }
+          100% { box-shadow: 0 0 0 10px rgba(59,130,246,0.0); opacity: 0; }
+        }
+      `;
+      (document.head || document.documentElement).appendChild(style);
     }
-    root.appendChild(box);
-    setTimeout(() => { box.style.opacity = '0'; }, 480);
-    setTimeout(() => { box.remove(); }, 760);
-  } catch {}
+
+    let canvas = document.getElementById('__gb_agent_trail');
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.id = '__gb_agent_trail';
+      canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;';
+      root.appendChild(canvas);
+    }
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.round(vw * dpr);
+    const targetH = Math.round(vh * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    let cursor = document.getElementById('__gb_agent_cursor_el');
+    if (!cursor) {
+      cursor = document.createElement('div');
+      cursor.id = '__gb_agent_cursor_el';
+      cursor.style.cssText = 'position:fixed;left:0;top:0;width:28px;height:28px;pointer-events:none;transform-origin:3px 2px;transition:opacity 260ms ease,transform 110ms ease-out;filter:drop-shadow(0 3px 8px rgba(37,99,235,0.55));will-change:left,top,transform,opacity;';
+      cursor.innerHTML = [
+        '<svg width="26" height="26" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;">',
+        '<path d="M3.5 2.5L21.5 11.2L13.1 13.6L9.9 22L3.5 2.5Z" fill="#ffffff" stroke="#2563eb" stroke-width="2.1" stroke-linejoin="round"/>',
+        '<circle cx="4" cy="3" r="2.2" fill="#3b82f6" fill-opacity="0.85"/>',
+        '</svg>',
+        '<div id="__gb_agent_cursor_pill" style="position:absolute;left:18px;top:16px;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,0.94);color:#fff;font:600 11px/16px system-ui,-apple-system,sans-serif;white-space:nowrap;box-shadow:0 4px 12px rgba(37,99,235,0.35);transition:opacity 220ms ease;opacity:0;"></div>',
+      ].join('');
+      root.appendChild(cursor);
+    }
+    const pill = document.getElementById('__gb_agent_cursor_pill');
+
+    const st = window.__gb_agent_cursor || {
+      lastX: vw * 0.5,
+      lastY: vh * 0.48,
+      trail: [],
+      rafId: 0,
+      fadeTimer: 0,
+      version: 1,
+      lastAction: '',
+      lastLabel: '',
+    };
+    window.__gb_agent_cursor = st;
+
+    const startX = typeof payload.fromX === 'number' ? payload.fromX : st.lastX;
+    const startY = typeof payload.fromY === 'number' ? payload.fromY : st.lastY;
+
+    let rect = null;
+    if (boxInput) {
+      rect = {
+        left: boxInput.x,
+        top: boxInput.y,
+        width: boxInput.width,
+        height: boxInput.height,
+      };
+    } else if (sel) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) rect = r;
+      }
+    }
+
+    let toX = typeof payload.toX === 'number' ? payload.toX : startX;
+    let toY = typeof payload.toY === 'number' ? payload.toY : startY;
+    if (rect) {
+      toX = rect.left + rect.width * 0.5;
+      toY = rect.top + rect.height * 0.5;
+    }
+    toX = Math.max(8, Math.min(vw - 8, toX));
+    toY = Math.max(8, Math.min(vh - 8, toY));
+
+    const ctx = canvas.getContext('2d');
+    const TRAIL_TTL = 300;
+    const renderTrail = () => {
+      if (!ctx) return;
+      const now = performance.now();
+      st.trail = st.trail.filter((pt) => now - pt.t < TRAIL_TTL);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, vw, vh);
+      if (st.trail.length > 1) {
+        for (let i = 1; i < st.trail.length; i++) {
+          const p0 = st.trail[i - 1];
+          const p1 = st.trail[i];
+          const age = now - p1.t;
+          const alpha = Math.max(0, 1 - age / TRAIL_TTL);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = `rgba(59,130,246,${(alpha * 0.24).toFixed(3)})`;
+          ctx.lineWidth = 8 * alpha + 1.5;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.strokeStyle = `rgba(96,165,250,${(alpha * 0.85).toFixed(3)})`;
+          ctx.lineWidth = 2.6 * alpha + 0.8;
+          ctx.stroke();
+        }
+      }
+      if (st.trail.length > 0) {
+        st.rafId = requestAnimationFrame(renderTrail);
+      } else {
+        st.rafId = 0;
+      }
+    };
+
+    const spawnRipple = (x, y, delayMs) => {
+      const make = () => {
+        const ring = document.createElement('div');
+        ring.style.cssText = [
+          'position:fixed',
+          `left:${x}px`,
+          `top:${y}px`,
+          'width:22px',
+          'height:22px',
+          'border-radius:50%',
+          'border:2.4px solid rgba(59,130,246,0.92)',
+          'background:rgba(59,130,246,0.18)',
+          'box-shadow:0 0 12px rgba(59,130,246,0.35)',
+          'pointer-events:none',
+          'animation:__gb_ripple 520ms cubic-bezier(0.22,1,0.36,1) forwards',
+        ].join(';');
+        root.appendChild(ring);
+        setTimeout(() => ring.remove(), 560);
+      };
+      if (delayMs > 0) setTimeout(make, delayMs);
+      else make();
+    };
+
+    const spawnBox = (r) => {
+      if (!r || r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.style.cssText = [
+        'position:fixed',
+        `left:${Math.max(0, r.left - 3)}px`,
+        `top:${Math.max(0, r.top - 3)}px`,
+        `width:${r.width + 6}px`,
+        `height:${r.height + 6}px`,
+        'border:2px solid rgba(59,130,246,0.92)',
+        'border-radius:7px',
+        'background:rgba(59,130,246,0.12)',
+        'pointer-events:none',
+        'animation:__gb_box_pulse 640ms ease-out forwards',
+      ].join(';');
+      root.appendChild(box);
+      setTimeout(() => box.remove(), 680);
+    };
+
+    const placeCursor = (x, y) => {
+      cursor.style.left = `${x - 3}px`;
+      cursor.style.top = `${y - 2}px`;
+      if (pill) {
+        pill.style.left = x > vw - 150 ? 'auto' : '18px';
+        pill.style.right = x > vw - 150 ? '18px' : 'auto';
+        pill.style.top = y > vh - 46 ? '-22px' : '16px';
+      }
+      st.lastX = x;
+      st.lastY = y;
+      st.trail.push({ x, y, t: performance.now() });
+      if (st.trail.length > 48) st.trail.splice(0, st.trail.length - 48);
+      if (!st.rafId) st.rafId = requestAnimationFrame(renderTrail);
+    };
+
+    clearTimeout(st.fadeTimer);
+    cursor.style.opacity = '1';
+    if (pill) {
+      if (label) {
+        pill.textContent = label;
+        pill.style.opacity = '1';
+      } else {
+        pill.style.opacity = '0';
+      }
+    }
+
+    st.lastAction = mode;
+    st.lastLabel = label;
+
+    const dx = toX - startX;
+    const dy = toY - startY;
+    const dist = Math.hypot(dx, dy);
+    const maxDur = isClick ? 420 : (isScroll ? 280 : 320);
+    const duration = skipWait ? 0 : Math.max(150, Math.min(maxDur, 150 + dist * 0.34));
+
+    const finish = () => {
+      placeCursor(toX, toY);
+      if (isClick) {
+        cursor.style.transform = 'scale(0.8)';
+        spawnRipple(toX, toY, 0);
+        if (isDouble) spawnRipple(toX, toY, 130);
+        setTimeout(() => { cursor.style.transform = 'scale(1)'; }, 120);
+      } else {
+        cursor.style.transform = 'scale(1)';
+      }
+      if (rect && !isScroll) spawnBox(rect);
+      st.fadeTimer = setTimeout(() => {
+        cursor.style.opacity = '0.38';
+        if (pill) pill.style.opacity = '0';
+      }, 2600);
+      resolve({ x: toX, y: toY });
+    };
+
+    if (duration <= 0 || dist < 4) {
+      finish();
+      return;
+    }
+
+    const nx = -dy / (dist || 1);
+    const ny = dx / (dist || 1);
+    const bend = Math.max(-46, Math.min(46, dist * 0.14)) * (dx >= 0 ? 1 : -1);
+    const ctrlX = (startX + toX) * 0.5 + nx * bend;
+    const ctrlY = (startY + toY) * 0.5 + ny * bend;
+    const t0 = performance.now();
+
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / duration);
+      const e = 1 - Math.pow(1 - p, 3);
+      const u = 1 - e;
+      const x = u * u * startX + 2 * u * e * ctrlX + e * e * toX;
+      const y = u * u * startY + 2 * u * e * ctrlY + e * e * toY;
+      placeCursor(x, y);
+      if (p < 1) {
+        requestAnimationFrame(tick);
+      } else {
+        finish();
+      }
+    };
+    requestAnimationFrame(tick);
+  } catch {
+    resolve({ x: payload?.toX ?? 0, y: payload?.toY ?? 0 });
+  }
+})"""
+
+SET_CURSOR_VISIBLE_JS = r"""(visible) => {
+  const root = document.getElementById('__gb_agent_hl_root');
+  if (root) root.style.visibility = visible ? 'visible' : 'hidden';
 }"""
+
+HIGHLIGHT_JS = AGENT_CURSOR_JS
 
 
 def validate_public_url(raw_url: str) -> str:
@@ -428,6 +658,33 @@ class BuiltinBrowserManager:
         self._hooked_pages: set[int] = set()
         self._applied_cookie_mtime: float = 0.0
         self._applied_clear_mtime: float = 0.0
+        self._cursor_pos: tuple[float, float] = (640.0, 420.0)
+        self._cursor_force_in_headless: bool = False
+        self._cursor_settings_sig: tuple[int, int] = (-1, -1)
+        self._cursor_settings_enabled: bool = True
+
+    def is_cursor_enabled(self) -> bool:
+        """Check whether the Antigravity-style virtual AI cursor trail is enabled."""
+        env_val = os.environ.get("GEMINI_BRIDGE_WEB_CURSOR", "").strip().lower()
+        if env_val in ("0", "false", "off", "no"):
+            return False
+        if env_val in ("1", "true", "on", "yes"):
+            return True
+        settings_path = self.profile_dir / CURSOR_SETTINGS_FILE
+        try:
+            st = settings_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            if sig != self._cursor_settings_sig:
+                raw = json.loads(settings_path.read_text(encoding="utf-8"))
+                self._cursor_settings_enabled = bool(raw.get("enabled", True)) if isinstance(raw, dict) else True
+                self._cursor_settings_sig = sig
+        except (OSError, ValueError):
+            self._cursor_settings_enabled = True
+            self._cursor_settings_sig = (-1, -1)
+        return self._cursor_settings_enabled
+
+    def _should_show_cursor(self) -> bool:
+        return (not self._headless or self._cursor_force_in_headless) and self.is_cursor_enabled()
 
     async def _sync_imported_cookies(self) -> int:
         """Apply user-synced browser cookies (or clear marker) into the isolated built-in browser context."""
@@ -754,7 +1011,16 @@ class BuiltinBrowserManager:
             shot_opts = {"type": "png", "animations": "disabled"}
             if full_page:
                 shot_opts["full_page"] = True
-            png = await page.screenshot(**shot_opts)
+            hide_overlay = self._should_show_cursor()
+            if hide_overlay:
+                with suppress(Exception):
+                    await page.evaluate(SET_CURSOR_VISIBLE_JS, False)
+            try:
+                png = await page.screenshot(**shot_opts)
+            finally:
+                if hide_overlay:
+                    with suppress(Exception):
+                        await page.evaluate(SET_CURSOR_VISIBLE_JS, True)
             webp_bytes = await asyncio.to_thread(encode_agent_webp, png)
             payload["screenshot_bytes"] = len(webp_bytes)
 
@@ -782,11 +1048,83 @@ class BuiltinBrowserManager:
             return page.get_by_text(txt, exact=False).first, None, txt[:28]
         raise ValueError("该动作需要提供 `ref`（如 `e3`）、`selector` 或 `text` 之一。")
 
-    async def _flash_highlight(self, page, css: str | None, label: str) -> None:
-        if self._headless or not css:
+    async def _flash_highlight(
+        self,
+        page,
+        css: str | None,
+        label: str,
+        *,
+        loc=None,
+        mode: str = "move",
+        double: bool = False,
+        move_real_mouse: bool = False,
+    ) -> None:
+        if not self._should_show_cursor():
+            return
+        box = None
+        if loc is not None:
+            with suppress(Exception):
+                await loc.scroll_into_view_if_needed(timeout=1800)
+            with suppress(Exception):
+                raw_box = await loc.bounding_box(timeout=1500)
+                if isinstance(raw_box, dict) and raw_box.get("width", 0) > 0 and raw_box.get("height", 0) > 0:
+                    box = {
+                        "x": float(raw_box["x"]),
+                        "y": float(raw_box["y"]),
+                        "width": float(raw_box["width"]),
+                        "height": float(raw_box["height"]),
+                    }
+        if not box and not css:
+            return
+        from_x, from_y = self._cursor_pos
+        payload: dict = {
+            "mode": mode,
+            "label": label,
+            "selector": css,
+            "box": box,
+            "double": double,
+            "fromX": from_x,
+            "fromY": from_y,
+            "skipWait": bool(self._headless and self._cursor_force_in_headless),
+        }
+        with suppress(Exception):
+            res = await page.evaluate(AGENT_CURSOR_JS, payload)
+            if isinstance(res, dict) and isinstance(res.get("x"), (int, float)) and isinstance(res.get("y"), (int, float)):
+                self._cursor_pos = (float(res["x"]), float(res["y"]))
+                if move_real_mouse and not self._headless:
+                    with suppress(Exception):
+                        await page.mouse.move(self._cursor_pos[0], self._cursor_pos[1], steps=6)
+
+    async def _animate_scroll(self, page, direction: str, amount: int) -> None:
+        if not self._should_show_cursor():
             return
         with suppress(Exception):
-            await page.evaluate(HIGHLIGHT_JS, {"selector": css, "label": label})
+            vp = await page.evaluate("() => ({w: window.innerWidth || 1280, h: window.innerHeight || 800})")
+            w = float(vp.get("w", 1280))
+            h = float(vp.get("h", 800))
+            x = max(120.0, w * 0.82)
+            if direction == "up":
+                from_y, to_y, lbl = h * 0.62, h * 0.34, f"↑ 向上滚动 {amount}px"
+            elif direction == "top":
+                from_y, to_y, lbl = h * 0.55, h * 0.16, "↑ 回到顶部"
+            elif direction == "bottom":
+                from_y, to_y, lbl = h * 0.42, h * 0.84, "↓ 滚动到底部"
+            else:
+                from_y, to_y, lbl = h * 0.38, h * 0.66, f"↓ 向下滚动 {amount}px"
+            res = await page.evaluate(
+                AGENT_CURSOR_JS,
+                {
+                    "mode": "scroll",
+                    "label": lbl,
+                    "fromX": x,
+                    "fromY": from_y,
+                    "toX": x,
+                    "toY": to_y,
+                    "skipWait": bool(self._headless and self._cursor_force_in_headless),
+                },
+            )
+            if isinstance(res, dict) and isinstance(res.get("x"), (int, float)) and isinstance(res.get("y"), (int, float)):
+                self._cursor_pos = (float(res["x"]), float(res["y"]))
 
     async def _wait_after_possible_navigation(self, page, prev_url: str, timeout_ms: int = 4000) -> bool:
         """Wait briefly for navigation if an action triggered a URL change or page reload."""
@@ -910,8 +1248,17 @@ class BuiltinBrowserManager:
                 elif act == "click":
                     loc, css, lbl = await self._resolve_locator(page, step)
                     prev_url = page.url
-                    await self._flash_highlight(page, css, f"点击 {lbl}")
-                    await self._safe_click(loc, double=bool(step.get("double")))
+                    is_dbl = bool(step.get("double"))
+                    await self._flash_highlight(
+                        page,
+                        css,
+                        f"{'双击' if is_dbl else '点击'} {lbl}",
+                        loc=loc,
+                        mode="click",
+                        double=is_dbl,
+                        move_real_mouse=True,
+                    )
+                    await self._safe_click(loc, double=is_dbl)
                     await self._wait_after_possible_navigation(page, prev_url, timeout_ms=2500)
                     # Follow newly opened tab if click opened a new page
                     latest_pages = self._live_pages()
@@ -922,7 +1269,7 @@ class BuiltinBrowserManager:
                     loc, css, lbl = await self._resolve_locator(page, step)
                     val = str(step.get("value") if "value" in step else step.get("text", ""))
                     prev_url = page.url
-                    await self._flash_highlight(page, css, f"输入 {lbl}")
+                    await self._flash_highlight(page, css, f"输入 {lbl}", loc=loc, mode="click")
                     with suppress(Exception):
                         await loc.scroll_into_view_if_needed(timeout=2000)
                     await loc.fill(val, timeout=6000)
@@ -947,7 +1294,7 @@ class BuiltinBrowserManager:
                 elif act == "type":
                     loc, css, lbl = await self._resolve_locator(page, step)
                     val = str(step.get("value") if "value" in step else step.get("text", ""))
-                    await self._flash_highlight(page, css, f"键入 {lbl}")
+                    await self._flash_highlight(page, css, f"键入 {lbl}", loc=loc, mode="click")
                     await loc.click(timeout=8000)
                     await loc.press_sequentially(val, delay=25, timeout=12000)
                     if step.get("submit"):
@@ -960,7 +1307,7 @@ class BuiltinBrowserManager:
                         raise ValueError("press 动作需要有效的 `key`（如 `Enter`、`Escape`）。")
                     if step.get("ref") or step.get("selector") or step.get("text"):
                         loc, css, lbl = await self._resolve_locator(page, step)
-                        await self._flash_highlight(page, css, f"按键 {key}")
+                        await self._flash_highlight(page, css, f"按键 {key}", loc=loc, mode="move")
                         await loc.press(key, timeout=8000)
                     else:
                         await page.keyboard.press(key)
@@ -969,7 +1316,7 @@ class BuiltinBrowserManager:
                 elif act == "select":
                     loc, css, lbl = await self._resolve_locator(page, step)
                     val = str(step.get("value") or "")
-                    await self._flash_highlight(page, css, f"选择 {lbl}")
+                    await self._flash_highlight(page, css, f"选择 {lbl}", loc=loc, mode="click")
                     try:
                         await loc.select_option(value=val, timeout=6000)
                     except Exception:
@@ -977,12 +1324,13 @@ class BuiltinBrowserManager:
                     executed.append({"step": idx, "action": "select", "target": lbl})
                 elif act == "hover":
                     loc, css, lbl = await self._resolve_locator(page, step)
-                    await self._flash_highlight(page, css, f"悬停 {lbl}")
+                    await self._flash_highlight(page, css, f"悬停 {lbl}", loc=loc, mode="move", move_real_mouse=True)
                     await loc.hover(timeout=8000)
                     executed.append({"step": idx, "action": "hover", "target": lbl})
                 elif act == "scroll":
                     direction = str(step.get("direction") or "down").lower()
                     amount = max(50, min(4000, int(step.get("amount") or 650)))
+                    await self._animate_scroll(page, direction, amount)
                     if direction == "top":
                         await page.evaluate("() => window.scrollTo({top: 0, behavior: 'instant'})")
                     elif direction == "bottom":

@@ -689,6 +689,76 @@ class MachinePluginTests(unittest.TestCase):
             self.assertEqual(by_id["machine"]["risk"], "normal")
             self.assertEqual(by_id["machine_ops"]["risk"], "high")
 
+    def test_subagent_queue_and_native_ops(self) -> None:
+        from gemini_bridge import native_host, subagent_queue
+
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td)
+            enq = subagent_queue.enqueue_task(
+                sdir,
+                title="整理首页结构",
+                instructions="拆分 header 组件并运行 npm test",
+                target_model="helium",
+                from_model="neon",
+                workspace="rp1",
+                workspace_path="D:\\rp1",
+            )
+            tid = enq["task"]["id"]
+            self.assertEqual(enq["counts"]["pending"], 1)
+
+            listed = native_host.dispatch({"v": 1, "op": "subagent.list"}, directory=sdir)
+            self.assertTrue(listed["ok"], listed)
+            self.assertEqual(listed["data"]["counts"]["pending"], 1)
+
+            claimed = native_host.dispatch({"v": 1, "op": "subagent.claim", "id": tid}, directory=sdir)
+            self.assertTrue(claimed["ok"], claimed)
+            self.assertEqual(claimed["data"]["task"]["status"], "running")
+
+            rep = subagent_queue.report_task(
+                sdir,
+                task_id=tid,
+                summary="已完成拆分，测试通过",
+                status="done",
+                artifacts=["D:\\rp1\\Header.vue"],
+            )
+            self.assertEqual(rep["task"]["status"], "done")
+            self.assertEqual(rep["counts"]["done"], 1)
+
+            clr = native_host.dispatch({"v": 1, "op": "subagent.clear_done"}, directory=sdir)
+            self.assertTrue(clr["ok"], clr)
+            self.assertEqual(clr["data"]["cleared"], 1)
+
+            # Orchestrator mode routing hint injected into auto_memory anchor when ON, silent when OFF
+            from gemini_bridge import auto_memory
+
+            self.assertIsNone(subagent_queue.build_subagent_routing_hint(sdir))
+            s_on = native_host.dispatch(
+                {"v": 1, "op": "subagent.settings_set", "orchestratorEnabled": True, "delegateBrowser": True, "delegateHeavy": False},
+                directory=sdir,
+            )
+            self.assertTrue(s_on["ok"], s_on)
+            self.assertTrue(s_on["data"]["settings"]["orchestratorEnabled"])
+            hint = subagent_queue.build_subagent_routing_hint(sdir)
+            self.assertIsNotNone(hint)
+            self.assertIn("browser_open", hint["policy"])
+            self.assertIn("防套娃", hint["policy"])
+            anchor = auto_memory.build_anchor_if_due(
+                sdir,
+                cid="test-orch-cid",
+                session_key="s-orch",
+                tool_name="read_file",
+            )
+            self.assertIsNotNone(anchor)
+            self.assertIn("subagent_routing", anchor)
+            self.assertIsNone(
+                auto_memory.build_anchor_if_due(
+                    sdir,
+                    cid="test-orch-cid",
+                    session_key="s-orch",
+                    tool_name="subagent_dispatch",
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

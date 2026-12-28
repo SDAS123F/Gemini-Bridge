@@ -58,6 +58,9 @@ SKIP_ANCHOR_TOOLS = frozenset({
     "machine_load_checkpoint",
     "machine_save_checkpoint",
     "machine_list_checkpoints",
+    "subagent_dispatch",
+    "subagent_report",
+    "subagent_status",
 })
 
 _SESSION_STATES: dict[tuple[str, str], dict] = {}
@@ -568,7 +571,15 @@ def build_anchor_if_due(
     project_id: str | None = None,
 ) -> dict | None:
     """Return a compact anti-amnesia workspace anchor on first call or periodic refresh."""
-    if not auto_memory_enabled(directory) or tool_name in SKIP_ANCHOR_TOOLS:
+    if tool_name in SKIP_ANCHOR_TOOLS:
+        return None
+    mem_on = auto_memory_enabled(directory)
+    try:
+        from .subagent_queue import build_subagent_routing_hint
+        routing_hint = build_subagent_routing_hint(directory)
+    except Exception:
+        routing_hint = None
+    if not mem_on and not routing_hint:
         return None
 
     now_ts = time.time()
@@ -591,37 +602,39 @@ def build_anchor_if_due(
         if not is_first and not is_periodic:
             return None
 
-    ws_key = normalize_workspace_key(project_root or project_id or "global")
-    items, _, _ = _query_memories(directory, ws_key)
-    pinned_rules = _extract_pinned_rules(items, limit=4)
-
-    with _LEDGER_LOCK:
-        ledger = _load_ledger_unlocked(directory)
-    workspaces = ledger.get("workspaces") or {}
-    ws = workspaces.get(ws_key)
-    if ws is None and ws_key == "global" and workspaces:
-        ws = max(workspaces.values(), key=lambda w: float((w or {}).get("updated_at") or 0))
-
+    pinned_rules: list[str] = []
     recent_files: list[str] = []
     recent_cmds: list[str] = []
     latest_ckpt_id = ""
     ws_label = str(project_root or project_id or "").strip()
 
-    if isinstance(ws, dict):
-        age = now_ts - float(ws.get("updated_at") or 0)
-        if age <= HANDOFF_FRESH_SECONDS:
-            ws_label = ws_label or str(ws.get("root") or "")
-            recent_files = [str(f.get("path")) for f in (ws.get("modified_files") or [])[:6] if f.get("path")]
-            recent_cmds = [
-                f"{c.get('cmd')} ({'ok' if c.get('ok') else 'fail'})"
-                for c in (ws.get("recent_commands") or [])[:3]
-                if c.get("cmd")
-            ]
-            snap = ws.get("last_auto_checkpoint") or {}
-            if snap.get("id"):
-                latest_ckpt_id = str(snap["id"])
+    if mem_on:
+        ws_key = normalize_workspace_key(project_root or project_id or "global")
+        items, _, _ = _query_memories(directory, ws_key)
+        pinned_rules = _extract_pinned_rules(items, limit=4)
 
-    if not pinned_rules and not recent_files and not recent_cmds and not latest_ckpt_id and not (project_id and project_root):
+        with _LEDGER_LOCK:
+            ledger = _load_ledger_unlocked(directory)
+        workspaces = ledger.get("workspaces") or {}
+        ws = workspaces.get(ws_key)
+        if ws is None and ws_key == "global" and workspaces:
+            ws = max(workspaces.values(), key=lambda w: float((w or {}).get("updated_at") or 0))
+
+        if isinstance(ws, dict):
+            age = now_ts - float(ws.get("updated_at") or 0)
+            if age <= HANDOFF_FRESH_SECONDS:
+                ws_label = ws_label or str(ws.get("root") or "")
+                recent_files = [str(f.get("path")) for f in (ws.get("modified_files") or [])[:6] if f.get("path")]
+                recent_cmds = [
+                    f"{c.get('cmd')} ({'ok' if c.get('ok') else 'fail'})"
+                    for c in (ws.get("recent_commands") or [])[:3]
+                    if c.get("cmd")
+                ]
+                snap = ws.get("last_auto_checkpoint") or {}
+                if snap.get("id"):
+                    latest_ckpt_id = str(snap["id"])
+
+    if not pinned_rules and not recent_files and not recent_cmds and not latest_ckpt_id and not (project_id and project_root) and not routing_hint:
         return None
 
     with _SESSION_LOCK:
@@ -647,6 +660,8 @@ def build_anchor_if_due(
         anchor["recent_commands"] = recent_cmds
     if latest_ckpt_id:
         anchor["latest_checkpoint_id"] = latest_ckpt_id
+    if routing_hint:
+        anchor["subagent_routing"] = routing_hint
     if project_id and project_root:
         anchor["hint"] = (
             f"当前优先工作区：{project_id}（{project_root}）。默认优先在此工作区内查找、读写与执行操作；"

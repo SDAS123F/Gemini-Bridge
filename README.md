@@ -2,7 +2,7 @@
 
 [English Overview](#english-overview) · [中文说明](#中文说明)
 
-> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.13`**.
+> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.14`**.
 
 <a id="english-overview"></a>
 ## English Overview
@@ -32,7 +32,7 @@
 <a id="中文说明"></a>
 ## 中文说明
 
-基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.13`。
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.14`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
@@ -41,6 +41,12 @@
 ---
 
 ## 更新记录
+
+### `v0.1.6-plus.14`
+- **Antigravity 风格 AI 虚拟鼠标轨迹（内置浏览器）**：`plugins/web/gemini_bridge_web/agent_browser.py` 新增平滑贝塞尔移动光标、蓝色发光渐变拖尾 Canvas、点击扩散波纹（双击双波纹）、动作胶囊气泡与滚动方向指示；改用 `bounding_box()` 定位修复纯 `text` 点击无高亮问题；截图前自动隐藏覆层、截完恢复可见，零干扰识图且不抢占系统物理鼠标；网页端权限设置「已安装可选插件」内置浏览器卡片新增 **`鼠标轨迹：开 / 关`** 实时开关（共享 `browser-profile/cursor_settings.json`，与桌面端互通）。
+- **半自动双窗子代理队列（Neon ↔ Helium）**：新增 `backend/gemini_bridge/subagent_queue.py` 与 3 个零 `$ref` 扁平 Schema MCP 工具（`subagent_dispatch`、`subagent_report`、`subagent_status`），以及 `native_host.py` 本地队列接口；底部灵动岛新增 **`子代理`** 入口与抽屉（角标提示待接单/待验收数），支持 **`⚡ 填入 HELIUM`**、**`🚀 新对话派发`**、**`✅ 交回 NEON 验收`**、**`＋ 手动派单`**、**`🧹 清理已完成`**；全程零自动发送，由用户按 Enter 确认。
+- **主代理编排模式 + 自动路由提示 + 防套娃保护**：子代理抽屉顶部新增 **`🧭 主代理模式：开 / 关`**、**`🌐 浏览器派 Helium`** 与 **`⚙ 重活派 Helium`**（共享 `subagent_settings.json`）；开启后 `auto_memory.py` 在 `_workspace_anchor` 中自动注入精简 `subagent_routing` 策略引导 Neon 自觉派单，并将 `subagent_*` 加入 `SKIP_ANCHOR_TOOLS` 防套娃；关闭时零字节输出、平时单窗零打扰。
+- **仅子代理派单自动切 `Task` 模式**：点击子代理 **`⚡ 填入 HELIUM`** 或 **`🚀 新对话派发`** 时，仅在空白新对话首页且成对存在可见 `Chat / 对话` 与 `Task / 任务` 按钮时自动切到 `Task` 模式（不影响工作区、记忆注入与普通对话，绝不后台静默点击）。
 
 ### `v0.1.6-plus.13`
 - **Antigravity 风格「工作区」选择器（优先当前工作区 · 保留全机可见）**：底栏新增 **`工作区`** 快捷入口，展开后可查看全部已登记本地工作区，支持一键 **`切换优先`**、**`⚡ 填入`**（切换优先工作区并向当前输入框写入工作区开场提示，不自动回车）、**`🚀 新对话`**（一键在目标工作区新开对话并自动注入开场说明）及 **`＋ 添加工作区`**。

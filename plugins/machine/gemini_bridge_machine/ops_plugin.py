@@ -33,6 +33,13 @@ from .ops_engine import (
     write_machine_file,
 )
 from .search_engine import is_blocked_path, normalize_input_path
+from gemini_bridge.subagent_queue import (
+    claim_task as sa_claim_task,
+    enqueue_task as sa_enqueue_task,
+    get_task as sa_get_task,
+    list_tasks as sa_list_tasks,
+    report_task as sa_report_task,
+)
 
 RIGHT = "plugin:machine_ops"
 TOOLS = {
@@ -49,6 +56,9 @@ TOOLS = {
     "machine_exec_stop",
     "machine_pipeline",
     "machine_clipboard_write",
+    "subagent_dispatch",
+    "subagent_report",
+    "subagent_status",
 }
 CODEX_TOOLS = {
     "codex_run",
@@ -226,6 +236,12 @@ class MachineOpsPlugin:
                     detail += f" 等共 {len(labels)} 步"
             elif action == "machine_clipboard_write":
                 detail = f"写入 Windows 剪贴板（{len(str(args.get('text') or ''))} 字符）"
+            elif action == "subagent_dispatch":
+                detail = f"派发子代理任务给 {args.get('target_model') or 'helium'}：{_short(args.get('title') or '', 80)}"
+            elif action == "subagent_report":
+                detail = f"子代理回报任务 {args.get('task_id') or ''}（{args.get('status') or 'done'}）"
+            elif action == "subagent_status":
+                detail = f"查看子代理队列{('：' + str(args.get('task_id'))) if args.get('task_id') else ''}"
             elif action == "codex_run":
                 prompt_text = (args.get("prompt") or "").strip()
                 if not prompt_text:
@@ -567,6 +583,99 @@ class MachineOpsPlugin:
         ) -> dict:
             """Write plain text directly into the user's Windows clipboard so they can immediately Ctrl+V paste it anywhere (将整理好的内容直接写入本机 Windows 剪贴板，用户可直接 Ctrl+V 粘贴)."""
             return await asyncio.to_thread(write_clipboard, text)
+
+        @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+        async def subagent_dispatch(
+            title: Annotated[str, Field(min_length=1, max_length=120)],
+            instructions: Annotated[str, Field(min_length=1, max_length=8000)],
+            target_model: str = "helium",
+            from_model: str = "neon",
+            workspace: str = "",
+            project: str | None = None,
+        ) -> dict:
+            """Queue a semi-automatic subagent task (e.g. Neon plans -> Helium executes) in the local Bridge queue. Does NOT auto-send messages; tell the user to open the target Helium window, click '子代理' on the Bridge island, click '填入 Helium', and press Enter (向本机半自动子代理队列派发任务，不自动发送，由用户在目标模型窗口确认并按 Enter)."""
+            ws_id = workspace.strip()
+            ws_path = ""
+            if not ws_id:
+                try:
+                    ws_id, proj_root, _ = ctx.projects.select(project)
+                    ws_path = str(proj_root) if proj_root else ""
+                except Exception:
+                    pass
+            res = await asyncio.to_thread(
+                sa_enqueue_task,
+                ctx.state,
+                title=title,
+                instructions=instructions,
+                target_model=target_model,
+                from_model=from_model,
+                workspace=ws_id,
+                workspace_path=ws_path,
+            )
+            task = res["task"]
+            return {
+                "task_id": task["id"],
+                "status": task["status"],
+                "target_model": task["targetModel"],
+                "title": task["title"],
+                "counts": res["counts"],
+                "next_step_hint": (
+                    f"任务 `{task['id']}` 已入队，目标执行模型：{task['targetModel'].upper()}。"
+                    f"请提示用户切到 {task['targetModel'].upper()} 窗口，点灵动岛「子代理」→「⚡ 填入 {task['targetModel'].upper()}」并按 Enter 启动。"
+                ),
+            }
+
+        @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+        async def subagent_report(
+            task_id: Annotated[str, Field(min_length=1, max_length=40)],
+            summary: Annotated[str, Field(min_length=1, max_length=6000)],
+            status: str = "done",
+            artifacts_csv: str = "",
+            project: str | None = None,
+        ) -> dict:
+            """Report subagent execution result back to the local queue so the planner model (e.g. Neon) can review it (执行子代理回报任务结果到本机队列，供主脑模型验收)."""
+            arts = [x.strip() for x in str(artifacts_csv or "").replace("\n", ",").split(",") if x.strip()]
+            res = await asyncio.to_thread(
+                sa_report_task,
+                ctx.state,
+                task_id=task_id,
+                summary=summary,
+                status=status,
+                artifacts=arts,
+            )
+            task = res["task"]
+            return {
+                "task_id": task["id"],
+                "status": task["status"],
+                "counts": res["counts"],
+                "next_step_hint": (
+                    f"已回报任务 `{task['id']}`（{task['status']}）。"
+                    f"请提示用户切回 {str(task.get('fromModel') or 'neon').upper()} 窗口，点灵动岛「子代理」→「✅ 交回验收」并按 Enter。"
+                ),
+            }
+
+        @mcp.tool(annotations=read_only)
+        async def subagent_status(
+            task_id: str = "",
+            status_filter: str = "",
+            claim_next: bool = False,
+            target_model: str = "",
+            project: str | None = None,
+        ) -> dict:
+            """Inspect the local semi-automatic subagent task queue, check a specific task result, or claim the oldest pending task when claim_next=True (查看子代理任务队列、查询单条结果，或认领最早待办任务)."""
+            if claim_next:
+                return await asyncio.to_thread(
+                    sa_claim_task,
+                    ctx.state,
+                    task_id=task_id,
+                    target_model=target_model,
+                )
+            if task_id.strip():
+                t = await asyncio.to_thread(sa_get_task, ctx.state, task_id.strip())
+                if t is None:
+                    raise ValueError(f"未找到子任务：{task_id}")
+                return {"task": t}
+            return await asyncio.to_thread(sa_list_tasks, ctx.state, status=status_filter, limit=25)
 
         registered_tools = set(TOOLS)
         if codex_enabled:

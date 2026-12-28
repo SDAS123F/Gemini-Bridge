@@ -261,6 +261,15 @@
       return sendOp("browser.cookies_clear");
     },
     getBrowserCookiesStatus: () => sendOp("browser.cookies_status").catch(() => ({ hasSynced: false, count: 0, syncedAt: 0 })),
+    getBrowserCursorStatus: () => sendOp("browser.cursor_status").catch(() => ({ cursorEnabled: true })),
+    setBrowserCursorEnabled: (enabled) => sendOp("browser.cursor_set", { enabled: Boolean(enabled) }),
+    listSubagentTasks: (status = "", limit = 25) =>
+      sendOp("subagent.list", { status, limit }).catch(() => ({ tasks: [], counts: {} })),
+    enqueueSubagentTask: (payload = {}) => sendOp("subagent.enqueue", payload),
+    claimSubagentTask: (id) => sendOp("subagent.claim", { id }),
+    deleteSubagentTask: (id) => sendOp("subagent.delete", { id }),
+    clearDoneSubagentTasks: () => sendOp("subagent.clear_done"),
+    setSubagentSettings: (updates = {}) => sendOp("subagent.settings_set", { updates }),
     onBrowserCookiesMetaChange: (listener) => storageOnChangeRaw(COOKIE_SYNC_META_KEY, (v) => listener(v || null)),
   };
 

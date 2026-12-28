@@ -32,6 +32,12 @@ import {
   setSessionMode,
   stopCall,
   syncBrowserCookiesPhase,
+  listSubagentTasks,
+  enqueueSubagentTask,
+  claimSubagentTask,
+  deleteSubagentTask,
+  clearDoneSubagentTasks,
+  setSubagentSettings,
   triggerDesktopAlert,
   uploadCookiesToNative,
 } from "./api.js";
@@ -491,6 +497,30 @@ async function handleOperation(message, sender) {
     }
     case "browser.cookies_status": {
       return syncBrowserCookiesPhase({ phase: "status" });
+    }
+    case "browser.cursor_status": {
+      return syncBrowserCookiesPhase({ phase: "cursor_status" });
+    }
+    case "browser.cursor_set": {
+      return syncBrowserCookiesPhase({ phase: "cursor_set", enabled: Boolean(message.enabled) });
+    }
+    case "subagent.list": {
+      return listSubagentTasks(message.status || "", message.limit || 25);
+    }
+    case "subagent.enqueue": {
+      return enqueueSubagentTask(message);
+    }
+    case "subagent.claim": {
+      return claimSubagentTask(message.id);
+    }
+    case "subagent.delete": {
+      return deleteSubagentTask(message.id);
+    }
+    case "subagent.clear_done": {
+      return clearDoneSubagentTasks();
+    }
+    case "subagent.settings_set": {
+      return setSubagentSettings(message.updates || message);
     }
     case "notify.clear": {
       stopDesktopFocusWatcher();
