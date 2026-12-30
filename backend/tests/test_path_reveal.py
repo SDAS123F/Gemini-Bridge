@@ -105,7 +105,7 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(res_amb["ok"])
             self.assertEqual(res_amb["error"]["code"], "not_found")
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    @patch.object(path_reveal, "sys", Mock(platform="linux"))
     async def test_linux_fallback_opens_parent_only(self):
         with patch.dict(os.environ, DISPLAY=":fixture"), patch.object(path_reveal.shutil, "which",
                 side_effect=lambda n: "/usr/bin/"+n), patch.object(path_reveal.subprocess, "run") as bus, patch.object(
@@ -160,7 +160,7 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
     async def test_machine_plugin_grant_unlocks_outside_workspace_reveal(self):
         with self.admin.store.tx() as db:
             db.execute("INSERT OR REPLACE INTO current_links VALUES (?, ?)", ("fixture", "conn-1"))
-            db.execute("INSERT OR REPLACE INTO connections VALUES (?, ?)", ("conn-1", "Gemini"))
+            db.execute("INSERT OR REPLACE INTO connections(id,label) VALUES (?, ?)", ("conn-1", "Gemini"))
             db.execute(
                 "INSERT OR REPLACE INTO policies VALUES (?, ?, ?, ?)",
                 ("conn-1", "demo", 1, json.dumps({"plugins": {"machine": "deny", "machine_ops": "deny"}})),

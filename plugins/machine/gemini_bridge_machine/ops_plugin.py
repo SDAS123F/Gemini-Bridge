@@ -11,6 +11,7 @@ import anyio
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from gemini_bridge.approval_detail import machine_operations, redact
 from gemini_bridge.command_runtime import CommandJobs, CommandResult, LOG_LIMIT
 from gemini_bridge.permission_scope import Scope
 
@@ -128,9 +129,9 @@ class MachineOpsPlugin:
         exec_annot = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
         read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
-        def resolve_cwd(raw_cwd: str | None) -> Path:
+        def resolve_cwd(raw_cwd: str | None, project) -> Path:
             if not raw_cwd or not str(raw_cwd).strip():
-                return Path.home()
+                return ctx.projects.select(project)[2]
             cwd = normalize_input_path(raw_cwd)
             if is_blocked_path(cwd, blocked_roots):
                 raise PermissionError("Refused: cannot run commands inside Gemini Bridge internal state directory.")
@@ -143,7 +144,7 @@ class MachineOpsPlugin:
                 job = jobs.lookup(args["job_id"], cid)
                 return Scope(job.project, (), [], f"{action} {job.id}")
 
-            project, project_root, _ = resolver.projects.select(args.get("project"))
+            project, _, project_root = resolver.projects.select(args.get("project"))
 
             if action == "machine_write":
                 target = assert_mutable_path(args["path"], blocked_roots, allow_nonexistent=True)
@@ -192,7 +193,7 @@ class MachineOpsPlugin:
                 cmd = args.get("command", "")
                 if not cmd.strip() or "\0" in cmd:
                     raise ValueError("Provide a non-empty shell command without NUL characters.")
-                cwd = resolve_cwd(args.get("cwd"))
+                cwd = resolve_cwd(args.get("cwd"), project)
                 detail = f"全机终端命令（目录 {cwd}）：{_short(cmd, 240)}"
             elif action == "machine_exec_batch":
                 cmds = args.get("commands") or []
@@ -200,7 +201,7 @@ class MachineOpsPlugin:
                     c = item.get("command", "")
                     if not c.strip() or "\0" in c:
                         raise ValueError("Every batch command must be non-empty without NUL characters.")
-                    resolve_cwd(item.get("cwd") or args.get("cwd"))
+                    resolve_cwd(item.get("cwd") or args.get("cwd"), project)
                 preview = " ; ".join(_short(item.get("name") or item.get("command", ""), 50) for item in cmds[:3])
                 detail = f"并发执行 {len(cmds)} 条终端命令：{_short(preview, 220)}"
             elif action == "machine_pipeline":
@@ -228,7 +229,7 @@ class MachineOpsPlugin:
                         cmd = st.get("command") or ""
                         if not cmd.strip() or "\0" in cmd:
                             raise ValueError("Pipeline exec step requires a non-empty command without NUL.")
-                        resolve_cwd(st.get("cwd") or args.get("cwd"))
+                        resolve_cwd(st.get("cwd") or args.get("cwd"), project)
                         labels.append(f"命令:{_short(st.get('name') or cmd, 36)}")
                 total_ops = (1 if atomic_edits else 0) + len(steps)
                 detail = f"工程流水线（{total_ops} 步）：" + " → ".join(labels[:5])
@@ -247,7 +248,7 @@ class MachineOpsPlugin:
                 if not prompt_text:
                     raise ValueError("Codex prompt cannot be empty.")
                 raw_wd = args.get("workdir")
-                cwd = resolve_cwd(raw_wd) if (raw_wd and str(raw_wd).strip()) else (project_root or Path.home())
+                cwd = resolve_cwd(raw_wd, project) if (raw_wd and str(raw_wd).strip()) else (project_root or Path.home())
                 model = args.get("model") or DEFAULT_CODEX_MODEL
                 mode = args.get("mode") or "edit"
                 detail = f"调用本地 Codex CLI（{model} / {mode}，目录 {cwd}）：{_short(prompt_text, 200)}"
@@ -255,7 +256,8 @@ class MachineOpsPlugin:
                 detail = action
 
             # targets 置空避免对目录或大批量目标触发全树哈希 tree_stamp
-            return Scope(project, (RIGHT,), [], f"{action} · {detail}"[:1800])
+            operations = machine_operations(action, args, lambda cwd: resolve_cwd(cwd, project))
+            return Scope(project, (RIGHT,), [], f"{action} · {redact(detail)}"[:1800], operations=operations)
 
         @mcp.tool(annotations=mutating)
         async def machine_write(
@@ -373,7 +375,7 @@ class MachineOpsPlugin:
         ) -> CommandResult:
             """Run ONE PowerShell/shell command in any directory (defaults to 25s sync wait; longer tasks continue in background via `machine_exec_status`). IMPORTANT: for 2+ independent commands or edit+test workflows, ALWAYS prefer `machine_exec_batch` or `machine_pipeline` in ONE call to avoid hitting per-turn tool limits (执行单条终端命令；多条命令或改完即测务必优先用 machine_exec_batch / machine_pipeline 一次完成)."""
             cid, scope, _ = ctx.current_call()
-            target_cwd = resolve_cwd(cwd)
+            target_cwd = resolve_cwd(cwd, scope.project)
             return await jobs.run(
                 command,
                 target_cwd,
@@ -396,7 +398,7 @@ class MachineOpsPlugin:
             sem = asyncio.Semaphore(3)
 
             async def _run_one(idx: int, item: ExecBatchItem) -> dict:
-                target_cwd = resolve_cwd(item.cwd or cwd)
+                target_cwd = resolve_cwd(item.cwd or cwd, scope.project)
                 label = item.name or f"cmd-{idx + 1}"
                 async with sem:
                     try:
@@ -454,8 +456,8 @@ class MachineOpsPlugin:
 
         @mcp.tool(annotations=exec_annot)
         async def machine_pipeline(
-            atomic_edits: Annotated[list[EditItem], Field(max_length=15)] = (),
-            steps: Annotated[list[PipelineStep], Field(max_length=15)] = (),
+            atomic_edits: list[EditItem] = Field(default_factory=list, max_length=15),
+            steps: list[PipelineStep] = Field(default_factory=list, max_length=15),
             cwd: str = "",
             stop_on_error: bool = True,
             max_total_seconds: Annotated[float, Field(ge=5, le=38)] = 32,
@@ -519,7 +521,7 @@ class MachineOpsPlugin:
                         else:
                             step_timeout = min(float(st.timeout_seconds), remaining)
                             bg = False
-                        target_cwd = resolve_cwd(st.cwd or cwd or None)
+                        target_cwd = resolve_cwd(st.cwd or cwd or None, scope.project)
                         cmd_res = await jobs.run(
                             st.command,
                             target_cwd,
@@ -596,12 +598,9 @@ class MachineOpsPlugin:
             """Queue a semi-automatic subagent task (e.g. Neon plans -> Helium executes) in the local Bridge queue. Does NOT auto-send messages; tell the user to open the target Helium window, click '子代理' on the Bridge island, click '填入 Helium', and press Enter (向本机半自动子代理队列派发任务，不自动发送，由用户在目标模型窗口确认并按 Enter)."""
             ws_id = workspace.strip()
             ws_path = ""
-            if not ws_id:
-                try:
-                    ws_id, proj_root, _ = ctx.projects.select(project)
-                    ws_path = str(proj_root) if proj_root else ""
-                except Exception:
-                    pass
+            if not ws_id or ws_id in ctx.projects.config["projects"]:
+                ws_id, _, proj_root = ctx.projects.select(ws_id or project)
+                ws_path = str(proj_root)
             res = await asyncio.to_thread(
                 sa_enqueue_task,
                 ctx.state,
@@ -654,7 +653,7 @@ class MachineOpsPlugin:
                 ),
             }
 
-        @mcp.tool(annotations=read_only)
+        @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
         async def subagent_status(
             task_id: str = "",
             status_filter: str = "",
@@ -695,9 +694,9 @@ class MachineOpsPlugin:
                 """Invoke the user's local OpenAI Codex CLI via invoke-codex.mjs (调用本机 Codex CLI 执行任务，与 Antigravity 的 codex-orchestrator 体验完全一致). STRICT OPT-IN ONLY: call ONLY when the user explicitly asks to use Codex or GPT (e.g. '用 Codex ...', '让 Codex 写/生图/审查', '调用 Codex', '让 GPT ...'). Defaults to model='gpt-6.2-sol', reasoning='medium', and 25s wait (prevents web client HTTP timeouts). If state='running', call codex_status(job_id, wait_seconds=25) until finished."""
                 cid, scope, _ = ctx.current_call()
                 if workdir and str(workdir).strip():
-                    target_cwd = resolve_cwd(workdir)
+                    target_cwd = resolve_cwd(workdir, scope.project)
                 else:
-                    _, proj_root, _ = ctx.projects.select(project)
+                    _, _, proj_root = ctx.projects.select(project)
                     target_cwd = proj_root or Path.home()
 
                 cmd, meta = await asyncio.to_thread(

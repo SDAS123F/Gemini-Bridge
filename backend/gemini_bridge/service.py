@@ -77,6 +77,7 @@ def server_instructions(platform: str | None = None, state_path=None) -> str:
         "Plan each turn to finish in 1–4 batched calls whenever possible. NEVER chain separate single `machine_list_dir`/`machine_search_files`/`machine_grep`/`machine_read`/`machine_edit`/`machine_exec` or one-step `browser_act` calls:\n"
         "- EXPLORE (1 call): Combine `list_dirs` (up to 8) + `search_query` + `grep_queries` (up to 8) + `outline_paths` + `read_items` into ONE `machine_inspect` call (or `machine_read_batch`).\n"
         "- EDIT & VERIFY (1 call): Combine `atomic_edits` + `steps` (write/edit/exec tests & builds) into ONE `machine_pipeline` call, or batch via `machine_edit_batch` / `machine_exec_batch`.\n"
+        "- 双对话同时操作网页时，各自为 browser_open、browser_act、browser_snapshot 持续传入不同的 tab_key，以免互抢标签页。\n"
         "- BUILT-IN BROWSER (1–2 calls): Open a page with ONE `browser_open(url=...)` (or let `browser_act` start with `goto`), then pack multi-step `fill`/`click`/`scroll`/`wait`/`extract`/tab actions into ONE `browser_act(actions_json=...)` call (up to 15 actions/call) instead of one action per call. Use `browser_snapshot` only when re-checking after user manual login/CAPTCHA.\n"
         "- LARGE TASKS & LONG JOBS: If a task genuinely exceeds 4–5 batched calls, finish a clean milestone and report progress instead of abruptly hitting the web tool-call limit. For intermediate/preview exports, use fast compression (`method=1`/`2`); for >1 min jobs, prefer `background=true` and avoid looping dozens of `machine_exec_status` calls.\n\n"
         "SCOPE & TOOLS: Use `file_access_scope` (with `read_file`/`apply_patch`/`write_file`/`git_read`/`git_exec`/`run_command`/`run_task`) "
@@ -100,7 +101,8 @@ def server_instructions(platform: str | None = None, state_path=None) -> str:
         "APPROVAL, PATHS & IMAGES: If `status=\"pending\"`, ask the user to confirm in Gemini Bridge and check `approval_status`. "
         f"{windows_hint}"
         "Cite local file/dir paths in inline backticks (e.g. `D:\\path\\to\\file`, NOT `file://`) so the user can reveal them in their file manager; "
-        "if Imagen / Nano Banana needs a local file uploaded, tell the user to click `[📎]` next to that inline-backtick path.\n\n"
+        "if Imagen / Nano Banana needs a local file uploaded, tell the user to click `[📎]` next to that inline-backtick path. "
+        "VISUAL ATTACH FALLBACK: If the Gemini Desktop host drops MCP image pixels so you cannot actually see a returned image/screenshot, NEVER hallucinate visual details from logs; ask the user to select the matching group in Desktop Island '👁 贴图' or '记录 → 视觉历史', verify the attachment and send manually. It may be an optimized copy. On the web use the foreground attachment button when needed.\n\n"
         "仅在执行用户当前任务需要时调用本机工具。不要为了等待用户插话、维持会话或监视状态而建立长时间等待，"
         "也不要周期性轮询工具。任务完成后停止调用；用户提出新需求时再继续工作。"
         "用户插话先保存在本机，等下一次正常调用工具时随结果返回。\n\n"
@@ -152,40 +154,38 @@ class _McpTraceMiddleware:
         rpc_label = "-"
         inner_receive = receive
         if method == "POST" and (path == "/mcp" or path.startswith("/mcp/")):
-            chunks = []
-            while True:
+            captured = bytearray()
+
+            async def inner_receive():
+                nonlocal rpc_label
                 msg = await receive()
-                if msg["type"] == "http.request":
-                    chunks.append(msg.get("body", b""))
-                    if not msg.get("more_body", False):
-                        break
-                else:
-                    break
-            body = b"".join(chunks)
-            try:
-                parsed = json.loads(body.decode("utf-8", "replace"))
-                if isinstance(parsed, dict):
-                    mname = parsed.get("method") or "?"
-                    if mname == "initialize" and self.server is not None:
-                        self.server.instructions = server_instructions(state_path=self._log_path.parent)
-                    params = parsed.get("params")
-                    tname = params.get("name") if isinstance(params, dict) else None
-                    rpc_label = f"{mname}({tname})" if tname else str(mname)
-                elif isinstance(parsed, list):
-                    rpc_label = f"batch[{len(parsed)}]"
-            except Exception:
-                rpc_label = "non-json"
+                if msg["type"] != "http.request" or rpc_label != "-":
+                    return msg
+                chunk = msg.get("body", b"")
+                if len(captured) + len(chunk) > 128 * 1024:
+                    captured.clear()
+                    rpc_label = "large"
+                    return msg
+                captured.extend(chunk)
+                if msg.get("more_body", False):
+                    return msg
+                body = bytes(captured)
+                captured.clear()
+                try:
+                    parsed = json.loads(body.decode("utf-8", "replace"))
+                    if isinstance(parsed, dict):
+                        mname = parsed.get("method") or "?"
+                        if mname == "initialize" and self.server is not None:
+                            self.server.instructions = server_instructions(state_path=self._log_path.parent)
+                        params = parsed.get("params")
+                        tname = params.get("name") if isinstance(params, dict) else None
+                        rpc_label = f"{mname}({tname})" if tname else str(mname)
+                    elif isinstance(parsed, list):
+                        rpc_label = f"batch[{len(parsed)}]"
+                except Exception:
+                    rpc_label = "non-json"
 
-            sent_body = False
-
-            async def replay_receive():
-                nonlocal sent_body
-                if not sent_body:
-                    sent_body = True
-                    return {"type": "http.request", "body": body, "more_body": False}
-                return await receive()
-
-            inner_receive = replay_receive
+                return msg
 
         status = 500
 
@@ -201,14 +201,22 @@ class _McpTraceMiddleware:
         finally:
             ms = int((time.monotonic() - t0) * 1000)
             ts = time.strftime("%H:%M:%S")
-            safe_path = "/mcp/<secret>" if path.startswith("/mcp/") and len(path) > 10 else path
-            line = f"[MCP {ts}] {method} {safe_path} rpc={rpc_label} -> {status} ({ms}ms)"
-            print(line, flush=True)
-            try:
+            import re
+            safe_path = "/mcp/<secret>" if path.startswith("/mcp/") else path
+            label = re.sub(r"[^a-zA-Z0-9_()/.\[\]-]", "_", rpc_label[:120])
+            line = f"[MCP {ts}] {method} {safe_path} rpc={label} -> {status} ({ms}ms)"
+            await asyncio.to_thread(self._append_trace, line)
+
+    def _append_trace(self, line):
+        from .state_io import resource_lock, replace
+        try:
+            with resource_lock(self._log_path, timeout=.1):
+                if self._log_path.exists() and self._log_path.stat().st_size >= 2 * 1024 * 1024:
+                    replace(self._log_path, self._log_path.with_suffix(".log.1"))
                 with self._log_path.open("a", encoding="utf-8") as fh:
                     fh.write(line + "\n")
-            except OSError:
-                pass
+        except OSError:
+            pass
 
 
 class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):

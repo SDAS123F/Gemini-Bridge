@@ -72,7 +72,8 @@ class WindowsRuntime(unittest.TestCase):
     def test_frame_through_windows_pipes(self):
         payload = json.dumps({"v": 1, "op": "unknown"}).encode().ljust(266)
         with tempfile.TemporaryDirectory() as state:
-            output = subprocess.check_output([sys.executable, "-I", "-m", "gemini_bridge.native_host"],
+            from gemini_bridge.windows_jobs import isolated_module
+            output = subprocess.check_output([sys.executable, *isolated_module("gemini_bridge.native_host")],
                 input=struct.pack("=I", len(payload)) + payload,
                 env=dict(os.environ, GEMINI_BRIDGE_STATE_DIR=state))
         self.assertEqual(struct.unpack("=I", output[:4])[0], len(output) - 4)

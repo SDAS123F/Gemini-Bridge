@@ -220,4 +220,6 @@ def load_machine_image(
             if ocr_text
             else "未提取到可读文字（或为纯图像）。若网页端未加载出图像画面，严禁凭空猜测内容。"
         )
+    from gemini_bridge.visual_queue import remember_image
+    remember_image(normalize_input_path(raw_path), raw, sent_bytes)
     return [json.dumps(meta, ensure_ascii=False), Image(data=sent_bytes, format=sent_fmt)]

@@ -1,4 +1,5 @@
 import json
+import uuid
 import subprocess
 import tempfile
 import unittest
@@ -23,8 +24,8 @@ class TunnelRefreshTests(unittest.TestCase):
         self.assertEqual(validate_origin("https://[::1]:443/", 47645), "https://[::1]:443")
 
     def test_is_tailscale_origin(self):
-        self.assertTrue(native_host.is_tailscale_origin("https://my-pc.tail12345.ts.net"))
-        self.assertTrue(native_host.is_tailscale_origin("https://my-pc.tail12345.ts.net/mcp"))
+        self.assertTrue(native_host.is_tailscale_origin("https://" + uuid.uuid4().hex + ".ts.net"))
+        self.assertTrue(native_host.is_tailscale_origin("https://" + uuid.uuid4().hex + ".ts.net/mcp"))
         self.assertFalse(native_host.is_tailscale_origin("https://foo.trycloudflare.com"))
         self.assertFalse(native_host.is_tailscale_origin("https://ts.net"))
         self.assertFalse(native_host.is_tailscale_origin(""))
@@ -44,7 +45,7 @@ class TunnelRefreshTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             (d / "runtime.json").write_text(
-                json.dumps({"origin": "https://demo-pc.tailabcde.ts.net", "port": 47645}),
+                json.dumps({"origin": "https://" + uuid.uuid4().hex + ".ts.net", "port": 47645}),
                 encoding="utf-8",
             )
             calls = []

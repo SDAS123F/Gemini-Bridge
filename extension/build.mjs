@@ -19,6 +19,8 @@ const RUNTIME_FILES = [
   "api.js",
   "background.js",
   "bridge_overlay.js",
+  ...fs.readdirSync(path.join(SRC_DIR, "overlay")).filter((name) => name.endsWith(".js"))
+    .sort().map((name) => "overlay/" + name),
   "client.js",
   "consent_detector.js",
   "content_boot.js",
@@ -97,6 +99,16 @@ for (const target of list) {
   copyRuntimeFiles(outDir);
   const manifestSrc = path.join(EXT_DIR, target.manifest);
   const manifestDst = path.join(outDir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestSrc, "utf8"));
+  const exposed = manifest.web_accessible_resources
+    .filter((rule) => rule.matches.includes("https://gemini.google.com/*"))
+    .flatMap((rule) => rule.resources);
+  for (const rel of RUNTIME_FILES.filter((name) => name.startsWith("overlay/"))) {
+    if (!exposed.includes(rel)) throw new Error("Missing web accessible resource " + rel);
+  }
+  for (const rel of exposed.filter((name) => name.startsWith("overlay/"))) {
+    if (!RUNTIME_FILES.includes(rel)) throw new Error("Unbuilt overlay resource " + rel);
+  }
   fs.copyFileSync(manifestSrc, manifestDst);
 
   const zipPath = path.join(DIST_DIR, `gemini-bridge-${target.name}.zip`);

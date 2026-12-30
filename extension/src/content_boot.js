@@ -39,9 +39,7 @@
     return reply.data;
   }
 
-  // v0.1.4 一次性切至 v2 存储键，确保升级后所有用户（含旧版已开启用户）默认关闭自动跳过并重新知晓风险；
-  // 用户再次手动开启后将持久保存至 v2 键，后续重启浏览器/服务均不会再次重置。
-  const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
+  // Retire the old preference even on upgrades from auto-approval mode.
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
   const APPROVAL_SOUND_KEY = "gemini_bridge_approval_sound_v1";
   const APPROVAL_SOUND_VOLUME_KEY = "gemini_bridge_approval_sound_volume_v1";
@@ -81,6 +79,8 @@
       }
     });
   }
+
+  storageSetRaw("gemini_bridge_skip_web_consent_v2", false).catch(() => {});
 
   function storageOnChangeRaw(key, listener) {
     const onChanged = ext?.storage?.onChanged;
@@ -146,6 +146,7 @@
     removeWorkspace: (projectId) => sendOp("projects.remove", { projectId }),
     setDefaultWorkspace: (projectId) => sendOp("projects.set_default", { projectId }),
     getDashboard: () => sendOp("dashboard.get"),
+    revokeConnection: (connectionId, confirmed) => sendOp("connections.revoke", { connectionId, confirmed }),
     saveProjectPolicy: (projectId, policy, revision) =>
       sendOp("policy.save", { projectId, policy, revision }),
     listApprovals: () => sendOp("approvals.list"),
@@ -216,9 +217,6 @@
     deleteCheckpointVaultItem: (id) => sendOp("memory.checkpoint_delete", { id: String(id ?? "") }),
     reloadExtension: () => sendOp("repo.reload_extension").catch(() => ({ reloading: false })),
     openSidebar: () => sendOp("sidebar.open").catch(() => ({ opened: false })),
-    getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),
-    setSkipWebConsent: (value) => storageSetRaw(SKIP_KEY, Boolean(value)),
-    onSkipWebConsentChange: (listener) => storageOnChangeRaw(SKIP_KEY, (v) => listener(Boolean(v))),
     getConnectorName: () => storageGetRaw(CONNECTOR_NAME_KEY, "").then((v) => String(v ?? "").trim()),
     setConnectorName: (value) => storageSetRaw(CONNECTOR_NAME_KEY, String(value ?? "").trim()),
     onConnectorNameChange: (listener) => storageOnChangeRaw(CONNECTOR_NAME_KEY, (v) => listener(String(v ?? "").trim())),
@@ -260,11 +258,11 @@
       }
       return sendOp("browser.cookies_clear");
     },
-    getBrowserCookiesStatus: () => sendOp("browser.cookies_status").catch(() => ({ hasSynced: false, count: 0, syncedAt: 0 })),
-    getBrowserCursorStatus: () => sendOp("browser.cursor_status").catch(() => ({ cursorEnabled: true })),
+    getBrowserCookiesStatus: () => sendOp("browser.cookies_status"),
+    getBrowserCursorStatus: () => sendOp("browser.cursor_status"),
     setBrowserCursorEnabled: (enabled) => sendOp("browser.cursor_set", { enabled: Boolean(enabled) }),
     listSubagentTasks: (status = "", limit = 25) =>
-      sendOp("subagent.list", { status, limit }).catch(() => ({ tasks: [], counts: {} })),
+      sendOp("subagent.list", { status, limit }),
     enqueueSubagentTask: (payload = {}) => sendOp("subagent.enqueue", payload),
     claimSubagentTask: (id) => sendOp("subagent.claim", { id }),
     deleteSubagentTask: (id) => sendOp("subagent.delete", { id }),

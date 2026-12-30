@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
@@ -43,6 +43,8 @@ class Scope:
     impact: str
     command_prefix: str | None = None
     window_identity: tuple[int, int, int, str] | None = None
+
+    operations: list = field(default_factory=list)
 
     def summary(self):
         paths = ", ".join(self.targets)

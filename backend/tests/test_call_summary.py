@@ -71,6 +71,27 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.policy.update(connectionId=self.cid, read="allow", write="ask", tasks={}, plugins={})
         self.engine.store.save("demo", self.policy, 0, registry["projects"], set())
 
+    async def test_group_control_and_cleanup(self):
+        from gemini_bridge.permission_engine import executing_job
+        from unittest.mock import AsyncMock
+        store = self.engine.store
+        with store.tx() as db:
+            call = store.start_tool_call(db, self.engine.instance, "demo", "batch")
+        token = executing_job.set((call, None, self.cid))
+        try:
+            stops = [AsyncMock() for _ in range(6)]
+            for stop in stops:
+                self.engine.bind_job(stop, lambda: "running")
+            group = self.engine.local_jobs[call]
+            self.assertEqual(len(group.jobs), 6)
+            await group.stop()
+            for stop in stops:
+                stop.assert_awaited_once()
+        finally:
+            executing_job.reset(token)
+            store.finish_tool_call(self.engine.instance, call, "interrupted")
+        self.assertEqual(self.dashboard()["activeCalls"], [])
+
     def dashboard(self):
         with patch.object(native_host, "state_dir", return_value=self.bridge), patch.object(
             native_host, "health", return_value=(self.auth.issuer, {}),
@@ -124,14 +145,19 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(self.engine.run_approved(row))
         await asyncio.wait_for(self.started.wait(), 2)
         active, = self.dashboard()["activeCalls"]
+        self.assertEqual(active["connectionId"], self.cid)
         self.assertEqual(active["action"], "write_file")
-        self.assertNotIn("sessionPath", active)
+        self.assertIsNone(active["sessionPath"])
+        self.assertTrue({"source", "connectionId", "projectId"} <= active.keys())
         self.assertEqual(self.file.read_text(), "original")
         self.release.set()
         await task
         self.assert_finished(active, "succeeded")
         self.assertNotIn("sessionPath", self.dashboard()["lastToolCall"])
         self.assertEqual(self.file.read_text(), "updated")
+        from gemini_bridge.auto_memory import _load_ledger_unlocked
+        ledger = _load_ledger_unlocked(Path(self.engine.store.path).parent)
+        self.assertTrue(ledger["workspaces"], "Approved writes must reach the activity ledger")
 
         last = self.dashboard()["lastToolCall"]
         for _ in range(2):
@@ -148,7 +174,10 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.engine.store.save("demo", self.policy, 2, self.projects.config["projects"], set())
         with self.assertRaises(PermissionError):
             await self.engine.call(self.cid, "read_file", {"path": str(self.file)})
-        self.assertEqual(self.dashboard()["lastToolCall"], last)
+        denied = self.dashboard()["lastToolCall"]
+        self.assertNotEqual(denied["id"], last["id"])
+        self.assertEqual((denied["connectionId"], denied["status"], denied["action"]),
+                         (self.cid, "denied", "read_file"))
 
     async def test_failure_and_cancellation_remove_active_entries(self):
         first = asyncio.create_task(self.engine.call(self.cid, "read_file", {
@@ -225,7 +254,8 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         active, = state["activeCalls"]
         self.assertEqual(active["summary"], "a.txt")
         self.assertEqual(state["lastToolCall"]["summary"], "b.txt")
-        self.assertNotIn("sessionPath", active)
+        self.assertIsNone(active["sessionPath"])
+        self.assertTrue({"source", "connectionId", "projectId"} <= active.keys())
         self.assertNotIn("sessionPath", state["lastToolCall"])
         store.finish_tool_call("test", active["id"], "succeeded")
         self.assertNotIn("sessionPath", store.dashboard("test")["lastToolCall"])

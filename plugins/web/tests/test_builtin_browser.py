@@ -139,6 +139,12 @@ class BuiltinBrowserTests(unittest.TestCase):
                 self.assertIn(name, by_name, f"Missing tool {name}")
                 issues = _walk_schema_for_refs(by_name[name].inputSchema, name)
                 self.assertEqual(issues, [], f"Schema not Gemini-safe for {name}: {issues}")
+                if name in {"browser_open", "browser_snapshot", "browser_act"}:
+                    schema = by_name[name].inputSchema
+                    key = schema["properties"]["tab_key"]
+                    self.assertEqual((key["type"], key["default"]), ("string", ""))
+                    self.assertNotIn("tab_key", schema.get("required", []))
+                    self.assertNotIn("$ref", str(schema))
 
     def test_real_browser_open_act_tabs_and_gate_detection(self) -> None:
         binary = agent_browser.find_local_browser_binary()
@@ -216,6 +222,8 @@ class BuiltinBrowserTests(unittest.TestCase):
                     cursor_cfg = mgr.profile_dir / agent_browser.CURSOR_SETTINGS_FILE
                     cursor_cfg.write_text('{"enabled": false}', encoding="utf-8")
                     self.assertFalse(mgr.is_cursor_enabled())
+                    await mgr.snapshot(cid="c1", include_screenshot=False)
+                    self.assertFalse(await mgr._active_page.evaluate("() => !!document.getElementById('__gb_agent_hl_root')"))
                     cursor_cfg.write_text('{"enabled": true}', encoding="utf-8")
                     self.assertTrue(mgr.is_cursor_enabled())
                     mgr._cursor_force_in_headless = False
@@ -293,6 +301,140 @@ class BuiltinBrowserTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class BrowserPolicies(unittest.IsolatedAsyncioTestCase):
+    async def test_real_keyed_tabs_popup_close_and_recovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            mgr = agent_browser.BuiltinBrowserManager(Path(td))
+            opts = dict(cid="shared", include_screenshot=False)
+
+            async def open_tab(key):
+                return await mgr.open_url(**opts, tab_key=key, headless=True)
+
+            async def fill(key):
+                await mgr.run_actions(**opts, tab_key=key, steps=[
+                    {"action": "fill", "selector": "input", "value": key}])
+
+            try:
+                await asyncio.gather(open_tab("chat_a"), open_tab("chat_b"))
+                a, b = (mgr._key_pages[k] for k in ("chat_a", "chat_b"))
+                self.assertIs(a.context, b.context)
+                self.assertEqual(len(a.context.pages), 2)
+                for page, name in ((a, "first"), (b, "second")):
+                    await page.set_content(f"<title>{name}</title><input>")
+                await a.evaluate("console.error('first only')")
+                await asyncio.gather(fill("chat_b"), fill("chat_a"))
+                for key, name, page in (("chat_a", "first", a), ("chat_b", "second", b)):
+                    self.assertEqual(await page.input_value("input"), key)
+                    snap, _ = await mgr.snapshot(**opts, tab_key=key)
+                    self.assertEqual(snap["title"], name)
+                    self.assertEqual(len(snap["tabs"]), 1)
+                    self.assertEqual("first only" in snap["console_errors"], page is a)
+                with self.assertRaises(ValueError):
+                    await mgr.run_actions(**opts, tab_key="chat_b", steps=[{"action": "switch_tab", "index": 1}])
+                # A keyboard key must never replace the group key of later steps.
+                await mgr.run_actions(**opts, tab_key="chat_b", steps=[
+                    {"action": "press", "key": "Escape"}, {"action": "new_tab"},
+                    {"action": "switch_tab", "index": 0}, {"action": "close_tab", "index": 1}])
+                self.assertIs(mgr._key_pages["chat_b"], b)
+                self.assertEqual(set(mgr._key_pages), {"chat_a", "chat_b"})
+                await open_tab("")
+                legacy = mgr._active_page
+                async with a.expect_popup() as event:
+                    await a.evaluate("() => { window.open('about:blank'); }")
+                popup = await event.value
+                self.assertIs(mgr._key_pages["chat_a"], popup)
+                self.assertIs(mgr._active_page, legacy)
+                await mgr.run_actions(**opts, tab_key="chat_a", steps=[{"action": "close_tab"}])
+                self.assertIs(mgr._key_pages["chat_a"], a)
+                await a.close()
+                self.assertNotIn("chat_a", mgr._key_pages)
+                self.assertNotIn(id(a), mgr._page_keys)
+                with self.assertRaises(ValueError):
+                    await mgr.snapshot(**opts, tab_key="chat_a")
+                await open_tab("chat_a")
+                self.assertIsNot(mgr._key_pages["chat_a"], b)
+                self.assertIs(mgr._active_page, legacy)
+                self.assertEqual(await b.input_value("input"), "chat_b")
+                with self.assertRaises(ValueError):
+                    await mgr.snapshot(**opts, tab_key="x" * 129)
+                await b.context.close()
+                await open_tab("chat_a")
+                self.assertNotIn("chat_b", mgr._key_pages)
+            finally:
+                await mgr.shutdown()
+            self.assertFalse(mgr._page_keys or mgr._key_pages or mgr._hooked_pages)
+
+    async def test_no_replay_after_click_or_submit(self):
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as td:
+            mgr = agent_browser.BuiltinBrowserManager(Path(td))
+            page = SimpleNamespace(url="about:blank", frames=[])
+            loc = AsyncMock()
+            loc.page = page
+            loc.click.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                await mgr._safe_click(loc)
+            loc.click.assert_awaited_once()
+            mgr._wait_after_possible_navigation = AsyncMock(return_value=False)
+            await mgr._submit_form(page, loc, page.url)
+            loc.evaluate.assert_awaited_once()
+            loc.press.assert_not_awaited()
+
+    async def test_owner_and_frozen_animation(self):
+        from unittest.mock import AsyncMock
+        with tempfile.TemporaryDirectory() as td:
+            mgr = agent_browser.BuiltinBrowserManager(Path(td))
+            mgr._owner_cid = "owner"
+            with self.assertRaises(ValueError):
+                await mgr.manage_tabs(cid="other")
+            with self.assertRaises(ValueError):
+                await mgr.close(cid="other", clear_profile=True)
+            async def frozen(*args):
+                await asyncio.sleep(30)
+            page = AsyncMock()
+            page.evaluate.side_effect = frozen
+            async with asyncio.timeout(2):
+                await mgr._animate_scroll(page, "down", 100)
+            page.evaluate.assert_awaited()
+            self.assertNotIn("innerHTML", agent_browser.AGENT_CURSOR_JS)
+
+    async def test_clear_failure_and_next_cookie_generation(self):
+        from unittest.mock import AsyncMock
+        from gemini_bridge.state_io import clear_pending, publish_cookies
+        with tempfile.TemporaryDirectory() as td:
+            mgr = agent_browser.BuiltinBrowserManager(Path(td))
+            mgr._context = AsyncMock()
+            clear_pending(mgr.profile_dir)
+            publish_cookies(mgr.profile_dir, {"cookies": [{"name": "a", "domain": "example.org", "value": "b"}]})
+            mgr._context.clear_cookies.side_effect = OSError
+            with self.assertRaises(OSError):
+                await mgr._sync_imported_cookies()
+            mgr._context.add_cookies.assert_not_awaited()
+            mgr._context.clear_cookies.side_effect = None
+            self.assertEqual(await mgr._sync_imported_cookies(), 1)
+            self.assertEqual(await mgr._sync_imported_cookies(), 0)
+            self.assertFalse(list(mgr.profile_dir.glob(".import-*")))
+
+    async def test_protected_frame_and_final_cookie_filter(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from gemini_bridge.safety import EXCLUDED_COOKIE_DOMAINS
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            page = SimpleNamespace(url="about:blank", frames=[SimpleNamespace(url="https://accounts.google.com/")])
+            self.assertTrue(agent_browser.google_read_only(page))
+            mgr = agent_browser.BuiltinBrowserManager(Path(td))
+            mgr._context = AsyncMock()
+            mgr.profile_dir.mkdir()
+            blocked = [prefix + domain + suffix for prefix in ("", ".sub.")
+                       for domain in EXCLUDED_COOKIE_DOMAINS for suffix in ("", ".")]
+            data = [{"name": "test", "value": "sample", "domain": host} for host in blocked + ["example.org"]]
+            (mgr.profile_dir / "synced_cookies.json").write_text(json.dumps({"cookies": data}))
+            self.assertEqual(await mgr._sync_imported_cookies(), 1)
+            self.assertEqual(mgr._context.add_cookies.await_args.args[0][0]["domain"], "example.org")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import __version__
 from .reply_cli import add_reply_arguments, submit_reply
+from .state_io import resource_lock
 from .settings import port_number, read_json, state_dir, state_lock, validate_origin, write_json
 
 EMPTY = {"default": None, "projects": {}}
@@ -493,7 +494,7 @@ def main(argv=None):
             finally:
                 signal.signal(signal.SIGTERM, prior)
         else:
-            with state_lock(directory):
+            with state_lock(directory), resource_lock(directory / "projects.json"):
                 if args.command == "init":
                     init(directory)
                 else:

@@ -285,35 +285,45 @@ class MachinePluginTests(unittest.TestCase):
     def test_skills_discovery_exclusion_and_loading(self) -> None:
         old_flag = os.environ.pop("GEMINI_BRIDGE_ENABLE_CODEX", None)
         try:
-            listed = list_local_skills()
-            names = {s["name"].casefold() for s in listed["skills"]}
-            self.assertIn("tdd", names)
-            self.assertIn("frontend-design", names)
-            # 默认关闭开关时，跨 Agent 派单与 Antigravity 内部宿主技能被自动过滤
-            self.assertNotIn("codex-orchestrator", names)
-            self.assertNotIn("swarm_pane", names)
-
-            loaded = load_local_skill("/tdd")
-            self.assertTrue(loaded["ok"])
-            self.assertIn("content", loaded)
-            self.assertTrue(len(loaded["content"]) > 50)
-
-            with self.assertRaises(PermissionError):
-                load_local_skill("tdd", subpath="../secret.txt")
-
-            # 开启 GEMINI_BRIDGE_ENABLE_CODEX=1 后，codex-orchestrator 解锁且全局指令启用 codex_run
-            os.environ["GEMINI_BRIDGE_ENABLE_CODEX"] = "1"
-            self.assertTrue(is_codex_enabled())
-            listed_on = list_local_skills()
-            names_on = {s["name"].casefold() for s in listed_on["skills"]}
-            self.assertIn("codex-orchestrator", names_on)
-            self.assertNotIn("swarm_pane", names_on)
-            self.assertIn("codex_run", server_instructions())
+            from unittest.mock import patch
+            with tempfile.TemporaryDirectory() as td:
+                for skill in ("tdd", "frontend-design", "codex-orchestrator", "swarm_pane"):
+                    folder = Path(td) / skill
+                    folder.mkdir()
+                    (folder / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: Test discovery\n---\n" + "example " * 12)
+                with patch.dict(os.environ, GEMINI_BRIDGE_SKILLS_DIRS=td):
+                    self._verify_skills()
         finally:
             if old_flag is None:
                 os.environ.pop("GEMINI_BRIDGE_ENABLE_CODEX", None)
             else:
                 os.environ["GEMINI_BRIDGE_ENABLE_CODEX"] = old_flag
+
+    def _verify_skills(self):
+        listed = list_local_skills()
+        names = {s["name"].casefold() for s in listed["skills"]}
+        self.assertIn("tdd", names)
+        self.assertIn("frontend-design", names)
+        # 默认关闭开关时，跨 Agent 派单与 Antigravity 内部宿主技能被自动过滤
+        self.assertNotIn("codex-orchestrator", names)
+        self.assertNotIn("swarm_pane", names)
+
+        loaded = load_local_skill("/tdd")
+        self.assertTrue(loaded["ok"])
+        self.assertIn("content", loaded)
+        self.assertTrue(len(loaded["content"]) > 50)
+
+        with self.assertRaises(PermissionError):
+            load_local_skill("tdd", subpath="../secret.txt")
+
+        # 开启 GEMINI_BRIDGE_ENABLE_CODEX=1 后，codex-orchestrator 解锁且全局指令启用 codex_run
+        os.environ["GEMINI_BRIDGE_ENABLE_CODEX"] = "1"
+        self.assertTrue(is_codex_enabled())
+        listed_on = list_local_skills()
+        names_on = {s["name"].casefold() for s in listed_on["skills"]}
+        self.assertIn("codex-orchestrator", names_on)
+        self.assertNotIn("swarm_pane", names_on)
+        self.assertIn("codex_run", server_instructions())
 
     def test_codex_command_preparation_and_opt_in_tools(self) -> None:
         old_flag = os.environ.get("GEMINI_BRIDGE_ENABLE_CODEX")
@@ -353,35 +363,44 @@ class MachinePluginTests(unittest.TestCase):
                 self.assertEqual(extract_session_id("Session ID: abcdef123456"), "abcdef123456")
 
                 # 校验 build_app 在关闭/开启开关时对 MCP tools/list 的真实暴露行为
-                from starlette.testclient import TestClient
+                import httpx
+                import secrets
 
                 def list_mcp_tools(state_dir: Path) -> set[str]:
+                    return asyncio.run(fetch_tools(state_dir))
+
+                async def fetch_tools(state_dir):
+                    secret = secrets.token_urlsafe(24)
+                    endpoint = "/mcp/" + secret
+                    from gemini_bridge.schema_guard import check_input_schema
                     state_dir.mkdir(exist_ok=True)
                     (state_dir / "projects.json").write_text('{"default": null, "projects": {}}', encoding="utf-8")
                     app = build_app(
                         state_dir,
                         47645,
-                        "https://example.ts.net",
+                        "https://example.org",
                         nonce="test-nonce",
                         auth_mode="secret-url",
-                        secret_token="testsecret1234567890",
+                        secret_token=secret,
                     )
                     headers = {
                         "Accept": "application/json, text/event-stream",
                         "Content-Type": "application/json",
-                        "Host": "example.ts.net",
+                        "Host": "example.org",
                     }
-                    with TestClient(app) as client:
+                    async with app.router.lifespan_context(app), httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="https://example.org"
+                    ) as client:
                         # 无状态模式下 GET /mcp 必须秒回 405，彻底消灭 300s 幽灵挂起连接
-                        get_resp = client.get(
-                            "/mcp/testsecret1234567890",
-                            headers={"Accept": "text/event-stream", "Host": "example.ts.net"},
+                        get_resp = await client.get(
+                            endpoint,
+                            headers={"Accept": "text/event-stream", "Host": "example.org"},
                         )
                         self.assertEqual(get_resp.status_code, 405)
                         self.assertIn("POST", get_resp.headers.get("allow", ""))
 
-                        init = client.post(
-                            "/mcp/testsecret1234567890",
+                        init = await client.post(
+                            endpoint,
                             headers=headers,
                             json={
                                 "jsonrpc": "2.0",
@@ -395,8 +414,8 @@ class MachinePluginTests(unittest.TestCase):
                             },
                         )
                         self.assertEqual(init.status_code, 200)
-                        resp = client.post(
-                            "/mcp/testsecret1234567890",
+                        resp = await client.post(
+                            endpoint,
                             headers=headers,
                             json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
                         )
@@ -407,6 +426,13 @@ class MachinePluginTests(unittest.TestCase):
                         for tool_obj in tools_list:
                             tname = tool_obj["name"]
                             schema = tool_obj.get("inputSchema") or {}
+                            check_input_schema(tname, schema)
+                            if tname == "machine_pipeline":
+                                for key in ("atomic_edits", "steps"):
+                                    self.assertEqual(schema["properties"][key]["type"], "array")
+                                    self.assertNotIn(key, schema.get("required", []))
+                            self.assertEqual("session_id" in schema.get("properties", {}),
+                                             os.getenv("GEMINI_BRIDGE_DISABLE_SESSION_TICKETS") != "1")
                             if tname.startswith(("machine_", "codex_")):
                                 for dname, dobj in (schema.get("$defs") or {}).items():
                                     self.assertNotIn(
@@ -449,11 +475,18 @@ class MachinePluginTests(unittest.TestCase):
                     }.issubset(tools_off)
                 )
 
+                from unittest.mock import patch
+                with patch.dict(os.environ, GEMINI_BRIDGE_DISABLE_SESSION_TICKETS="1"):
+                    self.assertEqual(list_mcp_tools(Path(tmp) / "off_no_tickets"), tools_off)
                 os.environ["GEMINI_BRIDGE_ENABLE_CODEX"] = "1"
+                with_tickets = list_mcp_tools(Path(tmp) / "on_tickets")
+                for prefix in ("web_", "browser_", "machine_", "codex_", "subagent_"):
+                    self.assertTrue(any(n.startswith(prefix) for n in with_tickets))
                 os.environ["GEMINI_BRIDGE_DISABLE_SESSION_TICKETS"] = "1"
                 try:
                     tools_on = list_mcp_tools(Path(tmp) / "state_on")
                     self.assertTrue({"codex_run", "codex_status", "codex_stop"}.issubset(tools_on))
+                    self.assertEqual(tools_on, with_tickets)
                     self.assertEqual(len(tools_on), len(tools_off) + 3)
                     self.assertNotIn("会话编号", server_instructions())
                 finally:
@@ -675,7 +708,7 @@ class MachinePluginTests(unittest.TestCase):
             app = build_app(
                 state,
                 47645,
-                "https://example.ts.net",
+                "https://bridge.example.org",
                 nonce="test-nonce",
             )
             self.assertIsNotNone(app)
@@ -688,6 +721,50 @@ class MachinePluginTests(unittest.TestCase):
             self.assertIn("web", by_id)
             self.assertEqual(by_id["machine"]["risk"], "normal")
             self.assertEqual(by_id["machine_ops"]["risk"], "high")
+
+    def test_project_cwd_batch_and_pipeline(self):
+        from gemini_bridge.permission_engine import Permissions, ProtectedMCP
+        from gemini_bridge.plugins import PluginContext
+        from gemini_bridge.project_registry import Projects
+        from gemini_bridge.control_store import KEYS
+        from gemini_bridge_machine.ops_plugin import MachineOpsPlugin
+        from gemini_bridge.subagent_queue import list_tasks
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "state"
+            state.mkdir()
+            folder = root / "中文 directory"
+            folder.mkdir()
+            registry = {"demo": dict(root=str(folder), tasks={}, instructions=[])}
+            path = state / "projects.json"
+            path.write_text(json.dumps(dict(projects=registry, default="demo")))
+            projects = Projects(path, root, state)
+            auth = Mock(issuer="fixture")
+            auth.connections.return_value = {"user": "local"}
+            mcp = ProtectedMCP("fixture")
+            ctx = PluginContext(mcp, projects, state, auth)
+            MachineOpsPlugin().register_tools(ctx)
+            engine = Permissions(mcp, projects, auth, state / "control.sqlite3", ctx)
+            policy = dict.fromkeys(KEYS, "deny")
+            policy.update(connectionId="user", plugins={"machine_ops":"allow"}, tasks={})
+            engine.store.save("demo", policy, 0, registry, {"machine_ops"})
+            async def scenario():
+                await engine.call("user", "subagent_dispatch", dict(title="job", instructions="check"))
+                self.assertEqual(list_tasks(state)["tasks"][0]["workspacePath"], str(folder))
+                for tool, arguments in [
+                    ("machine_exec_batch", {"commands": [{"command": "echo ok"}] * 2}),
+                    ("machine_pipeline", {"steps": [{"action": "exec", "command": "echo ok"}] * 2}),
+                ]:
+                    response = await engine.call("user", tool, arguments)
+                    data = response.structuredContent or json.loads(response.content[0].text)
+                    self.assertEqual(data["succeeded"], 2, data)
+                    self.assertFalse(engine.local_jobs)
+                    self.assertFalse(engine.store.dashboard(engine.instance)["activeCalls"])
+            import warnings
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", message="Pydantic serializer warnings.*")
+                asyncio.run(scenario())
 
     def test_subagent_queue_and_native_ops(self) -> None:
         from gemini_bridge import native_host, subagent_queue

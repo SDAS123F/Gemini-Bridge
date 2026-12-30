@@ -93,6 +93,57 @@ class ReadImageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.content, PNG)
             self.assertEqual((await client.get(url)).status_code, 404)
 
+    async def test_visual_hook_isolated_from_memory_and_capture_failures(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from gemini_bridge import permission_engine as pe
+        from gemini_bridge.visual_queue import list_visual_items
+        Image.new("RGB", (8,8)).save(self.project / "ok.png")
+        engine = self.make_engine()
+        args = {"path": "ok.png"}
+        with patch.dict(pe._last_diagnostic, clear=True), self.assertLogs(pe.logger, "WARNING") as logs:
+            with patch.object(pe, "record_tool_activity", side_effect=OSError("private-message")):
+                normal = await engine.call("fixture-link", "read_image", args)
+            row, = list_visual_items(self.state)["items"]
+            self.assertTrue(row["callId"])
+            self.assertEqual(row["sourceKind"], "original")
+            self.assertEqual(row["connectionId"], "fixture-link")
+            self.assertEqual(row["projectId"], "demo")
+            with patch.object(pe, "capture_from_tool_result", side_effect=OSError("private-message")) as capture:
+                for _ in range(2):
+                    other = await engine.call("fixture-link", "read_image", args)
+                    self.assertEqual(other.content, normal.content)
+                self.assertEqual(capture.call_count, 2)
+                await engine.call("fixture-link", "read_file", {"path":"fake.png"})
+                self.assertEqual(capture.call_count, 2)
+        self.assertEqual(len(logs.output), 2)
+        self.assertNotIn("private-message", str(logs.output))
+
+    async def test_approved_image_captured_once_including_receipt_replay(self):
+        from PIL import Image
+        from gemini_bridge.visual_queue import list_visual_items
+        Image.new("RGB", (4,4)).save(self.project / "ok.png")
+        engine = self.make_engine()
+        engine.approval_wait = 0
+        cid = "fixture-link"
+        policy = dict.fromkeys(KEYS, "deny")
+        policy.update(connectionId=cid, read="ask", tasks={}, plugins={})
+        with engine.store.tx() as db:
+            revision, _ = engine.store.policy(db, cid, "demo")
+        engine.store.save("demo", policy, revision, self.projects.config["projects"], set())
+        receipt = await engine.call(cid, "read_image", {"path":"ok.png"})
+        aid = receipt.structuredContent["id"]
+        self.assertFalse(list_visual_items(self.state)["items"])
+        engine.store.decide(aid, "allow_once", instance=engine.instance)
+        with engine.store.tx() as db:
+            row = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
+        await engine.run_approved(row)
+        for _ in range(2):
+            result = await engine.call(cid, "approval_status", {"id":aid})
+            self.assertEqual([b.type for b in result.content], ["text","text","image"])
+        image, = list_visual_items(self.state)["items"]
+        self.assertEqual(image["count"], 1)
+
     async def test_missing_issuer_skips_ticket_creation(self):
         issue = Mock(wraps=self.auth.create_download_ticket)
         engine = self.make_engine(ticket_factory=issue)

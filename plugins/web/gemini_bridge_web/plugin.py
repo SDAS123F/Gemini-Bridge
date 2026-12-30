@@ -109,6 +109,8 @@ async def run_steps(session, steps):
             case "fill":
                 await locator.fill(step.text)
             case "press":
+                if any(k in step.key.lower() for k in ("enter", "return", "\r", "\n")):
+                    raise ValueError("请手动确认发送")
                 await (locator.press(step.key) if locator else page.keyboard.press(step.key))
             case "hover":
                 await locator.hover()
@@ -188,7 +190,18 @@ class WebPlugin:
                     detail = "关闭内置浏览器" + ("（清空缓存）" if args.get("clear_profile") else "")
                 else:
                     detail = "读取内置浏览器当前页面快照"
-                return Scope(project, (RIGHT,), [], f"{action} {detail}"[:1800])
+                operations = []
+                if action == "browser_act":
+                    for step in steps:
+                        op = {"action": str(step["action"]), "target": str(step.get("ref") or step.get("selector") or "")}
+                        if step.get("url"):
+                            op["host"] = urlsplit(validate_public_url(step["url"])).hostname
+                        if step.get("submit"):
+                            op["submit"] = True
+                        if step.get("key"):
+                            op["key"] = str(step["key"])
+                        operations.append(op)
+                return Scope(project, (RIGHT,), [], f"{action} {detail}"[:1800], operations=operations)
 
             if action in NEW_SESSION or (action == "web_audit" and not args.get("browser_session_id")):
                 url = args.get("url")
@@ -347,12 +360,14 @@ class WebPlugin:
             height: HEIGHT = 860,
             include_screenshot: bool = True,
             project: str | None = None,
+            tab_key: Annotated[str, Field(max_length=128)] = "",
         ) -> list:
             """Open or reuse the dedicated built-in visible browser window (isolated persistent profile, never touches the user's main Chrome). Navigate to any http/https URL (or leave empty for the welcome page), and return numbered interactive elements (@e1, @e2...), readable text preview, tab list, and a WebP screenshot (打开专属内置浏览器窗口并访问任意网页，返回 @e1/@e2 编号元素清单、正文摘要与实时截图)."""
             cid, _, _ = ctx.current_call()
             async with asyncio.timeout(35):
                 summary, webp = await builtin_browser.open_url(
                     cid=cid,
+                    tab_key=tab_key,
                     url=url,
                     headless=headless,
                     width=width,
@@ -368,12 +383,14 @@ class WebPlugin:
             text_chars: Annotated[int, Field(ge=200, le=12000)] = 2500,
             full_page: bool = False,
             project: str | None = None,
+            tab_key: Annotated[str, Field(max_length=128)] = "",
         ) -> list:
             """Inspect the active tab of the built-in browser without performing actions. Returns fresh @e1/@e2 element refs, page text preview, tab list, human-handoff gate status (CAPTCHA/login/payment), and optional WebP screenshot (查看内置浏览器当前页面最新状态，适合用户手动登录或过完验证码后继续接力)."""
             cid, _, _ = ctx.current_call()
             async with asyncio.timeout(25):
                 summary, webp = await builtin_browser.snapshot(
                     cid=cid,
+                    tab_key=tab_key,
                     include_screenshot=include_screenshot,
                     max_elements=max_elements,
                     text_chars=text_chars,
@@ -386,6 +403,7 @@ class WebPlugin:
             actions_json: Annotated[str, Field(min_length=2, max_length=24000)],
             include_screenshot: bool = True,
             project: str | None = None,
+            tab_key: Annotated[str, Field(max_length=128)] = "",
         ) -> list:
             """Execute 1 to 15 batched actions in the built-in browser in ONE call and return fresh @e1/@e2 refs + screenshot. ALWAYS batch sequential fill/click/scroll/wait/extract/tab steps together instead of calling `browser_act` one step at a time (saves per-turn tool limits). Pass a JSON array string in `actions_json`, e.g. `[{"action":"fill","ref":"e3","value":"hello","submit":true},{"action":"wait","ms":1000}]`. Supported actions: goto(url), click(ref|selector|text, double?), fill(ref|selector|text, value, submit?), type(ref|selector|text, value, submit?), press(key, ref?), select(ref|selector, value), hover(ref|selector|text), scroll(direction=down|up|top|bottom, amount?), wait(ms|text), back, forward, reload, new_tab(url?), switch_tab(index), close_tab(index?), extract(selector?, max_chars?). Pause and ask the user if `needs_human_action` is true (内置浏览器批量动作流水线：务必把连续点击/填表/滚动/提取合并成 1 次调用以省步数)."""
             cid, _, _ = ctx.current_call()
@@ -393,6 +411,7 @@ class WebPlugin:
             async with asyncio.timeout(45):
                 summary, webp = await builtin_browser.run_actions(
                     cid=cid,
+                    tab_key=tab_key,
                     steps=steps,
                     include_screenshot=include_screenshot,
                 )
@@ -417,7 +436,7 @@ class WebPlugin:
         ) -> dict:
             """Close the built-in browser window. Keeps the isolated persistent profile (logins/cookies) by default; pass clear_profile=true to wipe it (关闭内置浏览器窗口，默认保留独立登录态)."""
             async with asyncio.timeout(20):
-                return await builtin_browser.close(clear_profile=clear_profile)
+                return await builtin_browser.close(clear_profile=clear_profile, cid=ctx.current_call()[0])
 
         ctx.register_tools(
             TOOLS,

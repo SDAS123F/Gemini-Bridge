@@ -1020,6 +1020,96 @@ function renderSessionTicketsPrefCard(state, handlers) {
   ]);
 }
 
+// Both permission surfaces consume the server's activity order. Never silently
+// retarget an existing draft or a risk confirmation when a link disappears.
+export function syncConnectionSelection(state) {
+  const dash = state.dashboard;
+  const prior = state.selectedConnectionId;
+  if (dash.connections.some((c) => c.id === prior)) return false;
+  const next = dash.connections[0]?.id ?? (dash.enforcement === "active" ? "" : "preview");
+  if (next === prior) return false;
+  state.selectedConnectionId = next;
+  state.riskConfirm = null;
+  state.policySaveState = "idle";
+  return true;
+}
+
+export function renderConnectionControls(container, state, handlers, overlay = false) {
+  const { connections, lastToolCall, policies } = state.dashboard;
+  const selected = connections.find((c) => c.id === state.selectedConnectionId);
+  if (!selected || (connections.length === 1 && !selected.revocable)) return;
+  const busy = state.policySaveState === "saving" || Boolean(state.revokingConnection);
+  const wrap = el("section", { class: "gb-connection-box", "aria-label": "管理连接身份" });
+  const row = el("div", { class: "gb-connection-row" });
+  const button = (action, text) => el("button", {
+    type: "button", class: overlay ? "gb-btn-ghost" : "btn", "data-action": action, text, disabled: busy,
+  });
+  const label = (c) => c.label || ("Gemini · " + c.id.slice(-8));
+  const select = el("select", {
+    id: "perm-conn-select", class: overlay ? "gb-select" : "connection-select",
+    "aria-label": "连接身份", disabled: busy,
+  });
+  const choose = (id) => {
+    if (busy || state.revokingConnection || id === selected.id) return;
+    if (state.policyDirty && !globalThis.confirm?.("切换连接将放弃当前未保存的权限修改，继续吗？")) {
+      select.value = selected.id;
+      return;
+    }
+    handlers.onSelectConnection(id);
+  };
+  if (connections.length > 1) {
+    row.append(el("label", { for: "perm-conn-select", text: "连接身份" }), select);
+    for (const c of connections) {
+      const tags = [];
+      if (c === connections[0]) tags.push(c.lastSeenAt ? "最近活跃" : "最新配对");
+      if (!(policies ?? []).some(p => p.projectId === state.selectedProjectId && p.policy?.connectionId === c.id)) {
+        tags.push("当前项目无策略");
+      }
+      const opt = el("option", { value: c.id, text: label(c) + (tags.length ? "（" + tags.join(" · ") + "）" : "") });
+      opt.selected = c.id === selected.id;
+      select.append(opt);
+    }
+    select.value = selected.id;
+    select.addEventListener("change", () => choose(select.value));
+  } else {
+    row.append(el("span", { text: "连接身份 · " + label(selected) }));
+  }
+  if (selected.revocable === true && handlers.onRevokeConnection) {
+    const revoke = button("revoke-connection", "吊销此连接");
+    revoke.addEventListener("click", async (event) => {
+      if (event.isTrusted !== true || document.hidden || state.revokingConnection ||
+          state.selectedConnectionId !== selected.id || state.policySaveState === "saving") return;
+      const warning = selected === connections[0] ? "这是最近活跃或最新配对的连接。" : "";
+      if (!globalThis.confirm?.("确定吊销 " + label(selected) + "？" + warning +
+          "该连接将立即失效，未保存的修改将丢失。保留本机策略及历史记录，恢复使用需重新配对。")) return;
+      state.revokingConnection = selected.id;
+      revoke.disabled = select.disabled = true;
+      try {
+        await handlers.onRevokeConnection(selected.id, true);
+      } catch (error) {
+        const message = error?.message || "吊销失败，请刷新后重试。";
+        if (handlers.onConnectionError) handlers.onConnectionError(message);
+        else wrap.append(el("div", { role: "alert", text: message }));
+      } finally {
+        state.revokingConnection = null;
+        revoke.disabled = select.disabled = false;
+      }
+    });
+    row.append(revoke);
+  }
+  wrap.append(row);
+  const denied = lastToolCall?.status === "denied" &&
+    connections.find((c) => c.id === lastToolCall.connectionId && c.id !== selected.id);
+  if (denied) {
+    const jump = button("switch-denied-connection", "切换到该连接");
+    jump.addEventListener("click", () => choose(denied.id));
+    wrap.append(el("div", { class: "gb-connection-alert", role: "status" }, [
+      el("span", { text: "最近一次被拒请求来自 " + label(denied) + "，当前正在编辑 " + label(selected) + "。" }), jump,
+    ]));
+  }
+  container.append(wrap);
+}
+
 export function renderPermissionsPanel(container, state, handlers) {
   container.replaceChildren();
 
@@ -1035,6 +1125,7 @@ export function renderPermissionsPanel(container, state, handlers) {
   }
 
   const dash = state.dashboard;
+  if (!state.riskConfirm) renderConnectionControls(container, state, handlers);
   const notInstalled = dash.enforcement !== "active";
   if (notInstalled) {
     container.append(
@@ -1167,7 +1258,7 @@ export function renderPermissionsPanel(container, state, handlers) {
       ]),
       el("span", {
         class: "mode-card-desc",
-        text: "全部本机权限均自动放行，不再询问（「自动跳过网页权限确认」在页面内灵动岛「设置」中单独控制）。",
+        text: "全部本机权限均自动放行，不再询问（网页确认仍由你在前台手动处理）。",
       }),
     ]
   );
@@ -1218,24 +1309,6 @@ export function renderPermissionsPanel(container, state, handlers) {
   container.append(moreBtn);
 
   if (!state.moreSettingsOpen) return;
-
-  if (dash.connections.length > 1) {
-    const connSelect = el("select", { id: "perm-conn-select" });
-    for (const c of dash.connections) {
-      const opt = el("option", { value: c.id, text: c.label || c.id });
-      if (c.id === state.selectedConnectionId) opt.selected = true;
-      connSelect.append(opt);
-    }
-    connSelect.addEventListener("change", () => handlers.onSelectConnection(connSelect.value));
-    container.append(
-      el("div", { class: "field-grid" }, [
-        el("div", { class: "field" }, [
-          el("label", { for: "perm-conn-select", text: "连接身份" }),
-          connSelect,
-        ]),
-      ])
-    );
-  }
 
   const hasCommandCap = Boolean(dash.capabilities?.command || Object.prototype.hasOwnProperty.call(draft, "command"));
   const baseRows = [
@@ -1508,7 +1581,7 @@ export function renderOverviewPanel(container, state, handlers) {
     return;
   }
 
-  const activeConnId = state.selectedConnectionId || dash.connections[0]?.id || "";
+  const activeConnId = dash.connections.find(c => c.id === state.selectedConnectionId)?.id ?? dash.connections[0]?.id ?? "";
 
   const canRemove =
     Boolean(dash?.capabilities?.workspaceRemove || state.desktopInfo) &&

@@ -6,10 +6,9 @@ one-click draft button in either the Web extension or Desktop Companion Island.
 """
 from __future__ import annotations
 
-import json
-import os
+import math
+from .state_io import atomic_json, read_state_json, resource_lock, revision
 from pathlib import Path
-import threading
 import time
 import uuid
 from typing import Any
@@ -24,7 +23,6 @@ DEFAULT_SETTINGS: dict[str, bool] = {
     "delegateHeavy": True,
 }
 
-_LOCK = threading.Lock()
 
 
 def _settings_path(state_dir: Path | str) -> Path:
@@ -34,31 +32,34 @@ def _settings_path(state_dir: Path | str) -> Path:
 def get_subagent_settings(state_dir: Path | str) -> dict[str, Any]:
     """Read shared orchestrator routing settings (Neon plans -> Helium executes)."""
     path = _settings_path(state_dir)
-    out: dict[str, Any] = dict(DEFAULT_SETTINGS)
+    with resource_lock(path):
+        return _settings_locked(path)
+
+
+def _settings_locked(path):
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            for k in DEFAULT_SETTINGS:
-                if k in raw:
-                    out[k] = bool(raw[k])
-    except (OSError, ValueError):
-        pass
-    return out
+        raw = read_state_json(path)
+    except FileNotFoundError:
+        raw = {}
+    if not isinstance(raw, dict) or any(type(raw[k]) is not bool for k in DEFAULT_SETTINGS if k in raw):
+        raise ValueError("Invalid subagent settings")
+    return {**{k: raw.get(k, v) for k, v in DEFAULT_SETTINGS.items()}, "revision": raw.get("revision", "0")}
 
 
 def set_subagent_settings(state_dir: Path | str, updates: dict[str, Any]) -> dict[str, Any]:
     """Atomically update shared orchestrator routing settings (effective immediately)."""
     path = _settings_path(state_dir)
-    with _LOCK:
-        cur = get_subagent_settings(state_dir)
+    with resource_lock(path):
+        cur = _settings_locked(path)
+        if updates.get("revision", cur["revision"]) != cur["revision"]:
+            raise ValueError("Settings have changed. Refresh before saving.")
         for k in DEFAULT_SETTINGS:
             if k in updates and updates[k] is not None:
-                cur[k] = bool(updates[k])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {**cur, "updatedAt": time.time()}
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+                if type(updates[k]) is not bool:
+                    raise ValueError("Expected boolean setting")
+                cur[k] = updates[k]
+        cur["revision"] = uuid.uuid4().hex
+        atomic_json(path, dict(cur, updatedAt=time.time()))
     return cur
 
 
@@ -95,12 +96,23 @@ def _queue_path(state_dir: Path | str) -> Path:
 
 def _load_locked(path: Path) -> list[dict[str, Any]]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = read_state_json(path)
         if isinstance(raw, dict) and isinstance(raw.get("tasks"), list):
-            return [t for t in raw["tasks"] if isinstance(t, dict) and t.get("id")]
-    except (OSError, ValueError):
-        pass
-    return []
+            tasks = raw["tasks"]
+            ids = set()
+            for t in tasks:
+                if (not isinstance(t, dict) or not isinstance(t.get("id"), str)
+                        or not t["id"].strip() or t["id"] in ids or t.get("status") not in VALID_STATUSES):
+                    raise ValueError("Invalid or duplicate subagent task")
+                ids.add(t["id"])
+                for field in ("createdAt", "updatedAt"):
+                    stamp = t.get(field, 0)
+                    if type(stamp) not in (int, float) or not 0 <= stamp < math.inf:
+                        raise ValueError("Invalid subagent timestamp")
+            return tasks
+    except FileNotFoundError:
+        return []
+    raise ValueError("Invalid subagent queue")
 
 
 def _save_locked(path: Path, tasks: list[dict[str, Any]]) -> None:
@@ -110,11 +122,9 @@ def _save_locked(path: Path, tasks: list[dict[str, Any]]) -> None:
         active = [t for t in tasks if t.get("status") in ("pending", "running")]
         finished = [t for t in tasks if t.get("status") not in ("pending", "running")]
         keep_fin = max(0, MAX_TASKS - len(active))
-        tasks = active + sorted(finished, key=lambda x: float(x.get("updatedAt") or 0), reverse=True)[:keep_fin]
+        tasks[:] = active + sorted(finished, key=lambda x: float(x.get("updatedAt") or 0), reverse=True)[:keep_fin]
     payload = {"version": 1, "updatedAt": time.time(), "tasks": tasks}
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_json(path, payload)
 
 
 def _counts(tasks: list[dict[str, Any]]) -> dict[str, int]:
@@ -128,7 +138,7 @@ def _counts(tasks: list[dict[str, Any]]) -> dict[str, int]:
 
 def _short(text: str, limit: int) -> str:
     s = str(text or "").strip()
-    return s if len(s) <= limit else s[:limit] + "…"
+    return s[:limit]
 
 
 def enqueue_task(
@@ -149,13 +159,13 @@ def enqueue_task(
         raise ValueError("子任务执行说明不能为空。")
     now = time.time()
     task: dict[str, Any] = {
-        "id": "sa-" + uuid.uuid4().hex[:6],
+        "id": "sa-" + uuid.uuid4().hex,
         "title": clean_title,
         "instructions": clean_inst,
         "targetModel": _short(target_model or "helium", 40).lower(),
         "fromModel": _short(from_model or "neon", 40).lower(),
         "workspace": _short(workspace, 80),
-        "workspacePath": _short(workspace_path, 400),
+        "workspacePath": str(workspace_path or ""),
         "status": "pending",
         "summary": "",
         "artifacts": [],
@@ -163,8 +173,10 @@ def enqueue_task(
         "updatedAt": now,
     }
     path = _queue_path(state_dir)
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
+        if sum(t["status"] in ("pending", "running") for t in tasks) >= MAX_TASKS:
+            raise ValueError("Subagent queue full")
         tasks.insert(0, task)
         _save_locked(path, tasks)
         counts = _counts(tasks)
@@ -180,12 +192,13 @@ def list_tasks(
     path = _queue_path(state_dir)
     lim = max(1, min(50, int(limit or 25)))
     st_filter = str(status or "").strip().lower()
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
+        rev = revision(path)
     counts = _counts(tasks)
     items = [t for t in tasks if (not st_filter or str(t.get("status") or "").lower() == st_filter)]
     items.sort(key=lambda x: float(x.get("updatedAt") or x.get("createdAt") or 0), reverse=True)
-    return {"tasks": items[:lim], "counts": counts}
+    return {"revision": rev, "tasks": items[:lim], "counts": counts}
 
 
 def get_task(state_dir: Path | str, task_id: str) -> dict[str, Any] | None:
@@ -193,7 +206,7 @@ def get_task(state_dir: Path | str, task_id: str) -> dict[str, Any] | None:
     if not tid:
         return None
     path = _queue_path(state_dir)
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
     for t in tasks:
         if t.get("id") == tid:
@@ -210,7 +223,7 @@ def claim_task(
     tid = str(task_id or "").strip()
     tm = str(target_model or "").strip().lower()
     path = _queue_path(state_dir)
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
         chosen = None
         if tid:
@@ -226,7 +239,7 @@ def claim_task(
             if pending:
                 pending.sort(key=lambda x: float(x.get("createdAt") or 0))
                 chosen = pending[0]
-        if chosen is None:
+        if chosen is None or chosen["status"] != "pending" or (tm and chosen["targetModel"] != tm):
             return {"claimed": False, "task": None, "counts": _counts(tasks)}
         if chosen.get("status") == "pending":
             chosen["status"] = "running"
@@ -249,9 +262,9 @@ def report_task(
     st = str(status or "done").strip().lower()
     if st not in ("running", "done", "failed", "cancelled"):
         raise ValueError("status 仅支持 running / done / failed / cancelled。")
-    clean_arts = [_short(a, 400) for a in (artifacts or []) if str(a or "").strip()][:20]
+    clean_arts = [str(a) for a in (artifacts or []) if str(a or "").strip()][:20]
     path = _queue_path(state_dir)
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
         found = None
         for t in tasks:
@@ -260,6 +273,8 @@ def report_task(
                 break
         if found is None:
             raise ValueError(f"未找到子任务：{tid}")
+        if found["status"] != "running" and not (found["status"] == "pending" and st == "cancelled"):
+            raise ValueError("Task not running or already finished")
         found["status"] = st
         found["summary"] = _short(summary, 6000)
         if clean_arts:
@@ -273,7 +288,7 @@ def report_task(
 def delete_task(state_dir: Path | str, task_id: str) -> dict[str, Any]:
     tid = str(task_id or "").strip()
     path = _queue_path(state_dir)
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
         next_tasks = [t for t in tasks if t.get("id") != tid]
         removed = len(next_tasks) != len(tasks)
@@ -284,7 +299,7 @@ def delete_task(state_dir: Path | str, task_id: str) -> dict[str, Any]:
 
 def clear_finished_tasks(state_dir: Path | str) -> dict[str, Any]:
     path = _queue_path(state_dir)
-    with _LOCK:
+    with resource_lock(path):
         tasks = _load_locked(path)
         kept = [t for t in tasks if t.get("status") in ("pending", "running")]
         removed = len(tasks) - len(kept)

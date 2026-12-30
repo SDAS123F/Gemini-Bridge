@@ -172,7 +172,7 @@ def _is_reparse_point(entry_stat: os.stat_result) -> bool:
 
 
 def _decode_item_url(url: str) -> str | None:
-    """将 Windows Search 返回的 file:C:/Users/... 转为规范 Windows 路径。"""
+    """将 Windows Search 返回的 file: URI 转为规范 Windows 路径。"""
     if not url:
         return None
     raw = url.strip()

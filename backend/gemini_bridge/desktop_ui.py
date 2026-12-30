@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 from . import native_host
 from .control_store import Store
 from .owner_auth import OwnerAuth, TICKET, ensure_secret_url_token
+from .state_io import resource_lock
 from .settings import read_json, state_dir, state_lock, write_json
 
 logger = logging.getLogger(__name__)
@@ -667,7 +668,7 @@ class DesktopBridgeApi:
                 tasks_file=None,
             )
             try:
-                with state_lock(directory):
+                with state_lock(directory), resource_lock(directory / "projects.json"):
                     project_id = edit_projects(directory, args)
                 return {"ok": True, "projectId": project_id, "path": cleaned}
             except (ValueError, OSError) as exc:
@@ -688,7 +689,7 @@ class DesktopBridgeApi:
             directory = self.directory
             args = SimpleNamespace(command="remove", name=cleaned)
             try:
-                with state_lock(directory):
+                with state_lock(directory), resource_lock(directory / "projects.json"):
                     edit_projects(directory, args)
                     latest = read_projects_config(directory)
                 return {
@@ -715,7 +716,7 @@ class DesktopBridgeApi:
 
             directory = self.directory
             try:
-                with state_lock(directory):
+                with state_lock(directory), resource_lock(directory / "projects.json"):
                     registry = read_projects_config(directory)
                     projects = registry.get("projects") or {}
                     if cleaned not in projects:

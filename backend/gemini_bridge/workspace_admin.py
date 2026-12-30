@@ -1,3 +1,4 @@
+from .state_io import resource_lock
 """Private native-host channel for adding workspace directories while MCP is running."""
 import asyncio
 from contextlib import asynccontextmanager
@@ -163,6 +164,10 @@ class WorkspaceAdmin:
         return resolve_target(request["path"], request.get("projectId"), self.projects, account_access=account_access)
 
     def _persist_projects(self, current, entries, default, *, on_tx=None, remove_base_check=None):
+        with resource_lock(self.overlay or self.registry):
+            self._persist_locked(current, entries, default, on_tx, remove_base_check)
+
+    def _persist_locked(self, current, entries, default, on_tx, remove_base_check):
         updated = dict(current, projects=entries, default=default)
         disk = json.loads(self.registry.read_text(encoding="utf-8"))
         if remove_base_check and self.overlay is not None and remove_base_check in disk["projects"]:
@@ -178,12 +183,21 @@ class WorkspaceAdmin:
                         default=extra.get("default") or disk["default"])
         if disk != current and disk != updated:
             raise WorkspaceError("project_conflict", "磁盘上的项目配置已另行修改，请先重载本机助手。")
+        previous = json.loads(target.read_text("utf-8")) if target.exists() else None
         if disk != updated:
             self.write_json(target, output)
-        with self.store.tx() as db:
-            self._update_catalog(db, projects=entries, default=default)
-            if on_tx:
-                on_tx(db)
+        try:
+            with self.store.tx() as db:
+                self._update_catalog(db, projects=entries, default=default)
+                if on_tx:
+                    on_tx(db)
+        except Exception:
+            if disk != updated:
+                if previous is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    self.write_json(target, previous)
+            raise
         self.projects.config = updated
 
     def add(self, path, name="", make_default=False):

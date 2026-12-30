@@ -247,6 +247,7 @@ CURSOR_SETTINGS_FILE = "cursor_settings.json"
 
 AGENT_CURSOR_JS = r"""(payload) => new Promise((resolve) => {
   try {
+    if (document.hidden) return resolve(null);
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
     const mode = String(payload.mode || 'move');
@@ -304,13 +305,18 @@ AGENT_CURSOR_JS = r"""(payload) => new Promise((resolve) => {
       cursor = document.createElement('div');
       cursor.id = '__gb_agent_cursor_el';
       cursor.style.cssText = 'position:fixed;left:0;top:0;width:28px;height:28px;pointer-events:none;transform-origin:3px 2px;transition:opacity 260ms ease,transform 110ms ease-out;filter:drop-shadow(0 3px 8px rgba(37,99,235,0.55));will-change:left,top,transform,opacity;';
-      cursor.innerHTML = [
-        '<svg width="26" height="26" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;">',
-        '<path d="M3.5 2.5L21.5 11.2L13.1 13.6L9.9 22L3.5 2.5Z" fill="#ffffff" stroke="#2563eb" stroke-width="2.1" stroke-linejoin="round"/>',
-        '<circle cx="4" cy="3" r="2.2" fill="#3b82f6" fill-opacity="0.85"/>',
-        '</svg>',
-        '<div id="__gb_agent_cursor_pill" style="position:absolute;left:18px;top:16px;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,0.94);color:#fff;font:600 11px/16px system-ui,-apple-system,sans-serif;white-space:nowrap;box-shadow:0 4px 12px rgba(37,99,235,0.35);transition:opacity 220ms ease;opacity:0;"></div>',
-      ].join('');
+      const svgNode = (tag, attrs) => {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+        return node;
+      };
+      const icon = svgNode("svg", {width:26, height:26, viewBox:"0 0 26 26", fill:"none"});
+      icon.append(svgNode("path", {d:"M3.5 2.5L21.5 11.2L13.1 13.6L9.9 22Z",fill:"white",stroke:"#2563eb","stroke-width":2.1}),
+                  svgNode("circle", {cx:4, cy:3, r:2.2, fill:"#3b82f6"}));
+      const badge = document.createElement("div");
+      badge.id = "__gb_agent_cursor_pill";
+      badge.style.cssText = "position:absolute;left:18px;top:16px;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,0.94);color:#fff;font:600 11px/16px system-ui,-apple-system,sans-serif;white-space:nowrap;box-shadow:0 4px 12px rgba(37,99,235,0.35);transition:opacity 220ms ease;opacity:0;";
+      cursor.append(icon, badge);
       root.appendChild(cursor);
     }
     const pill = document.getElementById('__gb_agent_cursor_pill');
@@ -326,6 +332,7 @@ AGENT_CURSOR_JS = r"""(payload) => new Promise((resolve) => {
       lastLabel: '',
     };
     window.__gb_agent_cursor = st;
+    const generation = st.generation = (st.generation || 0) + 1;
 
     const startX = typeof payload.fromX === 'number' ? payload.fromX : st.lastX;
     const startY = typeof payload.fromY === 'number' ? payload.fromY : st.lastY;
@@ -358,6 +365,7 @@ AGENT_CURSOR_JS = r"""(payload) => new Promise((resolve) => {
     const ctx = canvas.getContext('2d');
     const TRAIL_TTL = 300;
     const renderTrail = () => {
+      if (!root.isConnected || document.hidden) { st.rafId = 0; return; }
       if (!ctx) return;
       const now = performance.now();
       st.trail = st.trail.filter((pt) => now - pt.t < TRAIL_TTL);
@@ -500,6 +508,7 @@ AGENT_CURSOR_JS = r"""(payload) => new Promise((resolve) => {
     const t0 = performance.now();
 
     const tick = (now) => {
+      if (document.hidden || !root.isConnected || generation !== st.generation || now - t0 > 800) return resolve(null);
       const p = Math.min(1, (now - t0) / duration);
       const e = 1 - Math.pow(1 - p, 3);
       const u = 1 - e;
@@ -524,6 +533,16 @@ SET_CURSOR_VISIBLE_JS = r"""(visible) => {
 }"""
 
 HIGHLIGHT_JS = AGENT_CURSOR_JS
+
+
+def google_read_only(page):
+    # Check live frames on every step, including popup and redirect destinations.
+    for frame in [page, *page.frames]:
+        host = (urlsplit(frame.url).hostname or "").lower().rstrip(".")
+        if any(host == root or host.endswith("." + root) for root in
+               ("gemini.google.com", "accounts.google.com", "myaccount.google.com", "aistudio.google.com")):
+            return True
+    return False
 
 
 def validate_public_url(raw_url: str) -> str:
@@ -648,16 +667,15 @@ class BuiltinBrowserManager:
         self._pw = None
         self._context = None
         self._active_page = None
+        self._key_pages: dict[str, object] = {}
+        self._page_keys: dict[int, str] = {}
+        self._diagnostics: dict[str, tuple[deque, deque, deque]] = {}
         self._headless = False
         self._owner_cid: str | None = None
         self._touched = 0.0
         self._reaper: asyncio.Task | None = None
-        self._console_errors: deque[str] = deque(maxlen=20)
-        self._page_errors: deque[str] = deque(maxlen=20)
-        self._failed_requests: deque[dict] = deque(maxlen=20)
         self._hooked_pages: set[int] = set()
-        self._applied_cookie_mtime: float = 0.0
-        self._applied_clear_mtime: float = 0.0
+        self._profile_lease = None
         self._cursor_pos: tuple[float, float] = (640.0, 420.0)
         self._cursor_force_in_headless: bool = False
         self._cursor_settings_sig: tuple[int, int] = (-1, -1)
@@ -673,14 +691,18 @@ class BuiltinBrowserManager:
         settings_path = self.profile_dir / CURSOR_SETTINGS_FILE
         try:
             st = settings_path.stat()
-            sig = (st.st_mtime_ns, st.st_size)
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
             if sig != self._cursor_settings_sig:
                 raw = json.loads(settings_path.read_text(encoding="utf-8"))
-                self._cursor_settings_enabled = bool(raw.get("enabled", True)) if isinstance(raw, dict) else True
+                if not isinstance(raw, dict) or type(raw.get("enabled")) is not bool:
+                    raise ValueError("Invalid cursor settings")
+                self._cursor_settings_enabled = raw["enabled"]
                 self._cursor_settings_sig = sig
-        except (OSError, ValueError):
+        except FileNotFoundError:
             self._cursor_settings_enabled = True
             self._cursor_settings_sig = (-1, -1)
+        except (OSError, ValueError):
+            return False
         return self._cursor_settings_enabled
 
     def _should_show_cursor(self) -> bool:
@@ -690,41 +712,56 @@ class BuiltinBrowserManager:
         """Apply user-synced browser cookies (or clear marker) into the isolated built-in browser context."""
         if self._context is None:
             return 0
-        clear_marker = self.profile_dir / "cookies_clear_marker.json"
-        sync_file = self.profile_dir / "synced_cookies.json"
+        import uuid
+        from contextlib import ExitStack
+        from gemini_bridge.state_io import atomic_json, replace, resource_lock
 
-        # 1. Handle explicit user clear request first
-        if clear_marker.is_file():
-            try:
-                cmtime = clear_marker.stat().st_mtime
-            except OSError:
-                cmtime = 0.0
-            if cmtime > self._applied_clear_mtime:
-                with suppress(Exception):
+        target = self.profile_dir / "synced_cookies.json"
+        marker = self.profile_dir / "cookies_clear_marker.json"
+        with ExitStack() as locks:
+            async with asyncio.timeout(4):
+                while True:
+                    try:
+                        locks.enter_context(resource_lock(target, timeout=0))
+                        break
+                    except TimeoutError:
+                        await asyncio.sleep(.025)
+            async with asyncio.timeout(15):
+                if marker.exists():
+                    generation = json.loads(marker.read_text("utf-8")).get("generation")
                     await self._context.clear_cookies()
-                self._applied_clear_mtime = cmtime
-                self._applied_cookie_mtime = 0.0
-                with suppress(OSError):
-                    clear_marker.unlink(missing_ok=True)
+                    if target.exists():
+                        queued = json.loads(target.read_text("utf-8"))
+                        if not generation or queued.get("generation") != generation:
+                            target.unlink()
+                    marker.unlink()
+                # Old claims were interrupted. Never replay or delete a newer delivery.
+                for stale in self.profile_dir.glob(".import-*.json"):
+                    stale.unlink()
+                if not target.exists():
+                    return 0
+                claim = target.with_name(f".import-{uuid.uuid4().hex}.json")
+                replace(target, claim)
+                meta = self.profile_dir / "cookies_sync_meta.json"
+                result = {"status": "failed", "count": 0}
+                try:
+                    if claim.stat().st_size > 64 * 1024 * 1024:
+                        raise ValueError("Cookie batch too large")
+                    payload = json.loads(claim.read_text("utf-8"))
+                    raw_list = payload["cookies"]
+                    if not isinstance(raw_list, list):
+                        raise ValueError("Invalid cookie batch")
+                    imported = await self._apply_cookie_items(raw_list)
+                    result.update(count=imported, batchId=payload.get("batchId"), syncedAt=payload.get("syncedAt"),
+                                  status="applied" if imported == len(raw_list) else "partial")
+                    return imported
+                finally:
+                    claim.unlink(missing_ok=True)
+                    atomic_json(meta, result)
 
-        # 2. Import newly synced cookies once per synced file update
-        if not sync_file.is_file():
-            return 0
-        try:
-            smtime = sync_file.stat().st_mtime
-        except OSError:
-            return 0
-        if smtime <= self._applied_cookie_mtime:
-            return 0
+    async def _apply_cookie_items(self, raw_list):
 
-        try:
-            payload = json.loads(sync_file.read_text(encoding="utf-8"))
-            raw_list = payload.get("cookies") if isinstance(payload, dict) else []
-        except (OSError, ValueError):
-            return 0
-        if not isinstance(raw_list, list):
-            return 0
-
+        from gemini_bridge.safety import excluded_cookie_domain
         valid = []
         for item in raw_list:
             if not isinstance(item, dict):
@@ -733,6 +770,8 @@ class BuiltinBrowserManager:
             value = item.get("value")
             domain = item.get("domain")
             if not isinstance(name, str) or not name or not isinstance(value, str) or not isinstance(domain, str) or not domain:
+                continue
+            if excluded_cookie_domain(domain):
                 continue
             cookie = {
                 "name": name,
@@ -767,10 +806,6 @@ class BuiltinBrowserManager:
                     except Exception:
                         continue
 
-        self._applied_cookie_mtime = smtime
-        # Burn-after-reading: once imported into Chrome's encrypted cookie store, remove plaintext JSON from disk
-        with suppress(OSError):
-            sync_file.unlink(missing_ok=True)
         return imported
 
     def _is_alive(self) -> bool:
@@ -778,9 +813,52 @@ class BuiltinBrowserManager:
             return False
         try:
             pages = self._context.pages
-            return isinstance(pages, list)
+            return isinstance(pages, list) and (not self._context.browser or self._context.browser.is_connected())
         except Exception:
             return False
+
+    @staticmethod
+    def _tab_key(value: str) -> str:
+        if not isinstance(value, str) or len(value) > 128 or (value and not value.isprintable()):
+            raise ValueError("tab_key 必须是不超过 128 字符的可打印字符串")
+        return value
+
+    def _events(self, page):
+        key = self._page_keys.get(id(page), "")
+        if key not in self._diagnostics:
+            self._diagnostics[key] = (deque(maxlen=20), deque(maxlen=20), deque(maxlen=20))
+        return self._diagnostics[key]
+
+    def _select(self, key, page):
+        if key:
+            self._page_keys[id(page)] = key
+            self._key_pages[key] = page
+        else:
+            self._active_page = page
+        return page
+
+    def _tabs(self, key):
+        return [p for p in self._live_pages() if self._page_keys.get(id(p), "") == key]
+
+    def _current(self, key):
+        return self._key_pages.get(key) if key else self._active_page
+
+    async def _new_tab(self, key):
+        previous = self._active_page
+        page = await self._context.new_page()
+        self._hook_page(page)
+        if key and self._active_page is page:
+            self._active_page = previous if previous and not previous.is_closed() else None
+        return self._select(key, page)
+
+    async def _tab(self, key, *, create=False):
+        pages = self._tabs(key)
+        current = self._current(key)
+        if pages:
+            return self._select(key, current if current in pages else pages[-1])
+        if create:
+            return await self._new_tab(key)
+        raise ValueError("该标签页尚未打开或已关闭，请先调用 browser_open。")
 
     def _hook_page(self, page) -> None:
         pid = id(page)
@@ -792,15 +870,29 @@ class BuiltinBrowserManager:
 
         def on_console(msg):
             if msg.type == "error":
-                self._console_errors.append(str(msg.text)[:300])
+                self._events(page)[0].append(str(msg.text)[:300])
 
         def on_pageerror(exc):
-            self._page_errors.append(str(exc)[:300])
+            self._events(page)[1].append(str(exc)[:300])
 
         def on_reqfailed(req):
-            self._failed_requests.append({"url": str(req.url)[:240], "error": str(req.failure or "failed")[:120]})
+            self._events(page)[2].append({"url": str(req.url)[:240], "error": str(req.failure or "failed")[:120]})
+
+        def on_popup(child):
+            if page.context is self._context and not child.is_closed():
+                self._hook_page(child)
+                self._select(self._page_keys.get(pid, ""), child)
 
         def on_close(_p=None):
+            key = self._page_keys.pop(pid, "")
+            if key and self._key_pages.get(key) is page:
+                self._key_pages.pop(key)
+            if key and key not in self._page_keys.values():
+                self._diagnostics.pop(key, None)
+            for event, callback in (("popup", on_popup), ("console", on_console), ("pageerror", on_pageerror),
+                                    ("requestfailed", on_reqfailed), ("close", on_close)):
+                with suppress(Exception):
+                    page.remove_listener(event, callback)
             self._hooked_pages.discard(pid)
             if self._active_page is page:
                 self._active_page = None
@@ -808,6 +900,7 @@ class BuiltinBrowserManager:
         page.on("console", on_console)
         page.on("pageerror", on_pageerror)
         page.on("requestfailed", on_reqfailed)
+        page.on("popup", on_popup)
         page.on("close", on_close)
 
     def _live_pages(self) -> list:
@@ -823,28 +916,42 @@ class BuiltinBrowserManager:
                 continue
         return pages
 
+    def _check_owner(self, cid):
+        if self._owner_cid is not None and self._owner_cid != cid:
+            raise ValueError("Browser belongs to another connection")
+        self._touched = time.monotonic()
+
     async def _ensure_started(
         self,
         *,
         cid: str,
+        tab_key: str = "",
         headless: bool = False,
         width: int = 1280,
         height: int = 860,
     ):
-        # If browser was manually closed by user or headless mode changed, relaunch cleanly
+        self._check_owner(cid)
+        if self._context is not None and not self._is_alive():
+            await self._close_internal()
         if self._is_alive() and not self._live_pages():
             await self._close_internal()
-        if self._is_alive() and self._headless != headless:
+        if self._is_alive() and self._headless != headless and not (tab_key or self._page_keys):
             await self._close_internal()
 
-        if not self._is_alive():
+        starting = not self._is_alive()
+        if starting:
             self.profile_dir.mkdir(parents=True, exist_ok=True)
-            self._console_errors.clear()
-            self._page_errors.clear()
-            self._failed_requests.clear()
+            self._diagnostics.clear()
             self._hooked_pages.clear()
 
-            pw = await async_playwright().start()
+            from gemini_bridge.state_io import resource_lock
+            lease = resource_lock(self.profile_dir.parent / "browser-session", timeout=0)
+            lease.__enter__()
+            try:
+                pw = await async_playwright().start()
+            except BaseException:
+                lease.__exit__(None, None, None)
+                raise
             binary = find_local_browser_binary()
             launch_args = [
                 f"--window-size={width},{height}",
@@ -865,39 +972,38 @@ class BuiltinBrowserManager:
                     timeout=20_000,
                 )
             except BaseException:
+                lease.__exit__(None, None, None)
                 with suppress(Exception):
                     await pw.stop()
                 raise
 
-            # Only intercept dangerous local/internal schemes (do NOT intercept **/* http/https traffic,
-            # which disrupts HTTP/2/proxy connections on heavy sites)
+            self._profile_lease = lease
+            self._pw, self._context, self._owner_cid = pw, context, cid
+            self._reaper = asyncio.create_task(self._reap_loop())
+            # Avoid intercepting regular web traffic.
             for blocked_pattern in ("file://**/*", "chrome://**/*", "chrome-extension://**/*"):
                 with suppress(Exception):
                     await context.route(blocked_pattern, lambda route: route.abort("blockedbyclient"))
 
             def on_new_page(page):
                 self._hook_page(page)
-                self._active_page = page
+                if not self._page_keys:
+                    self._active_page = page
 
             context.on("page", on_new_page)
-            self._pw = pw
-            self._context = context
             self._headless = headless
 
         pages = self._live_pages()
-        if not pages:
-            page = await self._context.new_page()
-            self._hook_page(page)
-            self._active_page = page
-        elif self._active_page is None or self._active_page not in pages:
-            self._active_page = pages[-1]
+        if tab_key and starting and len(pages) == 1 and pages[0].url == "about:blank":
+            self._select(tab_key, pages[0])
+        page = await self._tab(tab_key, create=True)
 
         self._owner_cid = cid
         self._touched = time.monotonic()
         await self._sync_imported_cookies()
         if self._reaper is None or self._reaper.done():
             self._reaper = asyncio.create_task(self._reap_loop())
-        return self._active_page
+        return page
 
     async def _reap_loop(self) -> None:
         try:
@@ -915,21 +1021,33 @@ class BuiltinBrowserManager:
                             await self._close_internal()
                             return
         finally:
-            self._reaper = None
+            if self._reaper is asyncio.current_task():
+                self._reaper = None
 
     async def _close_internal(self) -> None:
+        if self._reaper and self._reaper is not asyncio.current_task():
+            self._reaper.cancel()
+            self._reaper = None
+        self._owner_cid = None
         ctx = self._context
         pw = self._pw
         self._context = None
         self._pw = None
         self._active_page = None
+        self._key_pages.clear()
+        self._page_keys.clear()
+        self._diagnostics.clear()
         self._hooked_pages.clear()
-        if ctx is not None:
-            with suppress(Exception):
-                await ctx.close()
-        if pw is not None:
-            with suppress(Exception):
-                await pw.stop()
+        try:
+            for resource, method in ((ctx, "close"), (pw, "stop")):
+                if resource is not None:
+                    with suppress(Exception):
+                        async with asyncio.timeout(5):
+                            await getattr(resource, method)()
+        finally:
+            if self._profile_lease:
+                self._profile_lease.__exit__(None, None, None)
+                self._profile_lease = None
 
     async def shutdown(self) -> None:
         if self._reaper is not None:
@@ -939,16 +1057,16 @@ class BuiltinBrowserManager:
         async with self._lock:
             await self._close_internal()
 
-    async def _list_tabs_info(self) -> list[dict]:
+    async def _list_tabs_info(self, key="") -> list[dict]:
         tabs = []
-        for idx, p in enumerate(self._live_pages()):
+        for idx, p in enumerate(self._tabs(key)):
             try:
                 title = (await p.title())[:120]
             except Exception:
                 title = ""
             tabs.append({
                 "index": idx,
-                "active": p is self._active_page,
+                "active": p is self._current(key),
                 "url": str(p.url or "")[:300],
                 "title": title,
             })
@@ -964,6 +1082,8 @@ class BuiltinBrowserManager:
         full_page: bool = False,
         extra: dict | None = None,
     ) -> tuple[dict, bytes | None]:
+        if not self.is_cursor_enabled():
+            await self._clear_cursor(page)
         with suppress(Exception):
             await page.wait_for_load_state("domcontentloaded", timeout=4000)
         snap = await page.evaluate(
@@ -985,11 +1105,19 @@ class BuiltinBrowserManager:
         elif gates.get("password_login"):
             human_hint = "页面包含密码登录框：如需登录，请提示用户在内置浏览器窗口中手动完成登录（内置浏览器会保留登录态）。"
 
+        if google_read_only(page):
+            needs_human = True
+            human_hint = "Google 对话及账号页面只读，请在前台手动处理。"
+
+        if page.is_closed():
+            raise ValueError("标签页已关闭，请重新打开。")
+        key = self._page_keys.get(id(page), "")
+        console, errors, failed = self._events(page)
         payload = {
             "url": str(page.url or "")[:500],
             "title": title,
             "headless": self._headless,
-            "tabs": await self._list_tabs_info(),
+            "tabs": await self._list_tabs_info(key),
             "viewport": snap.get("viewport"),
             "scroll": snap.get("scroll"),
             "element_count_total": snap.get("element_count_total", 0),
@@ -997,9 +1125,9 @@ class BuiltinBrowserManager:
             "text_preview": snap.get("text_preview", ""),
             "needs_human_action": needs_human,
             "gates": gates,
-            "console_errors": list(self._console_errors)[-6:],
-            "page_errors": list(self._page_errors)[-6:],
-            "failed_requests": list(self._failed_requests)[-6:],
+            "console_errors": list(console)[-6:],
+            "page_errors": list(errors)[-6:],
+            "failed_requests": list(failed)[-6:],
         }
         if human_hint:
             payload["human_hint"] = human_hint
@@ -1048,6 +1176,18 @@ class BuiltinBrowserManager:
             return page.get_by_text(txt, exact=False).first, None, txt[:28]
         raise ValueError("该动作需要提供 `ref`（如 `e3`）、`selector` 或 `text` 之一。")
 
+    async def _clear_cursor(self, page):
+        with suppress(Exception):
+            async with asyncio.timeout(.4):
+                await page.evaluate("""() => {
+                    const state = window.__gb_agent_cursor;
+                    if (!state) return;
+                    cancelAnimationFrame(state.rafId);
+                    clearTimeout(state.fadeTimer);
+                    document.getElementById('__gb_agent_hl_root')?.remove();
+                    delete window.__gb_agent_cursor;
+                }""")
+
     async def _flash_highlight(
         self,
         page,
@@ -1060,6 +1200,7 @@ class BuiltinBrowserManager:
         move_real_mouse: bool = False,
     ) -> None:
         if not self._should_show_cursor():
+            await self._clear_cursor(page)
             return
         box = None
         if loc is not None:
@@ -1088,7 +1229,8 @@ class BuiltinBrowserManager:
             "skipWait": bool(self._headless and self._cursor_force_in_headless),
         }
         with suppress(Exception):
-            res = await page.evaluate(AGENT_CURSOR_JS, payload)
+            async with asyncio.timeout(.9):
+                res = await page.evaluate(AGENT_CURSOR_JS, payload)
             if isinstance(res, dict) and isinstance(res.get("x"), (int, float)) and isinstance(res.get("y"), (int, float)):
                 self._cursor_pos = (float(res["x"]), float(res["y"]))
                 if move_real_mouse and not self._headless:
@@ -1097,34 +1239,36 @@ class BuiltinBrowserManager:
 
     async def _animate_scroll(self, page, direction: str, amount: int) -> None:
         if not self._should_show_cursor():
+            await self._clear_cursor(page)
             return
         with suppress(Exception):
-            vp = await page.evaluate("() => ({w: window.innerWidth || 1280, h: window.innerHeight || 800})")
-            w = float(vp.get("w", 1280))
-            h = float(vp.get("h", 800))
-            x = max(120.0, w * 0.82)
-            if direction == "up":
-                from_y, to_y, lbl = h * 0.62, h * 0.34, f"↑ 向上滚动 {amount}px"
-            elif direction == "top":
-                from_y, to_y, lbl = h * 0.55, h * 0.16, "↑ 回到顶部"
-            elif direction == "bottom":
-                from_y, to_y, lbl = h * 0.42, h * 0.84, "↓ 滚动到底部"
-            else:
-                from_y, to_y, lbl = h * 0.38, h * 0.66, f"↓ 向下滚动 {amount}px"
-            res = await page.evaluate(
-                AGENT_CURSOR_JS,
-                {
-                    "mode": "scroll",
-                    "label": lbl,
-                    "fromX": x,
-                    "fromY": from_y,
-                    "toX": x,
-                    "toY": to_y,
-                    "skipWait": bool(self._headless and self._cursor_force_in_headless),
-                },
-            )
-            if isinstance(res, dict) and isinstance(res.get("x"), (int, float)) and isinstance(res.get("y"), (int, float)):
-                self._cursor_pos = (float(res["x"]), float(res["y"]))
+            async with asyncio.timeout(.9):
+                vp = await page.evaluate("() => ({w: window.innerWidth || 1280, h: window.innerHeight || 800})")
+                w = float(vp.get("w", 1280))
+                h = float(vp.get("h", 800))
+                x = max(120.0, w * 0.82)
+                if direction == "up":
+                    from_y, to_y, lbl = h * 0.62, h * 0.34, f"↑ 向上滚动 {amount}px"
+                elif direction == "top":
+                    from_y, to_y, lbl = h * 0.55, h * 0.16, "↑ 回到顶部"
+                elif direction == "bottom":
+                    from_y, to_y, lbl = h * 0.42, h * 0.84, "↓ 滚动到底部"
+                else:
+                    from_y, to_y, lbl = h * 0.38, h * 0.66, f"↓ 向下滚动 {amount}px"
+                res = await page.evaluate(
+                    AGENT_CURSOR_JS,
+                    {
+                        "mode": "scroll",
+                        "label": lbl,
+                        "fromX": x,
+                        "fromY": from_y,
+                        "toX": x,
+                        "toY": to_y,
+                        "skipWait": bool(self._headless and self._cursor_force_in_headless),
+                    },
+                )
+                if isinstance(res, dict) and isinstance(res.get("x"), (int, float)) and isinstance(res.get("y"), (int, float)):
+                    self._cursor_pos = (float(res["x"]), float(res["y"]))
 
     async def _wait_after_possible_navigation(self, page, prev_url: str, timeout_ms: int = 4000) -> bool:
         """Wait briefly for navigation if an action triggered a URL change or page reload."""
@@ -1142,25 +1286,33 @@ class BuiltinBrowserManager:
                 await page.wait_for_load_state("networkidle", timeout=1500)
         return navigated
 
+    async def _submit_form(self, page, loc, prev_url):
+        if google_read_only(page):
+            raise ValueError("请手动处理 Google 页面")
+        submitted = await loc.evaluate("""el => {
+          const form = el.form || el.closest('form');
+          if (!form || !form.requestSubmit || el.isContentEditable ||
+              el.tagName === 'TEXTAREA' || el.type === 'password') return false;
+          form.requestSubmit();
+          return true;
+        }""")
+        if not submitted:
+            raise ValueError("当前控件需要手动确认")
+        await self._wait_after_possible_navigation(page, prev_url, timeout_ms=1400)
+
     async def _safe_click(self, loc, *, double: bool = False) -> None:
         with suppress(Exception):
             await loc.scroll_into_view_if_needed(timeout=2000)
-        try:
-            if double:
-                await loc.dblclick(timeout=4500)
-            else:
-                await loc.click(timeout=4500)
-        except Exception:
-            # Fallback for custom overlays / styled labels wrapping hidden submit inputs
-            if double:
-                await loc.dblclick(timeout=3000, force=True)
-            else:
-                await loc.click(timeout=3000, force=True)
+        if google_read_only(loc.page):
+            raise ValueError("请手动处理 Google 页面")
+        click = loc.dblclick if double else loc.click
+        await click(timeout=4500)
 
     async def open_url(
         self,
         *,
         cid: str,
+        tab_key: str = "",
         url: str = "",
         headless: bool = False,
         width: int = 1280,
@@ -1169,8 +1321,9 @@ class BuiltinBrowserManager:
     ) -> tuple[dict, bytes | None]:
         clean_url = validate_public_url(url) if str(url or "").strip() else ""
         async with self._lock:
-            page = await self._ensure_started(cid=cid, headless=headless, width=width, height=height)
-            if not headless:
+            page = await self._ensure_started(cid=cid, tab_key=self._tab_key(tab_key),
+                                              headless=headless, width=width, height=height)
+            if not self._headless:
                 with suppress(Exception):
                     await page.bring_to_front()
             if clean_url:
@@ -1185,17 +1338,16 @@ class BuiltinBrowserManager:
         self,
         *,
         cid: str,
+        tab_key: str = "",
         include_screenshot: bool = True,
         max_elements: int = 100,
         text_chars: int = 2500,
         full_page: bool = False,
     ) -> tuple[dict, bytes | None]:
         async with self._lock:
-            pages = self._live_pages()
-            if not pages:
-                raise ValueError("内置浏览器尚未打开，请先调用 `browser_open`。")
-            page = self._active_page if self._active_page in pages else pages[-1]
-            self._active_page = page
+            self._check_owner(cid)
+            key = self._tab_key(tab_key)
+            page = await self._tab(key)
             self._owner_cid = cid
             await self._sync_imported_cookies()
             return await self._snapshot_page(
@@ -1210,22 +1362,24 @@ class BuiltinBrowserManager:
         self,
         *,
         cid: str,
+        tab_key: str = "",
         steps: list[dict],
         include_screenshot: bool = True,
     ) -> tuple[dict, bytes | None]:
         if not steps or len(steps) > 15:
             raise ValueError("`actions_json` 需为包含 1 到 15 个动作对象的 JSON 数组。")
         async with self._lock:
-            pages = self._live_pages()
+            self._check_owner(cid)
+            scope_key = self._tab_key(tab_key)
+            pages = self._tabs(scope_key)
             if not pages:
                 # Convenience: if first step is goto, auto-launch visible built-in browser
                 if str(steps[0].get("action") or "").lower() == "goto":
-                    page = await self._ensure_started(cid=cid, headless=False)
+                    page = await self._ensure_started(cid=cid, tab_key=scope_key, headless=False)
                 else:
                     raise ValueError("内置浏览器尚未打开，请先调用 `browser_open`。")
             else:
-                page = self._active_page if self._active_page in pages else pages[-1]
-                self._active_page = page
+                page = await self._tab(scope_key)
                 self._owner_cid = cid
                 await self._sync_imported_cookies()
 
@@ -1239,6 +1393,10 @@ class BuiltinBrowserManager:
                 if not isinstance(step, dict):
                     raise ValueError(f"第 {idx} 步动作必须是 JSON 对象。")
                 act = str(step.get("action") or "").strip().lower()
+                if google_read_only(page) and act not in {"wait", "extract", "switch_tab", "new_tab", "goto"}:
+                    break
+                if act == "press" and re.search(r"(enter|return|\r|\n)", str(step.get("key", "")), re.I):
+                    raise ValueError("请手动确认发送，禁止模拟回车")
                 if act == "goto":
                     target_url = validate_public_url(step.get("url", ""))
                     await page.goto(target_url, wait_until="domcontentloaded", timeout=20_000)
@@ -1258,12 +1416,13 @@ class BuiltinBrowserManager:
                         double=is_dbl,
                         move_real_mouse=True,
                     )
+                    if google_read_only(page):
+                        break
                     await self._safe_click(loc, double=is_dbl)
                     await self._wait_after_possible_navigation(page, prev_url, timeout_ms=2500)
                     # Follow newly opened tab if click opened a new page
-                    latest_pages = self._live_pages()
-                    if latest_pages and self._active_page in latest_pages:
-                        page = self._active_page
+                    if self._current(scope_key) in self._tabs(scope_key):
+                        page = self._current(scope_key)
                     executed.append({"step": idx, "action": "click", "target": lbl})
                 elif act == "fill":
                     loc, css, lbl = await self._resolve_locator(page, step)
@@ -1272,42 +1431,34 @@ class BuiltinBrowserManager:
                     await self._flash_highlight(page, css, f"输入 {lbl}", loc=loc, mode="click")
                     with suppress(Exception):
                         await loc.scroll_into_view_if_needed(timeout=2000)
+                    if google_read_only(page):
+                        break
                     await loc.fill(val, timeout=6000)
                     if step.get("submit"):
-                        await loc.press("Enter", timeout=4000)
-                        navigated = await self._wait_after_possible_navigation(page, prev_url, timeout_ms=1400)
-                        if not navigated:
-                            # Fallback: trigger native HTML form submission when site JS fails to bind Enter
-                            with suppress(Exception):
-                                submitted = await loc.evaluate(
-                                    """(el) => {
-                                        const form = el.form || (el.closest && el.closest('form'));
-                                        if (!form) return false;
-                                        if (typeof form.requestSubmit === 'function') { form.requestSubmit(); return true; }
-                                        if (typeof form.submit === 'function') { form.submit(); return true; }
-                                        return false;
-                                    }"""
-                                )
-                                if submitted:
-                                    await self._wait_after_possible_navigation(page, prev_url, timeout_ms=3500)
+                        await self._submit_form(page, loc, prev_url)
                     executed.append({"step": idx, "action": "fill", "target": lbl, "submit": bool(step.get("submit"))})
                 elif act == "type":
                     loc, css, lbl = await self._resolve_locator(page, step)
                     val = str(step.get("value") if "value" in step else step.get("text", ""))
                     await self._flash_highlight(page, css, f"键入 {lbl}", loc=loc, mode="click")
+                    if google_read_only(page):
+                        break
                     await loc.click(timeout=8000)
+                    if google_read_only(page):
+                        break
                     await loc.press_sequentially(val, delay=25, timeout=12000)
                     if step.get("submit"):
-                        await loc.press("Enter")
-                        await asyncio.sleep(0.35)
+                        await self._submit_form(page, loc, page.url)
                     executed.append({"step": idx, "action": "type", "target": lbl})
                 elif act == "press":
                     key = str(step.get("key") or "").strip()
                     if not key or len(key) > 60:
-                        raise ValueError("press 动作需要有效的 `key`（如 `Enter`、`Escape`）。")
+                        raise ValueError("press 动作需要有效的 `key`（如 Escape、Tab）。")
                     if step.get("ref") or step.get("selector") or step.get("text"):
                         loc, css, lbl = await self._resolve_locator(page, step)
                         await self._flash_highlight(page, css, f"按键 {key}", loc=loc, mode="move")
+                        if google_read_only(page):
+                            break
                         await loc.press(key, timeout=8000)
                     else:
                         await page.keyboard.press(key)
@@ -1317,6 +1468,8 @@ class BuiltinBrowserManager:
                     loc, css, lbl = await self._resolve_locator(page, step)
                     val = str(step.get("value") or "")
                     await self._flash_highlight(page, css, f"选择 {lbl}", loc=loc, mode="click")
+                    if google_read_only(page):
+                        break
                     try:
                         await loc.select_option(value=val, timeout=6000)
                     except Exception:
@@ -1325,6 +1478,8 @@ class BuiltinBrowserManager:
                 elif act == "hover":
                     loc, css, lbl = await self._resolve_locator(page, step)
                     await self._flash_highlight(page, css, f"悬停 {lbl}", loc=loc, mode="move", move_real_mouse=True)
+                    if google_read_only(page):
+                        break
                     await loc.hover(timeout=8000)
                     executed.append({"step": idx, "action": "hover", "target": lbl})
                 elif act == "scroll":
@@ -1361,38 +1516,29 @@ class BuiltinBrowserManager:
                     await page.reload(wait_until="domcontentloaded", timeout=15_000)
                     executed.append({"step": idx, "action": "reload", "url": page.url})
                 elif act == "new_tab":
-                    new_page = await self._context.new_page()
-                    self._hook_page(new_page)
-                    self._active_page = new_page
-                    page = new_page
+                    page = await self._new_tab(scope_key)
                     if step.get("url"):
                         await page.goto(validate_public_url(step["url"]), wait_until="domcontentloaded", timeout=20_000)
                     executed.append({"step": idx, "action": "new_tab", "url": page.url})
                 elif act == "switch_tab":
                     tab_idx = int(step.get("index", 0))
-                    live = self._live_pages()
+                    live = self._tabs(scope_key)
                     if not (0 <= tab_idx < len(live)):
                         raise ValueError(f"标签页索引 {tab_idx} 超出范围（共 {len(live)} 个）。")
                     page = live[tab_idx]
-                    self._active_page = page
+                    self._select(scope_key, page)
                     with suppress(Exception):
                         await page.bring_to_front()
                     executed.append({"step": idx, "action": "switch_tab", "index": tab_idx, "url": page.url})
                 elif act == "close_tab":
-                    live = self._live_pages()
+                    live = self._tabs(scope_key)
                     tab_idx = int(step.get("index", live.index(page) if page in live else 0))
                     if not (0 <= tab_idx < len(live)):
                         raise ValueError(f"标签页索引 {tab_idx} 超出范围。")
                     target_p = live[tab_idx]
                     await target_p.close()
-                    rem = self._live_pages()
-                    if rem:
-                        page = rem[-1]
-                        self._active_page = page
-                    else:
-                        page = await self._context.new_page()
-                        self._hook_page(page)
-                        self._active_page = page
+                    rem = self._tabs(scope_key)
+                    page = self._select(scope_key, rem[-1]) if rem else await self._new_tab(scope_key)
                     executed.append({"step": idx, "action": "close_tab", "index": tab_idx})
                 elif act == "extract":
                     sel = str(step.get("selector") or "body").strip()
@@ -1412,7 +1558,8 @@ class BuiltinBrowserManager:
 
     async def manage_tabs(self, *, cid: str, action: str = "list", index: int = 0, url: str = "") -> dict:
         async with self._lock:
-            pages = self._live_pages()
+            self._check_owner(cid)
+            pages = self._tabs("")
             if not pages:
                 if action == "new":
                     page = await self._ensure_started(cid=cid, headless=False)
@@ -1443,17 +1590,20 @@ class BuiltinBrowserManager:
                 if not (0 <= index < len(pages)):
                     raise ValueError(f"标签页索引 {index} 超出范围（共 {len(pages)} 个）。")
                 await pages[index].close()
-                rem = self._live_pages()
+                rem = self._tabs("")
                 self._active_page = rem[-1] if rem else None
                 return {"action": "close", "running": bool(rem), "tabs": await self._list_tabs_info()}
             raise ValueError("action 仅支持 list / switch / new / close。")
 
-    async def close(self, *, clear_profile: bool = False) -> dict:
+    async def close(self, *, clear_profile: bool = False, cid=None) -> dict:
         async with self._lock:
+            if cid is not None:
+                self._check_owner(cid)
             await self._close_internal()
             cleared = False
             if clear_profile and self.profile_dir.exists():
-                with suppress(OSError):
-                    shutil.rmtree(self.profile_dir, ignore_errors=True)
-                    cleared = not self.profile_dir.exists()
+                from gemini_bridge.state_io import resource_lock
+                with resource_lock(self.profile_dir.parent / "browser-session", timeout=0):
+                    await asyncio.to_thread(shutil.rmtree, self.profile_dir)
+                    cleared = True
             return {"closed": True, "profile_cleared": cleared}

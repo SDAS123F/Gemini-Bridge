@@ -1,7 +1,10 @@
 """Owner configuration and service state live outside the source tree."""
 import json
 import os
+import sqlite3
 import shutil
+from contextlib import closing, ExitStack
+from .state_io import atomic_json, resource_lock, replace
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -119,20 +122,21 @@ def _maybe_migrate_legacy_to_state(state_root: Path) -> None:
         migrate_memory_files(legacy_mem, mem_dst, legacy_ckpt, ckpt_dst)
 
 
-def memory_dir(directory=None) -> Path:
+def memory_dir(directory=None, *, custom=None) -> Path:
     env_custom = os.environ.get("GEMINI_BRIDGE_MEMORY_DIR", "").strip()
     if env_custom:
         base = Path(os.path.expanduser(env_custom))
         base.mkdir(parents=True, exist_ok=True)
         return base
-    user_custom = custom_memory_dir(directory)
+    user_custom = custom_memory_dir(directory) if custom is None else custom
     if user_custom:
         try:
             base = Path(os.path.expanduser(user_custom))
             base.mkdir(parents=True, exist_ok=True)
             return base
         except OSError:
-            pass
+            if custom is not None:
+                raise
     default_os = _default_os_state_dir()
     env_state = os.environ.get("GEMINI_BRIDGE_STATE_DIR", "").strip()
     candidate: Path | None = None
@@ -151,20 +155,21 @@ def memory_dir(directory=None) -> Path:
     return base
 
 
-def checkpoint_dir(directory=None) -> Path:
+def checkpoint_dir(directory=None, *, custom=None) -> Path:
     env_custom = os.environ.get("GEMINI_BRIDGE_CHECKPOINT_DIR", "").strip()
     if env_custom:
         base = Path(os.path.expanduser(env_custom))
         base.mkdir(parents=True, exist_ok=True)
         return base
-    user_custom = custom_memory_dir(directory)
+    user_custom = custom_memory_dir(directory) if custom is None else custom
     if user_custom:
         try:
             base = Path(os.path.expanduser(user_custom)) / "checkpoints"
             base.mkdir(parents=True, exist_ok=True)
             return base
         except OSError:
-            pass
+            if custom is not None:
+                raise
     default_os = _default_os_state_dir()
     env_state = os.environ.get("GEMINI_BRIDGE_STATE_DIR", "").strip()
     candidate: Path | None = None
@@ -181,37 +186,53 @@ def checkpoint_dir(directory=None) -> Path:
     return base
 
 
-def migrate_memory_files(old_mem: Path, new_mem: Path, old_ckpt: Path, new_ckpt: Path) -> int:
-    """Safely copy existing memory/checkpoint files to a newly chosen folder without deleting originals."""
-    copied = 0
-    try:
-        old_m = old_mem.resolve()
-        new_m = new_mem.resolve()
-        if old_m != new_m and old_m.is_dir():
-            new_m.mkdir(parents=True, exist_ok=True)
-            for fname in ("memory.sqlite3", "auto_ledger.json"):
-                src = old_m / fname
-                dst = new_m / fname
-                if src.is_file() and not dst.exists():
-                    shutil.copy2(src, dst)
-                    copied += 1
-    except OSError:
-        pass
-    try:
-        old_c = old_ckpt.resolve()
-        new_c = new_ckpt.resolve()
-        if old_c != new_c and old_c.is_dir():
-            new_c.mkdir(parents=True, exist_ok=True)
-            if (old_c / "index.json").is_file() and not (new_c / "index.json").exists():
-                for item in old_c.iterdir():
-                    if item.is_file() and (item.name == "index.json" or item.suffix.lower() == ".md"):
-                        dst = new_c / item.name
-                        if not dst.exists():
-                            shutil.copy2(item, dst)
-                            copied += 1
-    except OSError:
-        pass
-    return copied
+def migrate_memory_files(old_mem, new_mem, old_ckpt, new_ckpt, *, commit=None):
+    """Stage a WAL-consistent copy. Existing destinations are independent libraries."""
+    with ExitStack() as locks, ExitStack() as cleanup, ExitStack() as rollback:
+        for path in (old_mem / "auto_ledger.json", old_ckpt / "index.json"):
+            locks.enter_context(resource_lock(path))
+        staged = []
+        for source, target, names in (
+            (old_mem, new_mem, ["memory.sqlite3", "auto_ledger.json"]),
+            (old_ckpt, new_ckpt, [p.name for p in old_ckpt.glob("*.md")] + ["index.json"]),
+        ):
+            if source.resolve() == target.resolve():
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            if source == old_ckpt and (target / "index.json").exists():
+                continue
+            for name in names:
+                src, dst = source / name, target / name
+                if not src.is_file() or dst.exists():
+                    continue
+                if src.is_symlink():
+                    raise ValueError("Cannot migrate symlinks")
+                with NamedTemporaryFile(dir=target, delete=False) as tmp:
+                    stage = Path(tmp.name)
+                cleanup.callback(stage.unlink, missing_ok=True)
+                if name == "memory.sqlite3":
+                    with closing(sqlite3.connect(src.as_uri() + "?mode=ro", uri=True)) as db, closing(sqlite3.connect(stage)) as out:
+                        db.backup(out)
+                        if out.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                            raise ValueError("Memory verification failed")
+                elif name == "index.json":
+                    from .safety import checkpoint_path
+                    rows = json.loads(src.read_text("utf-8"))
+                    for row in rows:
+                        row["path"] = str(checkpoint_path(target, row["id"]))
+                    atomic_json(stage, rows)
+                else:
+                    shutil.copyfile(src, stage)
+                staged.append((stage, dst))
+        for stage, dst in staged:
+            if dst.exists():
+                raise FileExistsError(dst)
+            replace(stage, dst)
+            rollback.callback(dst.unlink, missing_ok=True)
+        if commit:
+            commit()
+        rollback.pop_all()
+        return len(staged)
 
 
 def state_dir():
@@ -234,15 +255,7 @@ def read_json(path, default):
 
 
 def write_json(path, data):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
-        temporary = Path(out.name)
-        try:
-            json.dump(data, out, ensure_ascii=False, indent=2)
-            out.write("\n")
-            out.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    atomic_json(path, data)
 
 
 class StateBusy(ValueError):

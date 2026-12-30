@@ -1,3 +1,4 @@
+from .state_io import clear_pending, cursor_state, publish_cookies, resource_lock, revision
 """Owner-only Native Messaging v1 control plane."""
 
 import http.client
@@ -64,25 +65,13 @@ COOKIE_SYNC_FILE = "synced_cookies.json"
 COOKIE_META_FILE = "cookies_sync_meta.json"
 COOKIE_CLEAR_MARKER = "cookies_clear_marker.json"
 _COOKIE_BATCH_RE = re.compile(r"^[a-zA-Z0-9_-]{4,48}$")
-_EXCLUDED_COOKIE_DOMAINS = (
-    "google.com",
-    "googleapis.com",
-    "gstatic.com",
-    "googleusercontent.com",
-    "youtube.com",
-    "withgoogle.com",
-)
+from .safety import excluded_cookie_domain as _is_excluded_cookie_domain
 _SAME_SITE_MAP = {
     "no_restriction": "None",
     "none": "None",
     "lax": "Lax",
     "strict": "Strict",
 }
-
-
-def _is_excluded_cookie_domain(domain: str) -> bool:
-    host = domain.strip().lower().lstrip(".")
-    return any(host == d or host.endswith("." + d) for d in _EXCLUDED_COOKIE_DOMAINS)
 
 
 def _sanitize_cookie_item(raw):
@@ -94,6 +83,8 @@ def _sanitize_cookie_item(raw):
     if not isinstance(name, str) or not name or not isinstance(value, str) or not isinstance(domain, str) or not domain:
         return None
     if _is_excluded_cookie_domain(domain):
+        return None
+    if any(type(raw[k]) is not bool for k in ("secure", "httpOnly") if k in raw):
         return None
     if len(name) > 512 or len(value) > 8192 or len(domain) > 512:
         return None
@@ -107,7 +98,7 @@ def _sanitize_cookie_item(raw):
         "secure": bool(raw.get("secure", False)),
     }
     exp = raw.get("expires")
-    if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp > 0:
+    if isinstance(exp, (int, float)) and not isinstance(exp, bool) and 0 < exp < 2**53:
         item["expires"] = float(exp)
     ss = str(raw.get("sameSite") or "").strip().lower()
     if ss in _SAME_SITE_MAP:
@@ -125,36 +116,27 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
     meta_path = profile_dir / COOKIE_META_FILE
     clear_marker = profile_dir / COOKIE_CLEAR_MARKER
 
-    if phase == "cursor_status":
-        cursor_path = profile_dir / "cursor_settings.json"
-        enabled = True
-        try:
-            if cursor_path.is_file():
-                raw = json.loads(cursor_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    enabled = bool(raw.get("enabled", True))
-        except (OSError, ValueError):
-            enabled = True
-        return {"cursorEnabled": enabled}
+    if phase in ("cursor_set", "cursor_status"):
+        if phase == "cursor_set" and type(request.get("enabled")) is not bool:
+            raise ValueError("Invalid cursor setting")
+        return cursor_state(profile_dir / "cursor_settings.json", request.get("enabled") if phase == "cursor_set" else None)
+    with resource_lock(target_path):
+        return _cookie_transaction(profile_dir, target_path, meta_path, phase, request)
 
-    if phase == "cursor_set":
-        enabled = bool(request.get("enabled", True))
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        cursor_path = profile_dir / "cursor_settings.json"
-        tmp_cursor = profile_dir / ".cursor_settings.tmp"
-        tmp_cursor.write_text(json.dumps({"enabled": enabled, "updatedAt": time.time()}, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp_cursor, cursor_path)
-        return {"cursorEnabled": enabled}
+
+def _cookie_transaction(profile_dir, target_path, meta_path, phase, request):
 
     if phase == "status":
-        for p in (meta_path, target_path):
+        for p in (target_path, meta_path):
             try:
                 if p.is_file():
                     meta = json.loads(p.read_text(encoding="utf-8"))
                     count = int(meta.get("count") or len(meta.get("cookies") or []))
+                    if meta.get("status") in {"partial", "failed"}:
+                        return {"hasSynced": count > 0, "count": count, "status": meta["status"], "syncedAt": meta.get("syncedAt")}
                     if count > 0:
                         return {
-                            "hasSynced": True,
+                            "hasSynced": True, "status": meta.get("status", "pending"),
                             "count": count,
                             "syncedAt": float(meta.get("syncedAt") or p.stat().st_mtime),
                         }
@@ -163,19 +145,8 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
         return {"hasSynced": False, "count": 0, "syncedAt": 0}
 
     if phase == "clear":
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        for p in (target_path, meta_path):
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
-        for stale in profile_dir.glob(".cookies_batch_*.jsonl"):
-            try:
-                stale.unlink(missing_ok=True)
-            except OSError:
-                pass
-        clear_marker.write_text(json.dumps({"clearedAt": time.time()}), encoding="utf-8")
-        return {"cleared": True, "count": 0, "syncedAt": 0}
+        clear_pending(profile_dir)
+        return {"cleared": True, "pending": True, "count": 0, "syncedAt": 0}
 
     batch_id = request.get("batchId")
     if not isinstance(batch_id, str) or not _COOKIE_BATCH_RE.fullmatch(batch_id):
@@ -192,7 +163,7 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
                     stale.unlink(missing_ok=True)
             except OSError:
                 pass
-        batch_file.write_text("", encoding="utf-8")
+        batch_file.touch(exist_ok=False)
         return {"phase": "begin", "batchId": batch_id}
 
     if phase == "chunk":
@@ -215,43 +186,23 @@ def _handle_browser_cookies_sync(directory: Path, request: dict) -> dict:
         if not batch_file.is_file():
             raise ValueError("Cookie sync batch not initialized.")
         cookies = []
-        for line in batch_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                item = json.loads(line)
-                if isinstance(item, dict):
-                    cookies.append(item)
-            except ValueError:
-                continue
-            if len(cookies) >= 12000:
-                break
+        if batch_file.stat().st_size > 48 * 1024 * 1024:
+            batch_file.unlink()
+            raise ValueError("Cookie batch too large")
+        with batch_file.open(encoding="utf-8") as source:
+            for line in source:
+                if line.strip():
+                    item = _sanitize_cookie_item(json.loads(line))
+                    if item is not None:
+                        cookies.append(item)
+                if len(cookies) >= 12000:
+                    break
         synced_at = time.time()
         payload = {"version": 1, "syncedAt": synced_at, "count": len(cookies), "cookies": cookies}
-        meta_payload = {"version": 1, "syncedAt": synced_at, "count": len(cookies)}
-        tmp_path = profile_dir / f".synced_cookies_{batch_id}.tmp"
         try:
-            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp_path, target_path)
-            meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
-            try:
-                os.chmod(target_path, 0o600)
-            except OSError:
-                pass
+            publish_cookies(profile_dir, payload)
         finally:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            try:
-                batch_file.unlink(missing_ok=True)
-            except OSError:
-                pass
-        try:
-            clear_marker.unlink(missing_ok=True)
-        except OSError:
-            pass
+            batch_file.unlink(missing_ok=True)
         return {"phase": "commit", "count": len(cookies), "syncedAt": synced_at}
 
     raise ValueError("Unsupported cookie sync phase.")
@@ -475,6 +426,12 @@ def dashboard(directory, store, instance, service):
             row["policy"].setdefault("commandAllowPrefixes", [])
     mem_info = get_memory_summary(directory, default_root=default_root)
     return {
+        "stateRevision": {
+            "queue": revision(directory / "subagent_queue.json"),
+            "settings": revision(directory / "subagent_settings.json"),
+            "cursor": revision(directory / "browser-profile" / "cursor_settings.json"),
+            "cookies": revision(directory / "browser-profile" / COOKIE_META_FILE),
+        },
         "service": {"state": "ready" if instance else "offline", **service},
         "projects": projects,
         "registry": registry,
@@ -527,6 +484,7 @@ def dispatch(request, directory=None):
         "subagent.clear_done": set(),
         "subagent.settings_get": set(),
         "subagent.settings_set": set(),
+        "connections.revoke": {"connectionId", "confirmed"},
         "policy.save": {"projectId", "policy", "revision"},
         "approvals.list": set(),
         "approvals.decide": {"id", "decision"},
@@ -540,6 +498,15 @@ def dispatch(request, directory=None):
     op = request.get("op")
     if not isinstance(op, str) or op not in fields:
         return error("unsupported", "Unknown native operation.")
+    if op == "activity.list":
+        limits = {"sessionPath": 512, "connectionId": 256, "projectId": 128, "keyword": 256}
+        for key in set(request) & limits.keys():
+            value = request[key]
+            if not isinstance(value, str) or len(value) > limits[key] or any(ord(c) < 32 for c in value):
+                return error("invalid_request", "Invalid activity filter")
+            fields[op].add(key)
+        if "recordTotals" in request:
+            fields[op].add("recordTotals")
     if op == "activity.list" and ("chatPath" in request or "since" in request):
         fields[op] |= {"chatPath", "since"}
     if op == "path.reveal" and "projectId" in request:
@@ -569,7 +536,7 @@ def dispatch(request, directory=None):
     if op == "subagent.enqueue":
         fields[op] |= set(request) & {"targetModel", "fromModel", "workspace", "workspacePath"}
     if op == "subagent.settings_set":
-        fields[op] |= set(request) & {"orchestratorEnabled", "delegateBrowser", "delegateHeavy"}
+        fields[op] |= set(request) & {"orchestratorEnabled", "delegateBrowser", "delegateHeavy", "revision"}
     if op == "settings.set":
         allowed_pref_keys = set(request) & {"disableSessionTickets", "autoMemoryAnchor", "customMemoryDir"}
         if not allowed_pref_keys:
@@ -589,11 +556,39 @@ def dispatch(request, directory=None):
         fields[op] = {"cursor"}
     if request.keys() != fields[op] | {"v", "op"}:
         return error("invalid_request", "Unexpected or missing native message fields.")
+    for key in fields[op]:
+        value = request[key]
+        if key in {"confirmed", "recordTotals", "force", "enabled", "makeDefault", "lookupOnly", "autoMemoryAnchor", "disableSessionTickets",
+                   "orchestratorEnabled", "delegateBrowser", "delegateHeavy", "sound"}:
+            valid = type(value) is bool
+        elif key in {"limit", "maxChars", "offset", "length", "since"} or (key == "revision" and op == "policy.save"):
+            valid = type(value) is int and 0 <= value < 2**53
+        elif key in {"volume", "duration"}:
+            valid = type(value) in (int, float) and 0 <= value <= 100000
+        elif key == "policy":
+            valid = isinstance(value, dict)
+        elif key == "cookies":
+            valid = isinstance(value, list) and all(isinstance(v, dict) for v in value)
+        elif key in {"tags", "refs"}:
+            valid = (key == "tags" and isinstance(value, str)) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+        elif key == "cursor" or (key == "projectId" and op in {"path.reveal", "path.read_attachment"}):
+            valid = value is None or isinstance(value, str)
+        else:
+            valid = isinstance(value, str)
+        if not valid:
+            return error("invalid_request", f"Invalid {key} type.")
+    if op == "connections.revoke":
+        if not re.fullmatch(r"link-[0-9a-f]{32}", request["connectionId"]):
+            return error("invalid_request", "无效的连接身份。")
+        if request["confirmed"] is not True:
+            return error("confirmation_required", "请先确认吊销此连接。")
+    if op in ("subagent.claim", "subagent.delete") and not request["id"].strip():
+        return error("invalid_request", "Empty task id.")
     try:
         directory = directory if directory is not None else state_dir()
         instance, service = health(directory)
         path = directory / "control.sqlite3"
-        store = Store(path, note_instance=instance) if instance and path.is_file() else None
+        store = Store(path, note_instance=instance, initialize=False) if instance and path.is_file() else None
         if op == "dashboard.get":
             data = dashboard(directory, store, instance, service)
         elif op == "settings.set":
@@ -626,14 +621,19 @@ def dispatch(request, directory=None):
                 else:
                     updates["customMemoryDir"] = ""
             try:
-                write_preferences(updates, directory)
+                if "customMemoryDir" in updates:
+                    with resource_lock(directory / "memory-migration"):
+                        custom = updates["customMemoryDir"]
+                        migrated_files = migrate_memory_files(
+                            memory_dir(directory), memory_dir(directory, custom=custom),
+                            checkpoint_dir(directory), checkpoint_dir(directory, custom=custom),
+                            commit=lambda: write_preferences(updates, directory),
+                        )
+                    sync_memory_markdown_mirror(directory)
+                else:
+                    write_preferences(updates, directory)
             except StateBusy:
                 return error("busy", "设置正在保存，请稍后重试。")
-            if "customMemoryDir" in updates:
-                new_mem = memory_dir(directory)
-                new_ckpt = checkpoint_dir(directory)
-                migrated_files = migrate_memory_files(old_mem, new_mem, old_ckpt, new_ckpt)
-                sync_memory_markdown_mirror(directory)
             eff_disable = session_tickets_disabled(directory)
             requires_restart = bool(
                 "disableSessionTickets" in updates
@@ -782,7 +782,7 @@ def dispatch(request, directory=None):
             data = subagent_list_tasks(
                 directory,
                 status=str(request.get("status") or ""),
-                limit=int(request.get("limit") or 25),
+                limit=request.get("limit", 25),
             )
             data["settings"] = get_subagent_settings(directory)
         elif op == "subagent.settings_get":
@@ -790,7 +790,7 @@ def dispatch(request, directory=None):
         elif op == "subagent.settings_set":
             updates = {
                 k: request[k]
-                for k in ("orchestratorEnabled", "delegateBrowser", "delegateHeavy")
+                for k in ("orchestratorEnabled", "delegateBrowser", "delegateHeavy", "revision")
                 if k in request
             }
             data = {"settings": set_subagent_settings(directory, updates)}
@@ -872,6 +872,12 @@ def dispatch(request, directory=None):
             data = native_remove(store.catalog(instance), request)
         elif op == "projects.set_default":
             data = native_set_default(store.catalog(instance), request)
+        elif op == "connections.revoke":
+            from .owner_auth import OwnerAuth
+            owner = directory / "owner.sqlite3"
+            if not owner.is_file():
+                return error("unavailable", "连接授权数据不可用。")
+            data = store.revoke_connection(OwnerAuth(owner, instance, ""), request["connectionId"])
         elif op == "policy.save":
             catalog = store.catalog(instance)
             data = store.save(
@@ -886,11 +892,14 @@ def dispatch(request, directory=None):
         elif op == "approvals.decide":
             data = store.decide(request["id"], request["decision"], instance=instance)
         else:
-            data = store.activity(request["cursor"], request.get("chatPath"), request.get("since"))
+            data = store.activity(request["cursor"], request.get("chatPath"), request.get("since"),
+                                  session_path=request.get("sessionPath", ""), connection_id=request.get("connectionId", ""),
+                                  project_id=request.get("projectId", ""), keyword=request.get("keyword", ""),
+                                  record_totals=request.get("recordTotals", False))
         return {"v": 1, "ok": True, "data": data}
     except (Problem, WorkspaceError, RevealError) as exc:
         return error(exc.code, str(exc))
-    except (TypeError, ValueError, KeyError, RecursionError):
+    except (TypeError, ValueError, KeyError, RecursionError, OverflowError):
         return error("invalid_request", "Invalid control data.")
     except (OSError, sqlite3.Error):
         return error("unavailable", "无法访问本机权限数据。")

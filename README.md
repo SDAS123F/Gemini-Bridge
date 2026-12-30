@@ -2,7 +2,7 @@
 
 [English Overview](#english-overview) · [中文说明](#中文说明)
 
-> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.14`**.
+> **Windows-focused enhanced edition** of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) (`v0.1.6`, MIT) — currently at **`v0.1.6-plus.15`**.
 
 <a id="english-overview"></a>
 ## English Overview
@@ -32,7 +32,7 @@
 <a id="中文说明"></a>
 ## 中文说明
 
-基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.14`。
+基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge)（`v0.1.6`，MIT）维护的 Windows 增强版，当前版本 `v0.1.6-plus.15`。
 
 核心目的是让 Gemini 网页端（`gemini.google.com`）通过标准本地 MCP 协议读写本机文件、跑命令、查文档和预览前端页面，同时保留网页端原有的联网搜索、Deep Research 和多模态能力。
 
@@ -41,6 +41,11 @@
 ---
 
 ## 更新记录
+
+### `v0.1.6-plus.15`
+- **修复 Issue #5 多连接身份管理与失配拒绝问题**：`connections` 新增配对时间与最近活跃时间元数据（兼容旧库平滑迁移），默认按最近活跃 / 配对时间倒序排列，`dashboard().lastToolCall` 补齐 `connectionId`；网页浮层与侧边栏将「连接身份」选择器移至权限主面板（取消「更多设置」内重复渲染），新增连接失配提醒与 **`切换到该连接`** 快捷按钮，并新增单连接精准吊销接口 `connections.revoke`（带二次确认、跨 SQLite 事务回滚及防旧快照复活，不影响同客户端其他活跃连接）。
+- **Visual Attach 视觉回传队列与安全加固（18 项全面修复）**：新增双端共享 `visual_contract.py`，统一可信原图授权、真实图片格式 / 像素 / 大小预算（单图 16 MiB、单次 24 MiB、最多 4 张、3200 万像素）、Base64 严格校验、随机托管文件名与引用检查、按连接 / 会话 / 工作区隔离（支持 `draft:` 晋升，防多对话串贴）、损坏 JSON 防覆盖、粘贴租约与补偿清理；来源不明的连接默认不计入桌面角标，避免网页端图片污染桌面端。
+- **全面安全审计加固与模块化重构（28 项优化）**：移除后台自动点击 Google 官方确认卡逻辑并强制前台可信点击；内置浏览器补充 Google 官方对话与账号页面只读保护及 iframe 复核；Playwright 最终导入环节补充六类 Google 域名与子域强制过滤；修复批量命令与多命令流水线父调用主键冲突、检查点迁移后跨目录删除、`Projects.select` 三元组解包及网页端 `Task` 模式作用域错误；`state_io.py` 统一独立跨进程文件锁与有限退避原子替换；SQLite 记忆库迁移改用 `Connection.backup()` 并补充事务回滚；全量递归 Schema 守卫覆盖所有工具定义；`extension/src/bridge_overlay.js` 拆分为 22 个职责清晰的 `overlay/*.js` 模块（主文件精简 55%）。
 
 ### `v0.1.6-plus.14`
 - **Antigravity 风格 AI 虚拟鼠标轨迹（内置浏览器）**：`plugins/web/gemini_bridge_web/agent_browser.py` 新增平滑贝塞尔移动光标、蓝色发光渐变拖尾 Canvas、点击扩散波纹（双击双波纹）、动作胶囊气泡与滚动方向指示；改用 `bounding_box()` 定位修复纯 `text` 点击无高亮问题；截图前自动隐藏覆层、截完恢复可见，零干扰识图且不抢占系统物理鼠标；网页端权限设置「已安装可选插件」内置浏览器卡片新增 **`鼠标轨迹：开 / 关`** 实时开关（共享 `browser-profile/cursor_settings.json`，与桌面端互通）。
@@ -88,7 +93,7 @@
 - 新增 `machine` 和 `machine_ops` 插件，可以跨目录检索代码、读写任意位置的文本、整理文件或在指定目录执行 PowerShell 命令，不再局限于预先登记的单个项目目录。
 - 新增 `machine_inspect`、`machine_read_batch`、`machine_edit_batch`、`machine_exec_batch` 和 `machine_pipeline`，把多步读写和语法/构建校验合并成更少的工具调用，减少撞上网页端单轮调用步数上限的概率。
 - `machine_edit_batch` 默认开启 `atomic=True`：先在内存中校验所有替换项，全部通过再落盘，中途出错按原字节回滚，并在报错里带出最接近的代码上下文方便直接修正。
-- 做了基础的系统目录保护，拒绝修改或删除盘符根目录、`C:\Windows`、`Program Files`、`ProgramData`、`C:\Users`、用户主目录根以及 Bridge 自己的凭据目录；批量删除默认进回收站。
+- 做了基础的系统目录保护，拒绝修改或删除盘符根目录、`C:\Windows`、`Program Files`、`ProgramData`、系统用户目录、用户主目录根以及 Bridge 自己的凭据目录；批量删除默认进回收站。
 
 ### 2. 上下文水位、本地检查点与记忆库
 - 网页底栏会估算当前对话的上下文占用（支持 `128K / 256K / 1M` 三档警戒线）。后端会按工具实际返回内容估算 token 写入活动记录，前端按当前对话路径与访问时间做统计隔离，刷新页面后也不会归零。

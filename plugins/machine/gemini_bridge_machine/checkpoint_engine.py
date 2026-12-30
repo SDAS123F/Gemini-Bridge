@@ -9,7 +9,8 @@ import time
 import uuid
 from pathlib import Path
 
-from gemini_bridge.settings import state_lock, write_json
+from gemini_bridge.settings import write_json
+from gemini_bridge.state_io import resource_lock
 
 _INDEX_LOCK = threading.Lock()
 MAX_CHECKPOINTS = 100
@@ -111,7 +112,7 @@ def save_checkpoint(
 
     content = "\n".join(md)
     md_path = cdir.resolve() / f"{ckpt_id}.md"
-    with _INDEX_LOCK, state_lock(cdir):
+    with _INDEX_LOCK, resource_lock(cdir / "index.json"):
         rows = _load_index(cdir)
         entry = {
             "id": ckpt_id,
@@ -201,8 +202,10 @@ def load_checkpoint(*, checkpoint_id: str = "latest") -> dict:
             f"未找到检查点 {checkpoint_id!r}。可调用 machine_list_checkpoints 查看可用列表。"
         )
 
-    p = Path(target["path"])
-    content = p.read_text(encoding="utf-8", errors="replace")
+    from gemini_bridge.safety import checkpoint_path
+    p = checkpoint_path(cdir, target["id"])
+    with p.open(encoding="utf-8", errors="replace") as source:
+        content = source.read(MAX_CHECKPOINT_READ_CHARS + 1)
     if len(content) > MAX_CHECKPOINT_READ_CHARS:
         content = content[:MAX_CHECKPOINT_READ_CHARS] + "\n\n…（已截断）"
     return {

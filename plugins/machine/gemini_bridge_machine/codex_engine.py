@@ -152,7 +152,8 @@ def read_codex_output_file(output_file: str | Path) -> str:
     if not p.is_file():
         return ""
     try:
-        text = p.read_text(encoding="utf-8", errors="replace").strip()
+        with p.open(encoding="utf-8", errors="replace") as source:
+            text = source.read(MAX_FINAL_REPLY_CHARS + 1).strip()
     except OSError:
         return ""
     if len(text) > MAX_FINAL_REPLY_CHARS:

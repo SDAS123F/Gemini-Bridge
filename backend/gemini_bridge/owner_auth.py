@@ -58,6 +58,14 @@ def ensure_secret_url_token(directory, *, rotate: bool = False) -> str:
     return token
 
 
+class ConnectionLabels(dict):
+    """Preserve the cid-to-label mapping API and carry timestamps from the same query."""
+
+    def __init__(self, extra_connections):
+        super().__init__(extra_connections)
+        self.issued = {}
+
+
 class OwnerAuth:
     def __init__(self, database, issuer, scope_hint, *, extra_connections=None):
         self.database = database
@@ -67,9 +75,14 @@ class OwnerAuth:
         self.ticket_binding = None
         self.extra_connections = dict(extra_connections or {})
         with self.tx() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS records(
                 kind TEXT, k TEXT, client TEXT, expiry INTEGER, data TEXT,
                 PRIMARY KEY(kind,k))""")
+            if "issued_at" not in {r[1] for r in db.execute("PRAGMA table_info(records)")}:
+                db.execute("ALTER TABLE records ADD COLUMN issued_at REAL")
+                # Older grants only retain the most recent 90-day renewal.
+                db.execute("UPDATE records SET issued_at=expiry-? WHERE kind='refresh'", (90 * 86400,))
 
     def db(self):
         return sqlite3.connect(self.database, timeout=5)
@@ -81,8 +94,16 @@ class OwnerAuth:
 
     @staticmethod
     def put(db, kind, key, client, ttl, data):
-        db.execute("INSERT OR REPLACE INTO records VALUES (?,?,?,?,?)",
-                   (kind, key, client, int(time.time()) + ttl, data))
+        now = time.time()
+        issued = now
+        if kind == "refresh":
+            # Coarse Windows wall clocks can tie two grants in the same tick.
+            previous = db.execute("SELECT max(issued_at) FROM records WHERE kind='refresh'").fetchone()[0]
+            issued = max(now, (previous or 0) + 0.000001)
+        db.execute("""INSERT INTO records(kind,k,client,expiry,data,issued_at) VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(kind,k) DO UPDATE SET client=excluded.client,
+                   expiry=excluded.expiry,data=excluded.data""",
+                   (kind, key, client, int(now) + ttl, data, issued))
 
     @staticmethod
     def get(db, kind, key):
@@ -240,13 +261,30 @@ class OwnerAuth:
 
     def connections(self):
         with self.tx() as db:
-            rows = db.execute("""SELECT k FROM records WHERE kind='refresh' AND expiry>? AND json_extract(data,'$.resource')=?""",
+            rows = db.execute("""SELECT k,issued_at FROM records WHERE kind='refresh' AND expiry>? AND json_extract(data,'$.resource')=?""",
                               (time.time(), self.resource)).fetchall()
-        result = dict(self.extra_connections)
-        for (key,) in rows:
+        result = ConnectionLabels(self.extra_connections)
+        for key, created in rows:
             cid = self.connection_id(key)
             result[cid] = "Gemini · " + cid[-8:]
+            result.issued[cid] = created
         return result
+
+    def revoke_connection(self, db, cid):
+        """Participate in the control database transaction via an attached owner DB."""
+        if not isinstance(cid, str) or not re.fullmatch(r"link-[0-9a-f]{32}", cid) or cid in self.extra_connections:
+            return False
+        db.execute("ATTACH DATABASE ? AS owner", (str(self.database),))
+        # Match the actual grant key and issuer, never the shared OAuth client ID.
+        grants = db.execute("""SELECT k FROM owner.records WHERE kind='refresh' AND expiry>?
+                             AND json_extract(data,'$.resource')=?""", (time.time(), self.resource))
+        key = next((r[0] for r in grants.fetchall() if self.connection_id(r[0]) == cid), None)
+        if not key:
+            return False
+        db.execute("DELETE FROM owner.records WHERE kind='refresh' AND k=?", (key,))
+        db.execute("""DELETE FROM owner.records WHERE kind='access' AND json_extract(data,'$.subject')=?
+                    AND json_extract(data,'$.resource')=?""", (cid, self.resource))
+        return True
 
     async def load_access_token(self, token):
         with self.tx() as db:

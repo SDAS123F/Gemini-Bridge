@@ -5,6 +5,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import threading
 import os
 import re
 from collections import OrderedDict
@@ -19,11 +20,24 @@ from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
 from .files import before_publish, path_bindings
 from .permission_scope import Resolver, Scope, file_stamp, preview
+from .schema_guard import check_input_schema, compatible_schema
 from .auto_memory import build_anchor_if_due, record_tool_activity
+from .visual_queue import capture_from_tool_result, image_source, promote
 from .settings import session_tickets_disabled
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
 logger = logging.getLogger(__name__)
+_diagnostic_lock = threading.Lock()
+_last_diagnostic = {}
+
+
+def _diagnose(component):
+    now = time.monotonic()
+    with _diagnostic_lock:
+        if now - _last_diagnostic.get(component, -60) < 60:
+            return
+        _last_diagnostic[component] = now
+    logger.warning("Optional tool result processing failed (%s)", component)
 executing_job = contextvars.ContextVar("bridge_executing_job", default=None)
 secret_url_subject = contextvars.ContextVar("bridge_secret_url_subject", default=None)
 _ACTIVE_APPROVAL_STATES = ("pending", "approved", "running")
@@ -120,6 +134,8 @@ class ProtectedMCP(FastMCP):
                     **tool.inputSchema.get("properties", {}),
                     "session_id": {"type": "string", "description": "本聊天的会话编号（当用户消息中包含「会话编号：...」时原样填入）。"},
                 }}
+            tool.inputSchema = compatible_schema(tool.inputSchema)
+            check_input_schema(tool.name, tool.inputSchema)
             if tool.outputSchema:
                 original = dict(tool.outputSchema)
                 definitions = original.pop("$defs", None)
@@ -143,6 +159,22 @@ class ProtectedMCP(FastMCP):
                 subject, request_id, lambda: self.permissions.call(subject, name, arguments)
             )
         return await self.permissions.call(subject, name, arguments)
+
+
+class JobGroup:
+    """One control row per call, one handle per subprocess."""
+    def __init__(self):
+        self.jobs = []
+        self.stopping = False
+
+    def status(self):
+        states = {state() for _, state in self.jobs}
+        return next((s for s in ("running", "interrupted", "cancelled", "timed_out", "failed")
+                     if s in states), "succeeded")
+
+    async def stop(self):
+        self.stopping = True
+        await asyncio.gather(*(stop() for stop, state in self.jobs if state() == "running"))
 
 
 class Permissions:
@@ -346,10 +378,11 @@ class Permissions:
                     name,
                     "denied",
                     "操作的范围或参数未通过检查。",
-                    str(exc)[:800],
+                    str(exc)[:800], chat_path=self._activity_path(db, cid, session),
                 )
             raise
         with self.store.tx() as db:
+            self.store.require_link(db, self.instance, cid)
             revision, policy = self.store.policy(db, cid, scope.project)
             cur_sess = self.store.get_chat_session(db, cid, session["token"]) if session else None
             if session and cur_sess is None:
@@ -358,7 +391,9 @@ class Permissions:
             project_mode = scope.mode(policy)
             mode, session_deny_reason = self.effective_mode(project_mode, scope, session["mode"] if session else None)
             if mode == "deny":
-                self.store.event(db, None, cid, scope.project, name, "denied", session_deny_reason or self._activity_summary(name, a, scope))
+                self.store.event(db, None, cid, scope.project, name, "denied",
+                                 session_deny_reason or self._activity_summary(name, a, scope),
+                                 chat_path=self._activity_path(db, cid, session))
         if mode == "deny":
             raise PermissionError(session_deny_reason or "Connection lacks permission for this project action.")
         if mode == "ask":
@@ -366,6 +401,7 @@ class Permissions:
                 raise ValueError("Operation is too large for the approval queue; use a transfer link.")
             signature, diff = await asyncio.to_thread(preview, name, a, scope)
             with self.store.tx() as db:
+                self.store.require_link(db, self.instance, cid)
                 if self.store.policy(db, cid, scope.project)[0] != revision:
                     raise PermissionError("Policy changed. Submit a fresh request.")
                 if session:
@@ -375,6 +411,8 @@ class Permissions:
                 if interrupted := self.owner_interruption(db, cid, tool, scope, session):
                     return interrupted
                 snap_payload = {"signature": signature, "permissions": scope.permissions}
+                if scope.operations:
+                    snap_payload["operations"] = scope.operations
                 if session:
                     snap_payload["session"] = {"token": session["token"], "revision": session["revision"]}
                     if name == "run_command":
@@ -474,18 +512,23 @@ class Permissions:
 
     def bind_job(self, stop, state):
         call_id, approval_id, cid = executing_job.get()
-        self.store.bind_local_job(self.instance, call_id, approval_id, cid)
-        self.local_jobs[call_id] = (stop, state)
+        group = self.local_jobs.get(call_id)
+        if group is None:
+            self.store.bind_local_job(self.instance, call_id, approval_id, cid)
+            group = self.local_jobs[call_id] = JobGroup()
+        if group.stopping:
+            raise RuntimeError("已停止该批任务")
+        group.jobs.append((stop, state))
 
     async def monitor_jobs(self):
         while True:
             if self.local_jobs:
                 try:
                     requested = self.store.requested_stops(self.instance)
-                    for call_id, (stop, state) in list(self.local_jobs.items()):
-                        if call_id in requested and state() == "running":
-                            await stop()
-                        status = state()
+                    for call_id, group in list(self.local_jobs.items()):
+                        if call_id in requested:
+                            await group.stop()
+                        status = group.status()
                         if status != "running" and call_id in self.background_jobs:
                             self.background_jobs.remove(call_id)
                             self.store.finish_tool_call(self.instance, call_id, status, background=True)
@@ -551,6 +594,7 @@ class Permissions:
         if current != scope:
             raise PermissionError("Operation target changed.")
         with self.store.tx() as db:
+            self.store.require_link(db, self.instance, cid)
             rev, policy = self.store.policy(db, cid, scope.project)
             if rev != revision or scope.mode(policy) == "deny":
                 raise PermissionError("Project permissions changed.")
@@ -570,7 +614,7 @@ class Permissions:
                 return interrupted
             call_summary = self._call_summary(name, args, scope)
             call_id = self.store.start_tool_call(
-                db, self.instance, scope.project, name, summary=call_summary,
+                db, self.instance, scope.project, name, summary=call_summary, cid=cid,
                 chat_path=session["path"] if session else None,
             )
 
@@ -580,7 +624,7 @@ class Permissions:
             result = await self._invoke_tool(tool, cid, name, args, scope, revision, signature, session=session)
             status, _ = self.describe(result)
             if call_id in self.local_jobs:
-                status = self.local_jobs[call_id][1]()
+                status = self.local_jobs[call_id].status()
             return result
         except asyncio.CancelledError:
             status = "interrupted"
@@ -588,7 +632,7 @@ class Permissions:
         finally:
             executing_job.reset(token)
             # A background job outlives the MCP response. Keep the same ID until exit.
-            if status == "running" and call_id in self.local_jobs:
+            if call_id in self.local_jobs and self.local_jobs[call_id].status() == "running":
                 self.background_jobs.add(call_id)
             else:
                 self.local_jobs.pop(call_id, None)
@@ -621,9 +665,12 @@ class Permissions:
         )
         publish_token = before_publish.set(validate_publish if publishes else None)
         binding = reply_session.set(session["token"] if name == "run_command" and session else None)
+        authorized = {}
+        source_context = image_source.set(authorized)
         try:
             raw = await tool.run(args)
         finally:
+            image_source.reset(source_context)
             reply_session.reset(binding)
             before_publish.reset(publish_token)
             active_call.reset(context)
@@ -644,32 +691,40 @@ class Permissions:
         else:
             blocks, data = converted if isinstance(converted, tuple) else (converted, None)
             result = types.CallToolResult(content=blocks, structuredContent=data)
-        if executing_job.get()[1] is None:
-            anchor = None
+
+        def update_memory():
+            state_path = Path(self.store.path).resolve().parent
+            eff_project_id = scope.project or self.projects.config.get("default")
+            proj = self.projects.config.get("projects", {}).get(eff_project_id) or {}
+            context = dict(project_root=proj.get("root"), project_id=eff_project_id, tool_name=name)
             try:
-                state_path = Path(self.store.path).resolve().parent
-                eff_project_id = scope.project or self.projects.config.get("default")
-                proj_cfg = self.projects.config.get("projects", {}).get(eff_project_id) if eff_project_id else None
-                proj_root = proj_cfg.get("root") if isinstance(proj_cfg, dict) else None
-                session_key = session["token"] if session else (eff_project_id or "default")
-                anchor = build_anchor_if_due(
-                    state_path,
-                    cid=cid,
-                    session_key=session_key,
-                    tool_name=name,
-                    project_root=proj_root,
-                    project_id=eff_project_id,
-                )
-                record_tool_activity(
-                    state_path,
-                    tool_name=name,
-                    args=args,
-                    raw_result=raw,
-                    project_root=proj_root,
-                    project_id=eff_project_id,
-                )
+                record_tool_activity(state_path, args=args, raw_result=raw, **context)
             except Exception:
-                pass
+                _diagnose("memory")
+            if any(block.type == "image" for block in result.content):
+                try:
+                    path = session["path"] if session else None
+                    captures = capture_from_tool_result(
+                        state_path, tool_name=name, result=result, authorized=authorized, connection_id=cid,
+                        session_path=path, project_id=eff_project_id, source=self.links.get(cid, ""),
+                        call_id=executing_job.get()[0], tab_key=args.get("tab_key", ""))
+                    if captures and path and path.startswith("draft:"):
+                        with self.store.read_tx() as db:
+                            current = self._activity_path(db, cid, session)
+                        if current != path:
+                            promote(state_path, cid, path, current)
+                except Exception:
+                    _diagnose("visual")
+            if executing_job.get()[1] is None:
+                return build_anchor_if_due(state_path, cid=cid,
+                                           session_key=session["token"] if session else "default", **context)
+
+        try:
+            anchor = await asyncio.to_thread(update_memory)
+        except Exception:
+            _diagnose("anchor")
+            anchor = None
+        if executing_job.get()[1] is None:
             return self.attach_notes(
                 result,
                 self.store.claim_pending_notes(cid, name, session["token"] if session else None),
@@ -693,6 +748,7 @@ class Permissions:
         row = None
         while True:
             with self.store.tx() as db:
+                self.store.require_link(db, self.instance, cid)
                 self.store.expire(db)
                 row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
                 if not row or row["status"] not in _ACTIVE_APPROVAL_STATES:
@@ -716,6 +772,7 @@ class Permissions:
 
     def status(self, cid, aid):
         with self.store.tx() as db:
+            self.store.require_link(db, self.instance, cid)
             self.store.expire(db)
             row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
             if not row:
@@ -751,6 +808,7 @@ class Permissions:
                 latest = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
                 if latest["status"] != "approved":
                     return
+                self.store.require_link(db, self.instance, cid)
                 rev, policy = self.store.policy(db, cid, scope.project)
                 snapshot = json.loads(latest["snapshot"])
                 # Legacy rows stored only the file fingerprint and support single approval.
@@ -787,6 +845,7 @@ class Permissions:
                     or rev != latest["revision"]
                     or scope.targets != json.loads(row["targets"])
                     or signature != expected_signature
+                    or scope.operations != (snapshot.get("operations", []) if isinstance(snapshot, dict) else [])
                     or scope.impact != row["impact"]
                 ):
                     self.store.finish(db, row, "stale", "目标或权限已变化，须重新请求。")

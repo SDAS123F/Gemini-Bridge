@@ -4,9 +4,15 @@
 // 2) 权限摘要判定：确保高危/任务/插件设为自动放行时不再误报为「审批已启用」。
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+// Keep fixture storage independent of the Node host's optional Web Storage files.
+for (const key of ["localStorage", "sessionStorage"]) {
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: undefined });
+}
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { scanGeminiConsentCards } from "./src/consent_detector.js";
 import { MockWorkbenchBackend } from "./src/mock_fixtures.js";
@@ -20,6 +26,7 @@ import {
   renderOverviewPanel,
   renderOwnerNotesSection,
   renderPermissionsPanel,
+  syncConnectionSelection,
   sampleProjectPath,
 } from "./src/renderers.js";
 import {
@@ -30,10 +37,10 @@ import {
   extractRevealableLocalPath,
   fillChatTicketDraft,
   hasConnectorMentionInEditor,
+  ensureGeminiTaskModeOnNewChat,
   isBridgeConsentCard,
   isCodeInModelReply,
   mountGeminiBridgeOverlay,
-  pickAutoWebConsentButton,
 } from "./src/bridge_overlay.js";
 
 // 轻量 DOM 模拟，用于无浏览器依赖快速回归 DOM 识别器逻辑
@@ -569,6 +576,38 @@ function makeDoc(...cards) {
 // ---------- 测试 3：双端 manifest 权限校验 ----------
 {
   const extDir = path.dirname(fileURLToPath(import.meta.url));
+  async function testBuiltOverlayGraph(target) {
+    const dir = path.resolve(extDir, "../dist", target);
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+    const exposed = manifest.web_accessible_resources
+      .filter((r) => r.matches.includes("https://gemini.google.com/*")).flatMap((r) => r.resources);
+    const modules = fs.readdirSync(path.join(extDir, "src/overlay")).filter(file => file.endsWith(".js"));
+    assert.deepEqual(exposed.filter(rel => rel.startsWith("overlay/")).sort(), modules.map(file => "overlay/" + file).sort());
+    const visited = new Set();
+    function walk(rel, parents = []) {
+      assert.ok(!parents.includes(rel), "Cyclic import " + [...parents, rel].join(" -> "));
+      if (visited.has(rel)) return;
+      visited.add(rel);
+      const src = fs.readFileSync(path.join(dir, rel), "utf8");
+      for (const match of src.matchAll(/(?:from\s+|import\s*\(\s*)["'](\.[^"']+\.js)["']/g)) {
+        const child = path.posix.join(path.posix.dirname(rel), match[1]);
+        assert.ok(exposed.includes(child), "Import missing in manifest " + child);
+        walk(child, [...parents, rel]);
+      }
+    }
+    walk("bridge_overlay.js");
+    for (const file of modules) {
+      const rel = "overlay/" + file;
+      walk(rel);
+      assert.ok(exposed.includes(rel), target + " manifest missing " + rel);
+      assert.deepEqual(fs.readFileSync(path.join(dir, rel)), fs.readFileSync(path.join(extDir, "src", rel)));
+      await import(pathToFileURL(path.join(dir, rel)).href);
+    }
+    const entry = await import(pathToFileURL(path.join(dir, "bridge_overlay.js")).href);
+    assert.equal(typeof entry.mountGeminiBridgeOverlay, "function");
+  }
+  await testBuiltOverlayGraph("firefox");
+  await testBuiltOverlayGraph("chromium");
   const ff = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.firefox.json"), "utf8"));
   const cr = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.chromium.json"), "utf8"));
   assert.ok(ff.permissions.includes("storage"), "Firefox manifest 应包含 storage 权限");
@@ -2110,20 +2149,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
-// ---------- 测试 9：自动跳过网页确认卡优先点「始终允许」 + 回复路径一键在文件管理器中打开 ----------
+// 9. Legacy skip preferences must never trigger a click.
 {
-  // 9A：pickAutoWebConsentButton 严格按 始终允许 > 允许 > 允许一次 优先级
-  const onceEl = makeBtn("允许一次");
-  const unspecEl = makeBtn("允许");
-  const persistEl = makeBtn("始终允许");
-  assert.equal(pickAutoWebConsentButton({ onceEl, unspecifiedEl: unspecEl, persistentEl: persistEl }), persistEl);
-  assert.equal(pickAutoWebConsentButton({ onceEl, unspecifiedEl: unspecEl, persistentEl: null }), unspecEl);
-  assert.equal(pickAutoWebConsentButton({ onceEl, unspecifiedEl: null, persistentEl: null }), onceEl);
-  assert.equal(pickAutoWebConsentButton({}), null);
-
-  // 9B：即使本机权限为「审批」（非完全放开），开启自动跳过网页小卡后：
-  // 1) 仅对已配置的 Bridge 连接（如 Example Local Bridge）自动点击「始终允许」；
-  // 2) 对其他云端应用（如「测试日历」）绝不自动点击、绝不隐藏接管，保留网页原生确认；
   // 3) 路径定位按钮只加在 Gemini 回复正文，绝不加在用户消息里。
   assert.equal(isBridgeConsentCard({ source: "Example Local Bridge" }, ["Example Local Bridge"]), true);
   assert.equal(isBridgeConsentCard({ source: "测试日历" }, ["Example Local Bridge"]), false);
@@ -2272,7 +2299,11 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   overlay.rescanConsent();
   overlay.rescanPaths();
 
-  assert.deepEqual(clickedBridge, ["始终允许"], "开启自动跳过网页小卡时应对已配置 Bridge 连接优先点击「始终允许」");
+  assert.deepEqual(clickedBridge, []);
+  doc.hidden = true;
+  overlay.rescanConsent();
+  assert.deepEqual(clickedBridge, []);
+  doc.hidden = false;
   assert.deepEqual(clickedOther, [], "绝不能自动点击其他云端应用（测试日历）的确认卡");
   assert.equal(otherCard.getAttribute("data-gb-hijacked"), null, "其他云端应用的确认卡必须原样留在网页，不得被 Bridge 隐藏接管");
   assert.deepEqual(clickedSourceless, [], "无明确来源标题、仅正文提及连接名的确认卡绝不能被自动放行");
@@ -2680,9 +2711,9 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     new MockElement(
       "code",
       {},
-      "curl -fsS -A 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)' -T /tmp/three.min.js \"https://192-220-14-51.sslip.io:8443/upload/Z95vpF0qsPT-CPvY8rY5KnStGRLMNlrqN0oL5vZ0yp8\" && sed 's|https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js|./three.min.js|' artifacts/file_generation/ttl=63d/output/trex_3d.html > /tmp/trex_3d_preview.html"
+      "curl -fsS -A 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)' -T /tmp/three.min.js \"https://bridge.example.org:8443/upload/" + randomUUID() + "\" && sed 's|https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js|./three.min.js|' artifacts/preview.html > /tmp/preview.html"
     ),
-    new MockElement("li", {}, "Cwd: /working_dir/c_517ee0907f0104a1")
+    new MockElement("li", {}, "Cwd: /working_dir/fixture")
   );
   const expandBtn = new MockElement("button", { "aria-label": "展开文字" }, "");
   detailContainer.append(detailBody, expandBtn);
@@ -2700,7 +2731,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   descSlot.append(v2Body);
   bannerWrap.append(titleSlot, descSlot);
 
-  const BRIDGE_ORIGIN = "https://192-220-14-51.sslip.io:8443";
+  const BRIDGE_ORIGIN = "https://bridge.example.org:8443";
   const clickedOtherBanner = [];
   const otherBannerWrap = new MockElement("div", { class: "gem-banner-container" });
   const otherTitleSlot = new MockElement("div", { "data-test-id": "gem-banner-title-slot", class: "banner-title" });
@@ -2793,7 +2824,7 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   });
   await new Promise((r) => setTimeout(r, 30));
   overlay.rescanConsent();
-  assert.deepEqual(clickedBanner, ["允许"], "开启自动跳过网页确认后应自动点击指向本机 Bridge 的 gem-banner 运行命令卡");
+  assert.deepEqual(clickedBanner, [], "运行命令卡仅限人工处理");
   assert.deepEqual(clickedOtherBanner, [], "指向第三方域名的 gem-banner 运行命令卡绝不能自动点击");
   assert.equal(otherBannerWrap.getAttribute("data-gb-hijacked"), null, "第三方命令卡必须原样留在网页保留手动确认");
   overlay.destroy();
@@ -3708,7 +3739,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
         return { refreshed: true, provider: "tailscale", message: "Tailscale Funnel 公网隧道已重连刷新" };
       },
       getDashboard: async () => ({
-        service: { state: "ready", version: "0.1.6", port: 47645, origin: "https://demo-pc.tailabcde.ts.net" },
+        // The detector checks the provider suffix, so use an ephemeral mock hostname.
+        service: { state: "ready", version: "0.1.6", port: 47645, origin: "https://" + randomUUID() + ".ts.net" },
         enforcement: "active",
         capabilities: { command: true, workspaceAdd: true, pathReveal: true, tunnelRefresh: true },
         connections: [{ id: "conn_1", label: "Gemini Web" }],
@@ -3810,18 +3842,20 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   const saved = globalThis.browser;
   let receive;
   const replies = [];
+  const revocations = [];
   globalThis.browser = { runtime: {
     id: "test",
     onMessage: { addListener(fn) { receive = fn; } },
     sendNativeMessage(_, payload) {
+      if (payload.op === "connections.revoke") revocations.push(payload);
       if (payload.op !== "dashboard.get") return Promise.resolve({ v: 1, ok: true, data: {} });
       return new Promise(resolve => replies.push(resolve));
     },
   } };
   try {
     await import("./src/background.js?cache-test");
-    const send = (op = "dashboard.get") => new Promise(resolve =>
-      receive({ channel: "gemini-bridge-v1", op }, { id: "test", frameId: 0, url: "https://gemini.google.com/" }, resolve));
+    const send = (op = "dashboard.get", fields = {}) => new Promise(resolve =>
+      receive({ channel: "gemini-bridge-v1", op, ...fields }, { id: "test", frameId: 0, url: "https://gemini.google.com/" }, resolve));
     assert.equal((await send("settings.set")).error.code, "invalid_request");
     const first = send();
     await send("session.ticket");
@@ -3839,6 +3873,15 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     replies[2]({ v: 1, ok: true, data: { seq: 2 } });
     assert.equal((await fresh).data.seq, 2);
     assert.equal((await send()).data.seq, 2);
+    const connectionId = "link-" + "a".repeat(32);
+    assert.equal((await send("connections.revoke", { connectionId })).ok, false);
+    assert.equal(revocations.length, 0);
+    await send("connections.revoke", { connectionId, confirmed: true });
+    assert.deepEqual(revocations, [{ op: "connections.revoke", v: 1, connectionId, confirmed: true }]);
+    const afterRevoke = send();
+    assert.equal(replies.length, 4);
+    replies[3]({ v: 1, ok: true, data: { seq: 3 } });
+    assert.equal((await afterRevoke).data.seq, 3);
   } finally {
     globalThis.browser = saved;
   }
@@ -4676,8 +4719,8 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
           preferences: { disableSessionTickets: true, autoMemoryAnchor: autoMemoryPref24, customMemoryDir: customMemoryDir24 },
           memoryInfo: {
             enabled: autoMemoryPref24,
-            memoryDir: customMemoryDir24 || "C:\\Users\\demo\\.gemini\\bridge_memory",
-            checkpointDir: customMemoryDir24 ? `${customMemoryDir24}\\checkpoints` : "C:\\Users\\demo\\.gemini\\bridge_checkpoints",
+            memoryDir: customMemoryDir24 || path.join("fixture", "bridge_memory"),
+            checkpointDir: customMemoryDir24 ? path.win32.join(customMemoryDir24, "checkpoints") : path.join("fixture", "bridge_checkpoints"),
             customMemoryDir: customMemoryDir24,
             isCustomDir: Boolean(customMemoryDir24),
             memoryCount: 4,
@@ -5255,6 +5298,96 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
+// Issue #5. Exercise both permission surfaces, including actual overlay refresh and policy hydration.
+{
+  const old = "link-" + "1".repeat(24) + "12255919";
+  const fresh = "link-" + "2".repeat(24) + "801884cb";
+  const doc = makeDoc();
+  const composer = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+  composer._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+  doc.body.children[0].append(composer);
+  const savedConfirm = globalThis.confirm;
+  const dash = {
+    service: { state: "ready" }, enforcement: "active", plugins: [], pendingCount: 0,
+    projects: [{ id: "demo", path: "/workspace/demo", tasks: [], isDefault: true }],
+    connections: [fresh, old].map(id => ({ id, label: "Gemini · " + id.slice(-8), revocable: true })),
+    policies: [{ projectId: "demo", revision: 2, policy: { connectionId: fresh, read: "allow",
+      write: "deny", push: "deny", delete: "deny", power: "deny", tasks: {}, plugins: {} } }],
+    activeCalls: [], lastToolCall: { id: "call", status: "denied", connectionId: fresh, action: "read_file" },
+  };
+  const state = { dashboard: dash, selectedProjectId: "demo", policyDraft: dash.policies[0].policy,
+                  selectedConnectionId: old, policyRevision: 0 };
+  const panel = new MockElement("div");
+  const selector = '[aria-label="连接身份"]';
+  const jump = '[data-action="switch-denied-connection"]';
+  const revoke = '[data-action="revoke-connection"]';
+  const handlers = { onSelectConnection(id) { state.selectedConnectionId = id; } };
+  for (const moreSettingsOpen of [false, true]) {
+    state.moreSettingsOpen = moreSettingsOpen;
+    renderPermissionsPanel(panel, state, handlers);
+    assert.equal(panel.querySelectorAll(selector).length, 1);
+    assert.ok(panel.querySelector(selector).textContent.includes("无策略"));
+    assert.ok(panel.querySelector(jump));
+  }
+  panel.querySelector(jump).click();
+  assert.equal(state.selectedConnectionId, fresh);
+  state.selectedConnectionId = "missing";
+  state.riskConfirm = { checked: true };
+  assert.equal(syncConnectionSelection(state), true);
+  assert.equal(state.selectedConnectionId, fresh);
+  assert.equal(state.riskConfirm, null);
+  const calls = [];
+  const transport = {
+    mode: "extension", getDashboard: async () => structuredClone(dash),
+    listApprovals: async () => ({ items: [] }), listActivity: async () => ({ items: [] }),
+    revokeConnection: async (id, confirmed) => {
+      calls.push([id, confirmed]);
+      dash.connections = dash.connections.filter(c => c.id !== id);
+      dash.policies = dash.policies.filter(p => p.policy.connectionId !== id);
+    },
+  };
+  const overlay = mountGeminiBridgeOverlay({ transport, shadowMode: "open" });
+  try {
+    await overlay.refresh(false);
+    overlay.openDrawer("settings");
+    const top = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+    assert.equal(top.querySelector(selector).value, fresh);
+    assert.equal(top.querySelector(jump), null);
+    const select = top.querySelector(selector);
+    select.value = old;
+    select.dispatchEvent({ type: "change" });
+    await overlay.refresh(false);
+    assert.equal(top.querySelector(selector).value, old);
+    assert.ok(top.querySelector(".gb-connection-alert").textContent.includes("801884cb"));
+    top.querySelector(".gb-more-toggle").click();
+    assert.equal(top.querySelectorAll(selector).length, 1);
+    const readMode = () => top.querySelector(".gb-tri").querySelector('[aria-checked="true"]').getAttribute("data-v");
+    assert.notEqual(readMode(), "allow");
+    top.querySelector(jump).click();
+    assert.equal(top.querySelector(selector).value, fresh);
+    assert.equal(readMode(), "allow");
+    let confirmations = 0;
+    globalThis.confirm = text => { assert.ok(text.includes("801884cb")); return ++confirmations > 1; };
+    const requestRevoke = () => top.querySelector(revoke).dispatchEvent({ type: "click", isTrusted: true });
+    top.querySelector(revoke).dispatchEvent({ type: "click", isTrusted: false });
+    assert.equal(confirmations, 0);
+    requestRevoke();
+    assert.equal(calls.length, 0);
+    requestRevoke();
+    requestRevoke();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(confirmations, 2);
+    assert.deepEqual(calls, [[fresh, true]]);
+    assert.equal(top.querySelector(selector), null);
+    assert.ok(top.querySelector(".gb-connection-box").textContent.includes("12255919"));
+    assert.notEqual(readMode(), "allow");
+    assert.equal(top.querySelector(jump), null);
+  } finally {
+    overlay.destroy();
+    globalThis.confirm = savedConfirm;
+  }
+}
+
 // --- 28. 可视化记忆库抽屉（搜索筛选 / 单条一键注入 / 勾选合并注入 / 新建记忆保存）---
 {
   const scene28 = makeGeminiMentionScene(["Gemini Bridge"], "");
@@ -5377,7 +5510,9 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   const confirmSave28 = top28._shadow.querySelector('[data-action="ctx-save-confirm"]');
   assert.ok(confirmSave28);
   confirmSave28.click();
-  await new Promise((r) => setTimeout(r, 60));
+  for (let i = 0; i < 100 && !scene28.editor.value.includes('memory_id="mem_1"'); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   assert.ok(scene28.editor.value.includes('memory_id="mem_1"'), "选定已有记忆后生成的指令应精确携带 memory_id");
   assert.ok(scene28.editor.value.includes('project_scope="DemoProject"'), "存入指令应精确携带所选 project_scope");
 
@@ -5393,7 +5528,9 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   const recallToolBtn = top28._shadow.querySelector('[data-action="ctx-recall-project-tool"]');
   assert.ok(recallToolBtn);
   recallToolBtn.click();
-  await new Promise((r) => setTimeout(r, 60));
+  for (let i = 0; i < 100 && !scene28.editor.value.includes('project_scope="DemoProject"'); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   assert.ok(scene28.editor.value.includes('project_scope="DemoProject"'), "拉取指定项目记忆库应携带精确 project_scope");
 
   ov28.destroy();
@@ -5504,6 +5641,12 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   await new Promise((r) => setTimeout(r, 40));
   assert.deepEqual(setDefaultCalls, ["my-app"], "免会话编号模式下，底栏下拉切换工作区必须同步更新后端默认工作区");
   assert.equal(wsList.find((p) => p.id === "my-app")?.isDefault, true, "切换后 my-app 应变为默认工作区");
+  // testRemoteDefaultRefresh
+  for (const p of wsList) p.isDefault = p.id === "workspace";
+  await ov29.refresh();
+  assert.ok(bottom29._shadow.querySelectorAll(".gb-bar-btn").some((b) => b.textContent.includes("workspace")));
+  assert.deepEqual(setDefaultCalls, ["my-app"]);
+  for (const p of wsList) p.isDefault = p.id === "my-app";
   ov29.destroy();
 
   // 29B. 开启会话编号模式下：下拉切换仅切视图，不擅自覆盖默认，但行内提供显式「设为默认」按钮
@@ -5610,4 +5753,97 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   ov30.destroy();
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove/setDefault 0/1/many & overview & legacy fallback + connector direct-paste activation + auto-consent always-allow & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker + issue4_default_workspace_sync + antigravity_workspace_picker)");
+// testRecordGrouping
+{
+  const {matchesRecord, createRecordView, renderRecordsDrawer} = await import("./src/overlay/records_drawer.js");
+  const row = {id:"a", sessionPath:"/app/a", connectionId:"web", projectId:"one", summary:"图像 _Work", estTokens:14};
+  const rows = [row, {...row, id:"b", sessionPath:null, connectionId:"desk", projectId:"two", estTokens:32}];
+  assert.ok(matchesRecord(row,{keyword:"_WORK",sessionPath:"/app/a",projectId:"one",connectionId:"web"}));
+  for (const filter of [{projectId:"two"}, {connectionId:"desk"}, {sessionPath:"/app/b"}, {keyword:"absent"}])
+    assert.equal(matchesRecord(row,filter),false);
+  const state = {activities:rows, drawerTab:"records", dashboard:{preferences:{disableSessionTickets:true}}};
+  const records = createRecordView({state, transport:{}, renderTop(){}, schedule:setTimeout, cancel:clearTimeout, disposed:()=>false});
+  records.view.mode = "current";
+  assert.deepEqual(records.current("/app/a").items, [row]);
+  assert.equal(records.current("/app/b").items.length,0);
+  const body = document.createElement("div");
+  renderRecordsDrawer({state, body, records});
+  assert.ok(body.textContent.includes("免会话编号"));
+  assert.ok(body.querySelector('[data-action="records-connectionId"]'));
+  assert.ok(body.querySelector('[data-field="records-search"]'));
+  records.view.mode = "projectId";
+  records.view.value = "two";
+  assert.equal(records.current("/app/a").items[0].estTokens,32);
+}
+
+// testRecordAsyncSwitchAndReconnect
+{
+  const { createRecordView } = await import("./src/overlay/records_drawer.js");
+  const pending = [];
+  const state = {drawerTab:"records", activities:[], dashboard:{activitySeq:9}};
+  const transport = { listActivity: (cursor, filter) => new Promise(resolve => pending.push({filter, resolve})) };
+  const records = createRecordView({state, transport, renderTop(){}, schedule:setTimeout, cancel:clearTimeout, disposed:()=>false});
+  records.view.mode = "current";
+  records.current("/app/a");
+  records.current("/app/b");
+  assert.deepEqual(pending[1].filter, {sessionPath:"/app/b", recordTotals:true});
+  pending[1].resolve({items:[{id:"b",sessionPath:"/app/b"}],recordTotals:{count:32,tokens:88}});
+  pending[0].resolve({items:[{id:"a",sessionPath:"/app/a"}]});
+  await Promise.resolve();
+  const page = records.current("/app/b");
+  assert.equal(page.totals.tokens, 88);
+  assert.deepEqual(page.items.map(r => r.id), ["b"]);
+  state.transportError = "offline";
+  records.current("/app/b");
+  state.transportError = "";
+  records.current("/app/b");
+  assert.equal(pending.length, 3);
+  pending[2].resolve({items:[]});
+  await Promise.resolve();
+  state.dashboard.chatSessions = [{path:"/app/b"}];
+  records.current("/app/b");
+  assert.equal(pending.length, 4);
+  pending[3].resolve({items:[]});
+}
+
+// testSubagentDraftSurvivesRefresh
+{
+  const { renderSubagentDrawer } = await import("./src/overlay/subagent_drawer.js");
+  const state = { subagentQueue: { adding: true, tasks: [{ id: "one", status: "pending" }] } };
+  let fills = 0;
+  let notices = 0;
+  const render = () => {
+    const body = document.createElement("div");
+    renderSubagentDrawer({ body, state, transport: { claimSubagentTask: async () => ({claimed:false}) },
+      refreshSubagentQueue() {}, showToast() { notices++; }, fillComposerWithBridgePrompt() { fills++; } });
+    return body;
+  };
+  const input = render().querySelector("textarea");
+  input.value = "保留草稿";
+  input.dispatchEvent({type:"input",target:input});
+  const body = render();
+  assert.equal(body.querySelector("textarea").value, "保留草稿");
+  body.querySelector('[data-action="sa-fill-worker"]').click();
+  await Promise.resolve();
+  assert.equal(fills, 0);
+  assert.equal(notices, 1);
+}
+
+// Task selection is limited to an unambiguous, focused blank chat.
+{
+  const editor = {tagName:"TEXTAREA",value:"",isConnected:true};
+  const loc = {pathname:"/u/0/app"};
+  let clicks = 0;
+  const btn = (text, on) => ({isConnected:true, textContent:text, closest:()=>null,
+    getClientRects:()=>[{}], getAttribute:k=>k==="aria-selected" && on ? "true" : null,
+    click(){clicks++;on=true;}});
+  const group = {querySelectorAll:()=>[btn("Task",false),btn("Chat",true)]};
+  const doc = {hasFocus:()=>true,querySelector:()=>null,querySelectorAll:()=>[group]};
+  assert.equal((await ensureGeminiTaskModeOnNewChat(doc, loc, editor)).switched,true);
+  for (const change of [{hidden:true},{hasFocus:()=>false},{querySelectorAll:()=>[group,group]}]) {
+    assert.equal((await ensureGeminiTaskModeOnNewChat({...doc,...change},loc,editor)).switched,false);
+  }
+  assert.equal(clicks,1);
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove/setDefault 0/1/many & overview & legacy fallback + connector direct-paste activation + manual consent only & path reveal + owner_notes + session_modes + repo_update + activation_persistence + approved_status_meta + long_chat_auto_remention + approval_sound + persistent_native_port + tunnel_alert_refresh + feedback_est_tokens_isolation_tickets + auto_remention_hardening_and_panel_tickets_toggle + approval_popup_alert + multi_window_activation_sync + auto_memory_and_custom_dir_ui + generation_escape_and_approval_isolation + direct_paste_mention_and_drawer_scroll + visual_memory_vault_picker + issue4_default_workspace_sync + antigravity_workspace_picker)");

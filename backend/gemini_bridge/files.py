@@ -203,6 +203,8 @@ def image_result(
             expires_in_seconds=ttl_seconds,
             example_curl=f"curl -fsSL -o {shlex.quote(path.name)} {shlex.quote(url)}",
         )
+    from .visual_queue import remember_image
+    remember_image(path, data, data)
     return [json.dumps(meta), Image(data=data, format=fmt)]
 
 

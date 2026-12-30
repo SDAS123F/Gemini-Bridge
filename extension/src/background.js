@@ -26,6 +26,7 @@ import {
   playNativeAlertSound,
   readCheckpointVaultItem,
   saveMemoryVaultItem,
+  revokeConnection,
   saveProjectPolicy,
   setBridgePreferences,
   setDefaultWorkspace,
@@ -383,6 +384,11 @@ async function handleOperation(message, sender) {
     case "projects.set_default":
       invalidateDashboardCache();
       return setDefaultWorkspace(message.projectId);
+    case "connections.revoke": {
+      const result = await revokeConnection(message.connectionId, message.confirmed);
+      invalidateDashboardCache();
+      return result;
+    }
     case "policy.save":
       invalidateDashboardCache();
       return saveProjectPolicy(message.projectId, message.policy, message.revision);

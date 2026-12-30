@@ -117,6 +117,11 @@ export async function setDefaultWorkspace(projectId) {
   return realApi.setDefaultWorkspace(projectId);
 }
 
+export async function revokeConnection(connectionId, confirmed) {
+  if (!IS_LIVE) throw new Error("预览模式无法吊销连接。");
+  return realApi.revokeConnection(connectionId, confirmed);
+}
+
 export async function saveProjectPolicy(projectId, policy, revision) {
   if (!IS_LIVE) return (await ensureMock()).saveProjectPolicy(projectId, policy, revision);
   return realApi.saveProjectPolicy(projectId, policy, revision);

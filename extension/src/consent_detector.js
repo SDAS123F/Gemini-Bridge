@@ -255,8 +255,8 @@ function findCardContainer(btn, root, ignoreRoot) {
   return best;
 }
 
-export function scanGeminiConsentCards(root = document, ignoreRoot = null) {
-  const rawButtons = root.querySelectorAll('button, [role="button"]');
+export function scanGeminiConsentCards(root = document, ignoreRoot = null, candidates = null) {
+  const rawButtons = candidates ?? root.querySelectorAll('button, [role="button"]');
   const seenHideEls = new Set();
   const detected = [];
 

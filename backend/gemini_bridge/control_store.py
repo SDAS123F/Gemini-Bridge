@@ -18,9 +18,13 @@ TTL = 600
 
 
 class Store(NoteRouting):
-    def __init__(self, path, *, note_instance=""):
+    def __init__(self, path, *, note_instance="", initialize=True):
         self.note_instance = note_instance
         self.path = path
+        if initialize:
+            self.initialize()
+
+    def initialize(self):
         with self.tx() as db:
             # executescript commits any pending transaction before executing its SQL.
             db.executescript("""
@@ -65,6 +69,11 @@ class Store(NoteRouting):
                     path TEXT PRIMARY KEY, cid TEXT NOT NULL, project TEXT NOT NULL, expires REAL NOT NULL);
             """)
             self.migrate_notes(db)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(connections)")}
+            for name, kind in (("created_at", "REAL"), ("last_seen", "REAL"),
+                               ("revoked_at", "REAL"), ("revocable", "INTEGER DEFAULT 0")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE connections ADD COLUMN {name} {kind}")
             cols = {row["name"] for row in db.execute("PRAGMA table_info(chat_sessions)").fetchall()}
             if "mode" not in cols:
                 db.execute("ALTER TABLE chat_sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'inherit'")
@@ -76,12 +85,38 @@ class Store(NoteRouting):
                     db.execute(f"ALTER TABLE {tbl} ADD COLUMN summary TEXT")
                 if "chat_path" not in tcols:
                     db.execute(f"ALTER TABLE {tbl} ADD COLUMN chat_path TEXT")
+                if "cid" not in tcols:
+                    db.execute(f"ALTER TABLE {tbl} ADD COLUMN cid TEXT")
             act_cols = {row["name"] for row in db.execute("PRAGMA table_info(activity)").fetchall()}
             if "est_tokens" not in act_cols:
                 db.execute("ALTER TABLE activity ADD COLUMN est_tokens INTEGER")
             if "chat_path" not in act_cols:
                 db.execute("ALTER TABLE activity ADD COLUMN chat_path TEXT")
+            if "last_seen" not in columns:
+                db.execute("""UPDATE connections SET last_seen=(SELECT max(created) FROM activity
+                            WHERE cid=connections.id AND action!='policy.save')""")
             db.execute("CREATE INDEX IF NOT EXISTS activity_session ON activity(chat_path,created)")
+            for column in ("chat_path", "cid", "project"):
+                db.execute(f"CREATE INDEX IF NOT EXISTS activity_{column}_seq ON activity({column},seq)")
+
+    @contextmanager
+    def read_tx(self):
+        with closing(sqlite3.connect(self.path, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            yield db
+
+    @contextmanager
+    def current_view(self):
+        with self.read_tx() as db:
+            if not db.execute("SELECT 1 FROM approvals WHERE expires<=? AND status IN ('pending','approved') LIMIT 1",
+                              (time.time(),)).fetchone():
+                yield db
+                return
+        with self.tx() as db:
+            self.expire(db)
+            yield db
 
     @contextmanager
     def tx(self):
@@ -100,6 +135,19 @@ class Store(NoteRouting):
         return f"GB-{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
 
     def chat_ticket(self, instance, cid, path, draft_token=None, *, lookup_only=False):
+        promotion = []
+        result = self._chat_ticket(instance, cid, path, draft_token, lookup_only, promotion)
+        if promotion:
+            from pathlib import Path
+            from .visual_queue import promote
+            try:
+                promote(Path(self.path).parent, cid, promotion[0], path)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).warning("Visual draft promotion deferred")
+        return result
+
+    def _chat_ticket(self, instance, cid, path, draft_token, lookup_only, promotion):
         """Local control plane only. The first registration opts this connection into ticket checks."""
         permanent = isinstance(path, str) and re.fullmatch(r"/(?:u/\d+/)?app/[\w-]{1,160}", path)
         if not permanent and not (isinstance(path, str) and re.fullmatch(r"draft:[0-9a-f-]{36}", path)):
@@ -123,11 +171,12 @@ class Store(NoteRouting):
                 if not draft or not draft["path"].startswith("draft:"):
                     raise Problem("conflict", "凭证与当前聊天不匹配。" if permanent else "草稿凭证不属于此连接的新聊天。")
                 if permanent:
+                    promotion.append(draft["path"])
                     db.execute("UPDATE chat_sessions SET chat_path=? WHERE cid=? AND token=?", (path, cid, draft_token))
                     db.execute("UPDATE activity SET chat_path=? WHERE cid=? AND chat_path=?", (path, cid, draft["path"]))
                     for tbl in ("active_tool_calls", "last_tool_calls"):
-                        db.execute(f"UPDATE {tbl} SET chat_path=? WHERE instance=? AND chat_path=?",
-                                   (path, instance, draft["path"]))
+                        db.execute(f"UPDATE {tbl} SET chat_path=? WHERE instance=? AND chat_path=? AND cid=?",
+                                   (path, instance, draft["path"], cid))
                 return {"sessionToken": draft_token, "mode": draft["mode"], "revision": draft["revision"]}
             token = self._generate_session_ticket()
             db.execute(
@@ -148,7 +197,7 @@ class Store(NoteRouting):
         return {"path": row["chat_path"], "token": row["token"], "mode": row["mode"], "revision": row["revision"]}
 
     def check_chat_ticket(self, cid, token):
-        with self.tx() as db:
+        with self.read_tx() as db:
             if token is None and not db.execute("SELECT 1 FROM chat_sessions WHERE cid=? LIMIT 1", (cid,)).fetchone():
                 return None
             if session := self.get_chat_session(db, cid, token):
@@ -181,7 +230,7 @@ class Store(NoteRouting):
             return {"cid": cid, "path": path, "mode": row["mode"], "revision": row["revision"]}
 
     def list_chat_sessions(self, instance):
-        with self.tx() as db:
+        with self.read_tx() as db:
             rows = db.execute(
                 "SELECT cid, chat_path, mode, revision FROM chat_sessions "
                 "WHERE cid IN (SELECT cid FROM current_links WHERE instance=?) "
@@ -239,17 +288,48 @@ class Store(NoteRouting):
                     self.stale_approvals(db, cid, row["project"])
 
     def catalog(self, instance):
-        with self.tx() as db:
+        with self.read_tx() as db:
             row = db.execute("SELECT data FROM catalogs WHERE instance=?", (instance,)).fetchone()
         if not row:
             raise Problem("unavailable", "无法读取正在运行的服务的项目清单。")
         return json.loads(row[0])
 
-    def sync_links(self, instance, links):
+    def sync_links(self, instance, links, issued=None):
+        if issued is None:
+            issued = getattr(links, "issued", {})
         with self.tx() as db:
             db.execute("DELETE FROM current_links WHERE instance=?", (instance,))
-            db.executemany("INSERT OR REPLACE INTO connections VALUES (?,?)", links.items())
-            db.executemany("INSERT INTO current_links VALUES (?,?)", ((instance, cid) for cid in links))
+            for cid, label in links.items():
+                created = issued.get(cid) or time.time()
+                # Keep activity and tombstones across restarts and stale worker snapshots.
+                db.execute("""INSERT INTO connections(id,label,created_at,revocable) VALUES (?,?,?,?)
+                           ON CONFLICT(id) DO UPDATE SET label=excluded.label,
+                           created_at=coalesce(connections.created_at,excluded.created_at),
+                           revocable=excluded.revocable""", (cid, label, created, cid in issued))
+                db.execute("""INSERT INTO current_links SELECT ?,id FROM connections
+                           WHERE id=? AND revoked_at IS NULL""", (instance, cid))
+
+    @staticmethod
+    def require_link(db, instance, cid):
+        if not db.execute("SELECT 1 FROM current_links WHERE instance=? AND cid=?", (instance, cid)).fetchone():
+            raise PermissionError("Connection expired or revoked. Reconnect Gemini Bridge.")
+
+    def revoke_connection(self, auth, cid):
+        with self.tx() as db:
+            linked = db.execute("""SELECT 1 FROM current_links l JOIN connections c ON c.id=l.cid
+                                WHERE l.instance=? AND l.cid=? AND c.revocable=1""", (auth.issuer, cid))
+            if not linked.fetchone() or not auth.revoke_connection(db, cid):
+                raise Problem("unknown_connection", "连接不存在、已失效或不支持单独吊销。")
+            db.execute("UPDATE connections SET revoked_at=? WHERE id=?", (time.time(), cid))
+            db.execute("DELETE FROM current_links WHERE cid=?", (cid,))
+            for table in ("chat_sessions", "reply_bindings", "handles"):
+                db.execute(f"DELETE FROM {table} WHERE cid=?", (cid,))
+            db.execute("UPDATE local_job_controls SET requested=1 WHERE cid=? AND outcome IS NULL", (cid,))
+            for row in db.execute("SELECT * FROM approvals WHERE cid=? AND status IN ('pending','approved')",
+                                  (cid,)).fetchall():
+                self.finish(db, row, "stale", "连接已吊销，请重新配对。")
+            # Retain policies and audit history under the now unreachable connection ID.
+            return {"connectionId": cid, "revoked": True}
 
     @staticmethod
     def policy(db, cid, project):
@@ -316,7 +396,23 @@ class Store(NoteRouting):
             self.finish(db, row, "stale", "项目权限已更新，请重新发起请求。")
 
     @staticmethod
+    def touch_link(db, cid):
+        db.execute("""UPDATE connections SET last_seen=max(?, coalesce((
+                   SELECT max(coalesce(last_seen,created_at)) FROM connections
+                   WHERE id IN (SELECT cid FROM current_links)),0)+0.000001) WHERE id=?""",
+                   (time.time(), cid))
+
+    @staticmethod
     def event(db, aid, cid, project, action, status, summary, log=None, *, est_tokens=None, chat_path=None):
+        if status in ("pending", "denied"):
+            now = time.time()
+            Store.touch_link(db, cid)
+            # Policy denials never enter start_tool_call / finish_tool_call.
+            if status == "denied":
+                db.execute("""INSERT OR REPLACE INTO last_tool_calls
+                           (instance,id,project,action,status,finished,summary,chat_path,cid)
+                           SELECT instance,?,?,?,'denied',?,?,?,cid FROM current_links WHERE cid=?""",
+                           (aid or uuid.uuid4().hex, project or "", action, now, summary, chat_path, cid))
         tokens_val = int(est_tokens) if type(est_tokens) is int and 0 <= est_tokens < 2**63 else None
         path_val = str(chat_path).strip() if isinstance(chat_path, str) and chat_path.strip() else None
         db.execute(
@@ -402,6 +498,8 @@ class Store(NoteRouting):
         }
         if row["status"] == "pending":
             item["allowOptions"] = json.loads(row["allow_options"] or "[]")
+            if "operations" in row.keys() and row["operations"]:
+                item["operations"] = json.loads(row["operations"])
         if row["action"] == "run_command" and row["args"]:
             command = json.loads(row["args"])["command"]
             item.update(command=command, cwd=item["targets"][0], risk="normal" if command_prefix(command) else "high")
@@ -525,11 +623,13 @@ class Store(NoteRouting):
         self.stale_approvals(db, cid, project, keep=aid)
 
     @staticmethod
-    def start_tool_call(db, instance, project, action, summary=None, *, chat_path=None):
+    def start_tool_call(db, instance, project, action, summary=None, *, chat_path=None, cid=None):
         call_id = uuid.uuid4().hex
+        if cid:
+            Store.touch_link(db, cid)
         db.execute(
-            "INSERT INTO active_tool_calls(instance,id,project,action,started,summary,chat_path) VALUES (?,?,?,?,?,?,?)",
-            (instance, call_id, project, action, time.time(), summary, chat_path),
+            "INSERT INTO active_tool_calls(instance,id,project,action,started,summary,chat_path,cid) VALUES (?,?,?,?,?,?,?,?)",
+            (instance, call_id, project, action, time.time(), summary, chat_path, cid),
         )
         return call_id
 
@@ -573,7 +673,7 @@ class Store(NoteRouting):
     def finish_tool_call(self, instance, call_id, status, *, background=False):
         with self.tx() as db:
             row = db.execute(
-                "SELECT project,action,summary,chat_path FROM active_tool_calls WHERE instance=? AND id=?",
+                "SELECT project,action,summary,chat_path,cid FROM active_tool_calls WHERE instance=? AND id=?",
                 (instance, call_id),
             ).fetchone()
             if row is not None:
@@ -594,13 +694,12 @@ class Store(NoteRouting):
                            (status, time.time(), instance, call_id))
                 db.execute(
                     "INSERT OR REPLACE INTO last_tool_calls"
-                    "(instance,id,project,action,status,finished,summary,chat_path) VALUES (?,?,?,?,?,?,?,?)",
-                    (instance, call_id, row["project"], row["action"], status, time.time(), row["summary"], row["chat_path"]),
+                    "(instance,id,project,action,status,finished,summary,chat_path,cid) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (instance, call_id, row["project"], row["action"], status, time.time(), row["summary"], row["chat_path"], row["cid"]),
                 )
 
     def dashboard(self, instance):
-        with self.tx() as db:
-            self.expire(db)
+        with self.current_view() as db:
             last = db.execute("SELECT * FROM last_tool_calls WHERE instance=?", (instance,)).fetchone()
             return {
                 "activitySeq": db.execute("SELECT max(seq) FROM activity").fetchone()[0] or 0,
@@ -609,26 +708,35 @@ class Store(NoteRouting):
                         "id": row["id"], "action": row["action"], "projectId": row["project"],
                         "startedAt": stamp(row["started"]),
                         **({"summary": row["summary"]} if row["summary"] else {}),
-                        **({"sessionPath": row["chat_path"]} if row["chat_path"] else {}),
+                        "sessionPath": row["chat_path"], "connectionId": row["cid"],
+                        "source": row["label"] or row["cid"] or "",
                         **({"stoppable": True} if row["stoppable"] else {}),
                         **({"approvalId": row["approval_id"]} if row["approval_id"] else {}),
                     }
                     for row in db.execute(
-                        "SELECT a.*, j.id IS NOT NULL AS stoppable, j.approval_id FROM active_tool_calls a "
-                        "LEFT JOIN local_job_controls j USING(instance,id) WHERE a.instance=? ORDER BY a.started DESC,a.id",
+                        "SELECT a.*, c.label, j.id IS NOT NULL AS stoppable, j.approval_id FROM active_tool_calls a "
+                        "LEFT JOIN local_job_controls j USING(instance,id) LEFT JOIN connections c ON c.id=a.cid "
+                        "WHERE a.instance=? ORDER BY a.started DESC,a.id",
                         (instance,),
                     )
                 ],
                 "lastToolCall": {
+                    "connectionId": last["cid"],
                     "id": last["id"], "action": last["action"], "projectId": last["project"],
                     "status": last["status"], "createdAt": stamp(last["finished"]),
                     **({"summary": last["summary"]} if last["summary"] else {}),
                     **({"sessionPath": last["chat_path"]} if last["chat_path"] else {}),
                 } if last is not None else None,
                 "connections": [
-                    dict(r)
+                    {"id": r["id"], "label": r["label"], "revocable": bool(r["revocable"]),
+                     "createdAt": stamp(r["created_at"]) if r["created_at"] else None,
+                     "lastSeenAt": stamp(r["last_seen"]) if r["last_seen"] else None,
+                     "policyCount": r["policy_count"]}
                     for r in db.execute(
-                        "SELECT * FROM connections WHERE id IN (SELECT cid FROM current_links) ORDER BY label,id"
+                        """SELECT c.*, (SELECT count(*) FROM policies WHERE cid=c.id) AS policy_count
+                           FROM connections c JOIN current_links l ON c.id=l.cid
+                           WHERE l.instance=? ORDER BY coalesce(last_seen,created_at,0) DESC,label,id""",
+                        (instance,),
                     )
                 ],
                 "policies": [
@@ -638,7 +746,7 @@ class Store(NoteRouting):
                         "revision": r["revision"],
                     }
                     for r in db.execute(
-                        "SELECT * FROM policies WHERE cid IN (SELECT cid FROM current_links)"
+                        "SELECT * FROM policies WHERE cid IN (SELECT cid FROM current_links WHERE instance=?)", (instance,)
                     )
                 ],
                 "pendingCount": db.execute(
@@ -649,13 +757,13 @@ class Store(NoteRouting):
     def approvals(self, cursor=None):
         bound = self.cursor_bound(cursor)
         items, size, last = [], 0, None
-        with self.tx() as db:
-            self.expire(db)
+        with self.current_view() as db:
             rows = db.execute(
                 """WITH recent AS (
                 SELECT rowid AS seq,id,cid,project,action,targets,diff,impact,created,expires,status,
                        json_extract(snapshot,'$.replyNotice') AS reply_notice,
                        json_extract(snapshot,'$.allowOptions') AS allow_options,
+                       json_extract(snapshot,'$.operations') AS operations,
                        CASE WHEN action='run_command' THEN args END AS args FROM approvals
                 ORDER BY (status IN ('pending','approved','running')) DESC,created DESC LIMIT 80)
                 SELECT r.*,c.label FROM recent r JOIN connections c ON c.id=r.cid
@@ -682,16 +790,31 @@ class Store(NoteRouting):
             raise Problem("invalid_cursor", "Invalid cursor.")
         return int(cursor) if cursor else 2**63 - 1
 
-    def activity(self, cursor, chat_path=None, since=None):
+    def activity(self, cursor, chat_path=None, since=None, *, session_path="", connection_id="",
+                 project_id="", keyword="", record_totals=False):
+        # chat_path/since control legacy context estimates, never record membership.
+        conditions, values = [], []
+        for column, value in (("chat_path", session_path), ("cid", connection_id), ("project", project_id)):
+            if value:
+                conditions.append(f"a.{column}=?")
+                values.append(value)
+        if keyword.strip():
+            conditions.append("contains_text(a.action,a.summary,a.project,a.chat_path,a.cid,c.label,a.log)")
+        where = " AND ".join(conditions) or "1"
+        source = " FROM activity a LEFT JOIN connections c ON c.id=a.cid WHERE " + where
         bound = self.cursor_bound(cursor)
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            rows = db.execute(
-                """SELECT a.*,c.label FROM activity a JOIN connections c ON c.id=a.cid
-                WHERE seq<? ORDER BY seq DESC LIMIT 31""",
-                (bound,),
-            ).fetchall()
+            if keyword.strip():
+                query = keyword.strip().lower()
+                db.create_function("contains_text", 7, lambda *cols: any(query in str(v or "").lower() for v in cols))
+            rows = db.execute("SELECT a.*,c.label" + source + " AND a.seq<? ORDER BY a.seq DESC LIMIT 31",
+                              (*values, bound)).fetchall()
+            group = None
+            if record_totals:
+                group = dict(db.execute("SELECT count(*) AS count, coalesce(sum(a.est_tokens),0) AS tokens" +
+                                        source, values).fetchone())
             totals = None
             if chat_path is not None:
                 if not isinstance(chat_path, str) or not re.fullmatch(
@@ -709,13 +832,14 @@ class Store(NoteRouting):
                     (chat_path, since / 1000),
                 ).fetchone())
         return {
+            **({"recordTotals": group} if group is not None else {}),
             **({"contextTotals": totals} if totals is not None else {}),
             "items": [
                 {
                     "id": str(r["seq"]),
                     "approvalId": r["aid"],
                     "connectionId": r["cid"],
-                    "source": r["label"],
+                    "source": r["label"] or r["cid"] or "",
                     "projectId": r["project"],
                     "action": r["action"],
                     "status": r["status"],
@@ -734,7 +858,7 @@ class Store(NoteRouting):
         """判断当前实例是否存在至少一条活跃连接允许或询问指定全机插件权限。"""
         key_set = set(keys)
         mode_set = set(modes)
-        with self.tx() as db:
+        with self.read_tx() as db:
             rows = db.execute(
                 "SELECT p.data FROM policies p "
                 "JOIN current_links l ON l.cid=p.cid "

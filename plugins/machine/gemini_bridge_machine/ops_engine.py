@@ -195,6 +195,16 @@ def _fuzzy_context_hint(content: str, needle: str, max_chars: int = 1200) -> str
     return f"最接近的代码片段（约第 {best_idx + 1} 行，相似度 {best_score:.0%}）：\n{snippet}"
 
 
+def _bounded_read(target):
+    if target.stat().st_size > MAX_WRITE_BYTES:
+        raise ValueError("File exceeds 8 MiB edit limit.")
+    with target.open("rb") as stream:
+        data = stream.read(MAX_WRITE_BYTES + 1)
+    if len(data) > MAX_WRITE_BYTES:
+        raise ValueError("File changed or exceeds edit limit.")
+    return data
+
+
 def _decode_text_preserving_bom(raw: bytes) -> tuple[str, str]:
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig"), "utf-8-sig"
@@ -224,6 +234,8 @@ def _apply_edit_in_memory(
         raise ValueError(
             f"old_text matched {occurrences} times; provide more context or set replace_all=true."
         )
+    if len(before) + occurrences * (len(new_text) - len(old_text)) > MAX_WRITE_BYTES:
+        raise ValueError("Edited file exceeds edit limit.")
     after = before.replace(old_text, new_text) if replace_all else before.replace(old_text, new_text, 1)
     return after, (occurrences if replace_all else 1)
 
@@ -240,7 +252,7 @@ def edit_machine_file(
     target = assert_mutable_path(raw_path, blocked_roots, allow_nonexistent=False)
     if not target.is_file():
         raise ValueError(f"Not a regular file: {target}")
-    raw = target.read_bytes()
+    raw = _bounded_read(target)
     if len(raw) > MAX_WRITE_BYTES:
         raise ValueError("File exceeds 8 MiB edit limit.")
     if b"\x00" in raw[:8192]:
@@ -249,6 +261,8 @@ def edit_machine_file(
     before, used_enc = _decode_text_preserving_bom(raw)
     after, replaced = _apply_edit_in_memory(before, old_text, new_text, replace_all=replace_all)
     out_bytes = after.encode(used_enc)
+    if len(out_bytes) > MAX_WRITE_BYTES:
+        raise ValueError("Edited file exceeds edit limit.")
     _atomic_write_bytes(target, out_bytes)
 
     diff_lines = list(
@@ -328,7 +342,7 @@ def edit_machine_files_batch(
             if resolved not in buffers:
                 if not target.is_file():
                     raise ValueError(f"Not a regular file: {target}")
-                raw = target.read_bytes()
+                raw = _bounded_read(target)
                 if len(raw) > MAX_WRITE_BYTES:
                     raise ValueError("File exceeds 8 MiB edit limit.")
                 if b"\x00" in raw[:8192]:
@@ -359,6 +373,8 @@ def edit_machine_files_batch(
     for buf in buffers.values():
         target = buf["target"]
         out_bytes = buf["cur"].encode(buf["enc"])
+        if len(out_bytes) > MAX_WRITE_BYTES:
+            raise ValueError("Edited file exceeds edit limit.")
         buf["output"] = out_bytes
         diff_text = "".join(
             difflib.unified_diff(
@@ -385,7 +401,7 @@ def edit_machine_files_batch(
     committed = []
     try:
         for buf in buffers.values():
-            if buf["target"].read_bytes() != buf["raw"]:
+            if _bounded_read(buf["target"]) != buf["raw"]:
                 raise OSError("File changed during batch edit.")
             _atomic_write_bytes(buf["target"], buf["output"])
             committed.append(buf)
@@ -393,7 +409,7 @@ def edit_machine_files_batch(
         failed_paths = []
         for buf in reversed(committed):
             try:
-                if buf["target"].read_bytes() != buf["output"]:
+                if _bounded_read(buf["target"]) != buf["output"]:
                     raise OSError("File changed after commit.")
                 _atomic_write_bytes(buf["target"], buf["raw"])
             except OSError:

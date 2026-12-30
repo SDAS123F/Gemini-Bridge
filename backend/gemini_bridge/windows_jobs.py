@@ -39,6 +39,13 @@ def supervisor_python():
     return executable
 
 
+def isolated_module(module):
+    # -I ignores PYTHONPATH. Use the same trusted package as the parent, even in a relocated venv.
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return ["-I", "-c", "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+            "runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)", root, module]
+
+
 def powershell_job(command):
     binary = shutil.which("pwsh") or shutil.which("powershell.exe")
     if not binary:
@@ -49,8 +56,9 @@ def powershell_job(command):
     # Store execution aliases can start pwsh through a broker outside the
     # launcher's job. Enrol the interpreter identified by its own $PID first.
     payload = base64.b64encode(command.encode("utf-8")).decode("ascii")
+    bootstrap = " ".join("'" + arg.replace("'", "''") + "'" for arg in isolated_module("gemini_bridge.windows_jobs"))
     script = (
-        f"& '{python}' -I -m gemini_bridge.windows_jobs --join-shell {name} $PID\n"
+        f"& '{python}' {bootstrap} --join-shell {name} $PID\n"
         "if (!$? -or $LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('Cannot supervise PowerShell.'); exit 125 }\n"
         "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
         f"$source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload}'))\n"
@@ -63,7 +71,7 @@ def powershell_job(command):
         # Assign the shell at creation and keep its descendants in that tree.
         job = create_kill_on_close_job(name)
         return PowerShellJob(job, stopping), [
-            sys.executable, "-I", "-m", "gemini_bridge.windows_shell", name, *argv,
+            sys.executable, *isolated_module("gemini_bridge.windows_shell"), name, *argv,
         ]
     job, wrapped = contained(argv, name)
     return PowerShellJob(job, stopping), wrapped
@@ -148,7 +156,7 @@ def contained(argv, name=None):
     job = create_kill_on_close_job(name)
     # This trusted child joins the job before it starts any user code. If the
     # parent closes its handle during startup, opening the job fails closed.
-    return job, [sys.executable, "-I", "-m", "gemini_bridge.windows_jobs", name, *argv]
+    return job, [sys.executable, *isolated_module("gemini_bridge.windows_jobs"), name, *argv]
 
 
 if __name__ == "__main__":

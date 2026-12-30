@@ -19,6 +19,7 @@ import {
   removeWorkspace,
   restartDesktopService,
   rotateSecretUrl,
+  revokeConnection,
   saveProjectPolicy,
   setAlwaysOnTop,
   setBridgePreferences,
@@ -34,6 +35,7 @@ import {
   renderApprovalsPanel,
   renderOverviewPanel,
   renderPermissionsPanel,
+  syncConnectionSelection,
 } from "./renderers.js";
 
 const $ = (id) => document.getElementById(id);
@@ -244,12 +246,7 @@ function syncPolicySelection(forceResetDraft = false) {
   if (!dash) return;
   const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
 
-  if (dash.connections.length === 0) {
-    state.selectedConnectionId = dash.enforcement === "active" ? "" : "preview";
-  } else if (!dash.connections.some((c) => c.id === state.selectedConnectionId)) {
-    state.selectedConnectionId = dash.connections[0].id;
-  }
-
+  if (syncConnectionSelection(state)) forceResetDraft = true;
   if (dash.projects.length === 0) {
     state.selectedProjectId = "";
     state.policyDraft = null;
@@ -471,6 +468,17 @@ const handlers = {
       state.decidingIds.delete(id);
       renderApprovalsPanel($("panel-approvals"), state, handlers);
     }
+  },
+
+  onConnectionError(message) {
+    state.revokingConnection = null;
+    renderAll();
+    showToast(message, "error");
+  },
+  async onRevokeConnection(connectionId, confirmed) {
+    await revokeConnection(connectionId, confirmed);
+    state.revokingConnection = null;
+    await refreshAll(true);
   },
 
   onSelectConnection(connectionId) {
@@ -1104,8 +1112,10 @@ function renderAll() {
   }
 }
 
+let refreshGeneration = 0;
 async function refreshAll(resetDraft = false, silent = false) {
-  if (state.loading) return;
+  if (state.loading && silent) return;
+  const generation = ++refreshGeneration;
   state.loading = true;
   if (!silent) {
     $("refresh-btn").disabled = true;
@@ -1118,6 +1128,7 @@ async function refreshAll(resetDraft = false, silent = false) {
       getDashboard(),
       IS_DESKTOP ? getDesktopInfo().catch(() => null) : Promise.resolve(null),
     ]);
+    if (generation !== refreshGeneration) return;
     if (deskInfo) {
       state.desktopInfo = deskInfo;
       if (typeof deskInfo.alwaysOnTop === "boolean") state.alwaysOnTop = deskInfo.alwaysOnTop;
@@ -1132,6 +1143,7 @@ async function refreshAll(resetDraft = false, silent = false) {
       listActivity(null).catch((err) => ({ items: [], nextCursor: null, error: err })),
     ]);
 
+    if (generation !== refreshGeneration) return;
     state.approvals = appRes.items ?? [];
     state.approvalsUnsupported = Boolean(appRes.unsupported);
     state.approvalsError =
@@ -1155,6 +1167,7 @@ async function refreshAll(resetDraft = false, silent = false) {
     syncPolicySelection(resetDraft);
     ensureRunningPoll();
   } catch (error) {
+    if (generation !== refreshGeneration) return;
     state.transportError = error?.message || "无法连接到本机助手";
     state.transportCode = error?.code || "transport";
     state.dashboard = null;
@@ -1162,6 +1175,7 @@ async function refreshAll(resetDraft = false, silent = false) {
     state.activities = [];
     state.activityNextCursor = null;
   } finally {
+    if (generation !== refreshGeneration) return;
     state.loading = false;
     if (!silent) $("refresh-btn").disabled = false;
     renderAll();

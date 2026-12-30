@@ -298,6 +298,13 @@ async function request(op, fields = {}) {
 
 export const getDashboard = () => request("dashboard.get");
 
+export async function revokeConnection(connectionId, confirmed) {
+  if (confirmed !== true || typeof connectionId !== "string" || !/^link-[0-9a-f]{32}$/.test(connectionId)) {
+    throw new Error("请确认要吊销的连接身份。");
+  }
+  return request("connections.revoke", { connectionId, confirmed });
+}
+
 export const saveProjectPolicy = (projectId, policy, revision) =>
   request("policy.save", { projectId, policy, revision });
 
@@ -314,8 +321,13 @@ export async function listApprovals() {
 
 export const decideApproval = (id, decision) => request("approvals.decide", { id, decision });
 
-export const listActivity = (cursor = null, context = null) =>
-  request("activity.list", context ? { cursor, chatPath: context.chatPath, since: context.since } : { cursor });
+export const listActivity = (cursor = null, context = null) => {
+  const fields = { cursor };
+  for (const key of ["chatPath", "since", "sessionPath", "connectionId", "projectId", "keyword", "recordTotals"]) {
+    if (context?.[key] !== undefined) fields[key] = context[key];
+  }
+  return request("activity.list", fields);
+};
 
 export const revealPath = (path, projectId = null) => request("path.reveal", { path, projectId });
 
@@ -379,7 +391,7 @@ export const deleteSubagentTask = (id) => request("subagent.delete", { id: Strin
 export const clearDoneSubagentTasks = () => request("subagent.clear_done");
 
 export const setSubagentSettings = (updates = {}) => {
-  const payload = {};
+  const payload = typeof updates.revision === "string" ? { revision: updates.revision } : {};
   for (const k of ["orchestratorEnabled", "delegateBrowser", "delegateHeavy"]) {
     if (k in updates) payload[k] = Boolean(updates[k]);
   }
@@ -405,6 +417,7 @@ const EXCLUDED_COOKIE_DOMAINS = [
 
 function isExcludedCookieDomain(domain) {
   const host = String(domain || "").trim().toLowerCase().replace(/^\.+/, "");
+  if (!/^\.?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(domain)) return true;
   return EXCLUDED_COOKIE_DOMAINS.some((d) => host === d || host.endsWith("." + d));
 }
 
